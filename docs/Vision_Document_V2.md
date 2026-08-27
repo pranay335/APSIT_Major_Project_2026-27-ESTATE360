@@ -50,9 +50,9 @@
 17. [Accuracy Validation Methodology](#17-accuracy-validation-methodology)
 18. [Scope Boundaries](#18-scope-boundaries)
 19. [Success Metrics & Expected Outcomes](#19-success-metrics--expected-outcomes)
-20. [Team Responsibilities](#20-team-responsibilities)
-21. [Conclusion](#21-conclusion)
-22. [Evolution Summary: What Was Missing & Added](#22-evolution-summary-what-was-missing--added)
+20. [Conclusion](#20-conclusion)
+21. [Evolution Summary: What Was Missing & Added](#21-evolution-summary-what-was-missing--added)
+
 
 ---
 
@@ -858,18 +858,7 @@ Validation test sets documented in the Testing Strategy Document. Results report
 
 ---
 
-## 20. Team Responsibilities
-
-| Member | Primary Responsibility |
-|---|---|
-| **Umesh Phulare** | Agent Runtime (LangGraph), Governance Engine, System Architecture |
-| **Ved Sawant** | Voice Pipeline (STT, TTS, Telephony), MCP Integrations, External API integrations |
-| **Pranay Bhere** | Frontend Dashboard (React), Pipeline Kanban, Analytics UI, API design |
-| **Vinay Patil** | Database Design (MongoDB, Qdrant), RAG Pipeline, Document Intelligence |
-
----
-
-## 21. Conclusion
+## 20. Conclusion
 
 ### What NEXUS Is
 
@@ -909,7 +898,7 @@ The Indian real estate market is large, underserved by technology, and uniquely 
 
 ---
 
-## 22. Evolution Summary: What Was Missing & Added
+## 21. Evolution Summary: What Was Missing & Added
 
 This document has undergone critical revisions from V1.0 to this finalized version (V2.0 Rev 2) to ensure the system is not just a standard CRM with a voice bot, but a **pure, compliant Multi-Agent AI System**.
 
