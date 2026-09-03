@@ -2,11 +2,15 @@
 double (mongomock-motor) — verifies FR-LEAD-001/002/003 end-to-end without
 requiring a real MongoDB instance, per Testing_Strategy_V1.md §4 pattern
 (external/infra dependencies mocked for fast, deterministic tests)."""
+from datetime import date
+
 import pytest
 from mongomock_motor import AsyncMongoMockClient
 
+from app.services.campaign.schemas import CampaignCreate, CampaignType, SourceType
+from app.services.campaign.service import create_campaign
 from app.services.lead.schemas import LeadCreate
-from app.services.lead.service import create_lead, list_leads
+from app.services.lead.service import InvalidCampaignError, create_lead, list_leads
 
 
 @pytest.fixture
@@ -15,12 +19,33 @@ def db():
     return client["nexus_test"]
 
 
+async def _make_child_campaign(db, name="Instagram Ads") -> str:
+    """FR-CAM-003: a Lead's campaign_id must reference a real Child
+    Campaign, so every Lead test needs one to exist first."""
+    parent = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.PARENT, name="Digital Media", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    child = await create_campaign(
+        db,
+        CampaignCreate(
+            type=CampaignType.CHILD,
+            parent_id=parent.id,
+            name=name,
+            source_type=SourceType.DIGITAL,
+            start_date=date(2026, 1, 1),
+        ),
+    )
+    return child.id
+
+
 async def test_create_lead_creates_new_lead_and_pre_lead(db):
+    campaign_id = await _make_child_campaign(db)
     payload = LeadCreate(
         name="Ravi Sharma",
         phone="9876543210",
         email="ravi@example.com",
-        campaign_id="camp-instagram-ads",
+        campaign_id=campaign_id,
         channel="webform",
         raw_inquiry="Looking for a 2BHK under 80L in Andheri",
     )
@@ -37,21 +62,35 @@ async def test_create_lead_creates_new_lead_and_pre_lead(db):
     assert pre_lead_count == 1
 
 
+async def test_create_lead_rejects_unknown_campaign_id():
+    """FR-CAM-003: creation must fail validation if the campaign reference
+    does not resolve to a real campaign."""
+    client = AsyncMongoMockClient()
+    db = client["nexus_test_no_campaign"]
+    payload = LeadCreate(name="Ravi Sharma", phone="9876543210", campaign_id="does-not-exist", channel="webform")
+
+    with pytest.raises(InvalidCampaignError):
+        await create_lead(db, payload)
+
+
 async def test_create_lead_dedupes_on_repeat_contact_same_phone(db):
+    # VD's own worked example: Ravi contacts via Instagram, then again via
+    # 99acres — same Lead, two Pre-Leads, two different Child Campaigns.
+    instagram_campaign = await _make_child_campaign(db, name="Instagram Ads")
+    portal_campaign = await _make_child_campaign(db, name="99acres")
+
     first = LeadCreate(
         name="Ravi Sharma",
         phone="9876543210",
-        campaign_id="camp-instagram-ads",
+        campaign_id=instagram_campaign,
         channel="webform",
     )
     await create_lead(db, first)
 
-    # Same phone, different channel/campaign — VD's own worked example
-    # (Ravi contacts via Instagram, then again via 99acres).
     second = LeadCreate(
         name="Ravi Sharma",
         phone="+91 98765 43210",
-        campaign_id="camp-99acres",
+        campaign_id=portal_campaign,
         channel="portal",
     )
     result = await create_lead(db, second)
@@ -65,8 +104,9 @@ async def test_create_lead_dedupes_on_repeat_contact_same_phone(db):
 
 
 async def test_list_leads_returns_all_created_leads(db):
-    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id="c1", channel="webform"))
-    await create_lead(db, LeadCreate(name="B", phone="9222222222", campaign_id="c1", channel="webform"))
+    campaign_id = await _make_child_campaign(db)
+    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id=campaign_id, channel="webform"))
+    await create_lead(db, LeadCreate(name="B", phone="9222222222", campaign_id=campaign_id, channel="webform"))
 
     docs = await list_leads(db)
 
@@ -74,7 +114,8 @@ async def test_list_leads_returns_all_created_leads(db):
 
 
 async def test_list_leads_filters_by_stage(db):
-    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id="c1", channel="webform"))
+    campaign_id = await _make_child_campaign(db)
+    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id=campaign_id, channel="webform"))
 
     matching = await list_leads(db, stage="New")
     non_matching = await list_leads(db, stage="Booked")

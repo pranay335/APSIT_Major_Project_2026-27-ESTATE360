@@ -6,11 +6,21 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.services.campaign.service import campaign_exists
 from app.services.lead.dedup import find_existing_lead, normalize_phone
 from app.services.lead.schemas import Consent, CustomerState, LeadCreate, LeadOut, LeadStage
 
 
+class InvalidCampaignError(ValueError):
+    """Raised when campaign_id does not reference an existing Child Campaign
+    — FR-CAM-003: Lead/Pre-Lead creation must fail validation, not silently
+    accept an unattributed source."""
+
+
 async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
+    if not await campaign_exists(db, payload.campaign_id):
+        raise InvalidCampaignError(f"campaign_id {payload.campaign_id!r} does not reference an existing campaign")
+
     now = datetime.now(timezone.utc)
     existing = await find_existing_lead(db, payload.phone, payload.email)
 
