@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { createLead } from "../api/leads";
+import { listCampaigns } from "../api/campaigns";
 
 // First real vertical slice of the CRM Dashboard (UIUX_Design_V1.md §2.1).
 // Simulates the "web form" inbound channel from Use_Cases_V1.md UC-01.
@@ -11,9 +13,17 @@ export default function LeadIntakeForm() {
     campaignId: "",
     rawInquiry: "",
   });
+  const [campaigns, setCampaigns] = useState([]);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    // FR-CAM-003: campaign_id must reference a real Child Campaign, so this
+    // is a dropdown of real campaigns, not free text (which the backend
+    // would now reject with 400 invalid_campaign).
+    listCampaigns({ type: "child" }).then(setCampaigns).catch(() => {});
+  }, []);
 
   function update(field) {
     return (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
@@ -64,13 +74,31 @@ export default function LeadIntakeForm() {
           value={form.email}
           onChange={update("email")}
         />
-        <input
+        <select
           className="w-full border rounded px-3 py-2"
-          placeholder="Campaign ID"
           value={form.campaignId}
           onChange={update("campaignId")}
           required
-        />
+        >
+          <option value="" disabled>
+            Select Campaign
+          </option>
+          {campaigns.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+
+        {campaigns.length === 0 && (
+          <p className="text-xs text-warning">
+            No campaigns exist yet.{" "}
+            <Link to="/campaigns/new" className="text-primary underline">
+              Create one first
+            </Link>
+            .
+          </p>
+        )}
         <textarea
           className="w-full border rounded px-3 py-2"
           placeholder="Inquiry message"
@@ -79,7 +107,7 @@ export default function LeadIntakeForm() {
         />
         <button
           type="submit"
-          disabled={submitting}
+          disabled={submitting || campaigns.length === 0}
           className="bg-primary text-white rounded px-4 py-2 disabled:opacity-50"
         >
           {submitting ? "Submitting..." : "Submit Inquiry"}
