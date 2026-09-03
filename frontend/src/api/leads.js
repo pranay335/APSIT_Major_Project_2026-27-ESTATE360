@@ -1,0 +1,22 @@
+import { apiClient } from "./client";
+
+// Mirrors API_Specification_V1.md §4.
+export async function createLead(payload) {
+  const { data } = await apiClient.post("/leads", payload);
+  return data;
+}
+
+export async function getLead(leadId) {
+  const { data } = await apiClient.get(`/leads/${leadId}`);
+  return data;
+}
+
+export async function listLeads({ stage } = {}) {
+  const { data } = await apiClient.get("/leads", { params: { stage } });
+  return data;
+}
+
+export async function getPreLeads(leadId) {
+  const { data } = await apiClient.get(`/leads/${leadId}/pre-leads`);
+  return data;
+}
