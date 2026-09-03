@@ -53,6 +53,7 @@ export default function LeadList() {
               <th className="py-2 pr-4">Phone</th>
               <th className="py-2 pr-4">Stage</th>
               <th className="py-2 pr-4">Lead Score</th>
+              <th className="py-2 pr-4">Pre-Leads</th>
             </tr>
           </thead>
           <tbody>
@@ -68,6 +69,15 @@ export default function LeadList() {
                   <StatusBadge stage={lead.customer_state.stage} />
                 </td>
                 <td className="py-2 pr-4">{lead.lead_score}</td>
+                <td className="py-2 pr-4">
+                  <Link
+                    to={`/leads/${lead.id}#contact-history`}
+                    className="text-primary text-xs font-medium"
+                    title="View tagged Pre-Leads for this lead"
+                  >
+                    {lead.pre_lead_count ?? 0} touchpoint{lead.pre_lead_count === 1 ? "" : "s"}
+                  </Link>
+                </td>
               </tr>
             ))}
           </tbody>

@@ -64,5 +64,42 @@ class LeadOut(BaseModel):
     lead_score: int = 0
     win_probability: int | None = None
     deduplicated: bool = False
+    pre_lead_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class Channel(str, Enum):
+    PORTAL = "portal"
+    WEBFORM = "webform"
+    CALL = "call"
+    WHATSAPP = "whatsapp"
+    WALKIN = "walkin"
+    CP_REFERRAL = "cp_referral"
+
+
+class Disposition(str, Enum):
+    FIRST_CONTACT = "first_contact"
+    REPEAT_CONTACT = "repeat_contact"
+    REENGAGEMENT = "reengagement"
+
+
+class PreLeadCreate(BaseModel):
+    """API_Specification_V1.md §4 — POST /leads/{leadId}/pre-leads. Used
+    to manually log an additional touchpoint (e.g. a staff-logged walk-in)
+    against an existing Lead, per Database_Design_V1.md §4.3."""
+    channel: Channel
+    campaign_id: str
+    raw_inquiry: str | None = None
+    disposition: Disposition = Disposition.REENGAGEMENT
+
+
+class PreLeadOut(BaseModel):
+    id: str
+    lead_id: str
+    channel: Channel
+    campaign_id: str
+    contacted_at: datetime
+    raw_inquiry: str | None = None
+    disposition: Disposition
+    created_at: datetime

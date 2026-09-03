@@ -1,26 +1,30 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { getLead } from "../api/leads";
+import { Link, useLocation, useParams } from "react-router-dom";
+import { getLead, getPreLeads } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import StatusBadge from "../components/StatusBadge";
 import DecisionBadge from "../components/DecisionBadge";
 
 // Simplified Lead Detail — UIUX_Design_V1.md §4.2. Timeline/call sections
 // from the full design are added once the Voice Service (Sprint 6) exists
-// to actually populate them; this shows Customer State + the governance
-// events concerning this lead, both of which are real today.
+// to actually populate them; this shows Customer State, Pre-Lead contact
+// history (Database_Design_V1.md §4.3), and governance events concerning
+// this lead — all of which are real today.
 export default function LeadDetail() {
   const { leadId } = useParams();
+  const { hash } = useLocation();
   const [lead, setLead] = useState(null);
+  const [preLeads, setPreLeads] = useState([]);
   const [auditLog, setAuditLog] = useState([]);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getLead(leadId), getAuditLog({ leadId })])
-      .then(([leadData, auditData]) => {
+    Promise.all([getLead(leadId), getPreLeads(leadId), getAuditLog({ leadId })])
+      .then(([leadData, preLeadData, auditData]) => {
         if (!cancelled) {
           setLead(leadData);
+          setPreLeads(preLeadData);
           setAuditLog(auditData);
         }
       })
@@ -31,6 +35,11 @@ export default function LeadDetail() {
       cancelled = true;
     };
   }, [leadId]);
+
+  useEffect(() => {
+    if (!lead || !hash) return;
+    document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [lead, hash]);
 
   if (error) return <p className="text-danger p-6">{error}</p>;
   if (!lead) return <p className="text-neutral p-6">Loading...</p>;
@@ -60,7 +69,27 @@ export default function LeadDetail() {
           </dl>
         </section>
 
-        <section className="border rounded p-4">
+        <section id="contact-history" className="border rounded p-4">
+          <h2 className="text-sm font-semibold text-neutral mb-3">
+            Contact History{" "}
+            <span className="font-normal">({preLeads.length})</span>
+          </h2>
+          {preLeads.length === 0 && <p className="text-sm text-neutral">No touchpoints logged yet.</p>}
+          <ul className="space-y-2">
+            {preLeads.map((pl) => (
+              <li key={pl.id} className="text-sm border-b pb-2 last:border-b-0">
+                <div className="flex items-center justify-between">
+                  <span className="capitalize">{pl.channel.replace("_", " ")}</span>
+                  <span className="text-xs text-neutral capitalize">{pl.disposition.replace("_", " ")}</span>
+                </div>
+                {pl.raw_inquiry && <p className="text-xs text-neutral mt-1">"{pl.raw_inquiry}"</p>}
+                <p className="text-xs text-neutral">{new Date(pl.contacted_at).toLocaleString()}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="border rounded p-4 col-span-2">
           <h2 className="text-sm font-semibold text-neutral mb-3">
             Governance Events{" "}
             <span className="font-normal">({auditLog.length})</span>
