@@ -1,0 +1,121 @@
+"""Unit tests for Governance hard rules — Testing_Strategy_V1.md §3/§8.
+
+Per §3: every hard rule has at least one passing AND one failing test case.
+This is written test-first for this category per the stated Rulebook/
+Testing Strategy priority — these tests exist before any agent code is
+wired to call the Governance Service.
+"""
+from datetime import datetime, timezone
+
+from app.services.governance.rules import (
+    check_calling_hours,
+    check_consent,
+    check_discount_threshold,
+    check_dlt_template,
+    check_dnc,
+    check_high_value_deal,
+)
+
+# --- DNC (FR-GOV-001) ---------------------------------------------------
+
+def test_dnc_check_passes_for_unlisted_number():
+    result = check_dnc("+919876543210", dnc_registry={"+919999900001"})
+    assert result.result is True
+
+
+def test_dnc_check_fails_for_listed_number_with_no_override():
+    result = check_dnc("+919999900001", dnc_registry={"+919999900001"})
+    assert result.result is False
+    assert "DNC" in result.reason
+
+
+def test_dnc_check_fails_when_phone_missing():
+    result = check_dnc(None, dnc_registry=set())
+    assert result.result is False
+
+
+# --- Calling hours (FR-GOV-002) -----------------------------------------
+
+def test_calling_hours_passes_within_window():
+    when = datetime(2026, 9, 3, 14, 0, tzinfo=timezone.utc)  # 14:00, within 9-21
+    result = check_calling_hours(when)
+    assert result.result is True
+
+
+def test_calling_hours_fails_before_window():
+    when = datetime(2026, 9, 3, 6, 0, tzinfo=timezone.utc)  # 06:00, before 9
+    result = check_calling_hours(when)
+    assert result.result is False
+
+
+def test_calling_hours_fails_after_window():
+    when = datetime(2026, 9, 3, 22, 0, tzinfo=timezone.utc)  # 22:00, after 21
+    result = check_calling_hours(when)
+    assert result.result is False
+
+
+# --- Consent (FR-GOV-005) -------------------------------------------------
+
+def test_consent_check_passes_when_granted():
+    consent = {"call": {"granted": True}}
+    result = check_consent("call", consent)
+    assert result.result is True
+
+
+def test_consent_check_fails_when_not_granted():
+    consent = {"call": {"granted": False}}
+    result = check_consent("call", consent)
+    assert result.result is False
+
+
+def test_consent_check_fails_when_channel_missing_entirely():
+    result = check_consent("whatsapp", consent={"call": {"granted": True}})
+    assert result.result is False
+
+
+def test_consent_is_granular_per_channel():
+    """Buyer consented to WhatsApp but not calls — VD §14.4 granular consent."""
+    consent = {"call": {"granted": False}, "whatsapp": {"granted": True}}
+    assert check_consent("call", consent).result is False
+    assert check_consent("whatsapp", consent).result is True
+
+
+# --- Discount threshold (FR-GOV-007) -------------------------------------
+
+def test_discount_threshold_passes_within_limit():
+    result = check_discount_threshold(3.0)
+    assert result.result is True
+
+
+def test_discount_threshold_fails_above_limit():
+    result = check_discount_threshold(10.0)
+    assert result.result is False
+
+
+def test_discount_threshold_passes_when_no_discount_requested():
+    result = check_discount_threshold(None)
+    assert result.result is True
+
+
+# --- High-value deal gate (FR-GOV-008) -----------------------------------
+
+def test_high_value_gate_passes_under_threshold():
+    result = check_high_value_deal(50_00_000)  # ₹50L
+    assert result.result is True
+
+
+def test_high_value_gate_fails_over_one_crore():
+    result = check_high_value_deal(1_50_00_000)  # ₹1.5Cr
+    assert result.result is False
+
+
+# --- DLT template validation (FR-GOV-012) --------------------------------
+
+def test_dlt_template_passes_for_registered_template():
+    result = check_dlt_template("lead_ack_v1", dlt_registry={"lead_ack_v1"})
+    assert result.result is True
+
+
+def test_dlt_template_fails_for_unregistered_template():
+    result = check_dlt_template("random_unapproved_template", dlt_registry={"lead_ack_v1"})
+    assert result.result is False
