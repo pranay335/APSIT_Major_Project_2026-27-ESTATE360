@@ -3,8 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
-from app.services.lead.schemas import LeadCreate, LeadOut
-from app.services.lead.service import create_lead, get_lead, to_out
+from app.services.lead.schemas import LeadOut, LeadCreate
+from app.services.lead.service import create_lead, get_lead, list_leads, to_out
 
 router = APIRouter()
 
@@ -12,6 +12,15 @@ router = APIRouter()
 @router.post("", response_model=LeadOut, status_code=201)
 async def post_lead(payload: LeadCreate, db: AsyncIOMotorDatabase = Depends(get_db)):
     return await create_lead(db, payload)
+
+
+@router.get("", response_model=list[LeadOut])
+async def get_leads(
+    stage: str | None = None,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+):
+    docs = await list_leads(db, stage=stage)
+    return [to_out(d) for d in docs]
 
 
 @router.get("/{lead_id}", response_model=LeadOut)

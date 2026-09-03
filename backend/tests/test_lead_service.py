@@ -6,7 +6,7 @@ import pytest
 from mongomock_motor import AsyncMongoMockClient
 
 from app.services.lead.schemas import LeadCreate
-from app.services.lead.service import create_lead
+from app.services.lead.service import create_lead, list_leads
 
 
 @pytest.fixture
@@ -62,3 +62,22 @@ async def test_create_lead_dedupes_on_repeat_contact_same_phone(db):
     pre_lead_count = await db.pre_leads.count_documents({})
     assert lead_count == 1, "must not create a duplicate Lead (FR-LEAD-001)"
     assert pre_lead_count == 2, "must create a second Pre-Lead touchpoint (FR-LEAD-003)"
+
+
+async def test_list_leads_returns_all_created_leads(db):
+    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id="c1", channel="webform"))
+    await create_lead(db, LeadCreate(name="B", phone="9222222222", campaign_id="c1", channel="webform"))
+
+    docs = await list_leads(db)
+
+    assert {d["name"] for d in docs} == {"A", "B"}
+
+
+async def test_list_leads_filters_by_stage(db):
+    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id="c1", channel="webform"))
+
+    matching = await list_leads(db, stage="New")
+    non_matching = await list_leads(db, stage="Booked")
+
+    assert len(matching) == 1
+    assert len(non_matching) == 0

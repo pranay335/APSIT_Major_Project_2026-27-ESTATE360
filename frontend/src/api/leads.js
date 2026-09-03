@@ -10,3 +10,8 @@ export async function getLead(leadId) {
   const { data } = await apiClient.get(`/leads/${leadId}`);
   return data;
 }
+
+export async function listLeads({ stage } = {}) {
+  const { data } = await apiClient.get("/leads", { params: { stage } });
+  return data;
+}

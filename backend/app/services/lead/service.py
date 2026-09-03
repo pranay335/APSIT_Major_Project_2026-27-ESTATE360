@@ -70,6 +70,16 @@ async def get_lead(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     return await db.leads.find_one({"_id": ObjectId(lead_id)})
 
 
+async def list_leads(db: AsyncIOMotorDatabase, *, stage: str | None = None, limit: int = 50) -> list[dict]:
+    """GET /leads — API_Specification_V1.md §4. Filter by
+    customerState.stage per the documented `?stage=` query param."""
+    query: dict = {}
+    if stage:
+        query["customer_state.stage"] = stage
+    cursor = db.leads.find(query).sort("created_at", -1).limit(limit)
+    return [doc async for doc in cursor]
+
+
 def to_out(doc: dict, deduplicated: bool = False) -> LeadOut:
     return LeadOut(
         id=str(doc["_id"]),
