@@ -23,12 +23,14 @@ from datetime import date, datetime, timezone
 from bson import ObjectId
 
 from app.db.mongo import get_db
-from app.services.campaign.schemas import CampaignCreate, CampaignType, SourceType
-from app.services.campaign.service import create_campaign
+from app.services.campaign.schemas import CampaignCreate, CampaignStatus, CampaignType, SourceType
+from app.services.campaign.service import approve_campaign, create_campaign, submit_for_approval, transition_status
 from app.services.governance.audit_log import write_entry
 from app.services.governance.schemas import Decision, RuleCheckResult
 from app.services.lead.schemas import LeadCreate
 from app.services.lead.service import create_lead
+
+PROJECT_NAME = "NEXUS Heights — September 2026 Launch"
 
 SEED_MARKER = "seed-v1"  # tagged onto campaign names so --clear can find them precisely
 
@@ -52,38 +54,65 @@ async def seed(db):
     digital = await create_campaign(db, CampaignCreate(
         type=CampaignType.PARENT, name=f"Digital Media ({SEED_MARKER})",
         source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1), budget=200000,
+        project_name=PROJECT_NAME, channel="Digital Media",
     ))
     portals = await create_campaign(db, CampaignCreate(
         type=CampaignType.PARENT, name=f"Property Portals ({SEED_MARKER})",
         source_type=SourceType.PORTAL, start_date=date(2026, 1, 1), budget=150000,
+        project_name=PROJECT_NAME, channel="Property Portals",
     ))
     referrals = await create_campaign(db, CampaignCreate(
         type=CampaignType.PARENT, name=f"Referrals ({SEED_MARKER})",
         source_type=SourceType.REFERRAL, start_date=date(2026, 1, 1),
+        project_name=PROJECT_NAME, channel="Referrals",
     ))
 
     instagram = await create_campaign(db, CampaignCreate(
         type=CampaignType.CHILD, parent_id=digital.id, name="Instagram Ads",
         source_type=SourceType.DIGITAL, start_date=date(2026, 1, 5), budget=60000, expected_leads_target=100,
+        project_name=PROJECT_NAME, channel="Digital Media", source="Instagram", medium="Paid Social",
+        utm_source="instagram", utm_medium="paid_social", utm_campaign="thane_2bhk_sep",
     ))
     facebook = await create_campaign(db, CampaignCreate(
         type=CampaignType.CHILD, parent_id=digital.id, name="Facebook Ads",
         source_type=SourceType.DIGITAL, start_date=date(2026, 1, 5), budget=50000, expected_leads_target=80,
+        project_name=PROJECT_NAME, channel="Digital Media", source="Facebook", medium="Paid Social",
+        utm_source="facebook", utm_medium="paid_social", utm_campaign="thane_2bhk_sep_fb",
     ))
     ninety9acres = await create_campaign(db, CampaignCreate(
         type=CampaignType.CHILD, parent_id=portals.id, name="99acres",
         source_type=SourceType.PORTAL, start_date=date(2026, 1, 10), budget=70000, expected_leads_target=60,
+        project_name=PROJECT_NAME, channel="Property Portals", source="99acres", medium="Portal Lead",
     ))
     magicbricks = await create_campaign(db, CampaignCreate(
         type=CampaignType.CHILD, parent_id=portals.id, name="MagicBricks",
         source_type=SourceType.PORTAL, start_date=date(2026, 1, 10), budget=50000, expected_leads_target=50,
+        project_name=PROJECT_NAME, channel="Property Portals", source="MagicBricks", medium="Portal Lead",
     ))
     customer_referral = await create_campaign(db, CampaignCreate(
         type=CampaignType.CHILD, parent_id=referrals.id, name="Customer Referral",
         source_type=SourceType.REFERRAL, start_date=date(2026, 1, 15),
+        project_name=PROJECT_NAME, channel="Referrals", source="Customer Referral", medium="Word of Mouth",
     ))
 
-    print("Created 3 parent campaigns and 5 child campaigns")
+    # Advance the seeded campaigns through the real governed lifecycle
+    # (Submitted -> Approved -> Active) so the demo shows the approval
+    # workflow, not just the Draft a new campaign starts in. One child is
+    # left Pending Approval and one Rejected to demonstrate those states too.
+    async def _approve_and_activate(campaign, submitter="Rahul (Marketing)", approver="Marketing Manager"):
+        await submit_for_approval(db, campaign.id, actor=submitter)
+        await approve_campaign(db, campaign.id, actor=approver, comment="Approved for launch")
+        await transition_status(db, campaign.id, CampaignStatus.ACTIVE)
+
+    for campaign in (digital, portals, instagram, ninety9acres, magicbricks, referrals, customer_referral):
+        await _approve_and_activate(campaign)
+
+    # Facebook Ads: approved, activated, then paused — demonstrates the
+    # Active -> Paused edge.
+    await _approve_and_activate(facebook)
+    await transition_status(db, facebook.id, CampaignStatus.PAUSED)
+
+    print("Created 3 parent campaigns and 5 child campaigns (governed Active/Paused lifecycle demo)")
 
     # --- Leads: name, phone, campaign, channel, raw_inquiry, target stage, score, win_prob
     lead_specs = [
@@ -109,8 +138,11 @@ async def seed(db):
 
     created_leads = []
     for name, phone, campaign_id, channel, inquiry, stage, score, win_prob in lead_specs:
+        utm = {}
+        if campaign_id == instagram.id:
+            utm = {"utm_source": "instagram", "utm_medium": "paid_social", "utm_campaign": "thane_2bhk_sep"}
         result = await create_lead(db, LeadCreate(
-            name=name, phone=phone, campaign_id=campaign_id, channel=channel, raw_inquiry=inquiry,
+            name=name, phone=phone, campaign_id=campaign_id, channel=channel, raw_inquiry=inquiry, **utm,
         ))
         update = {"customer_state.stage": stage, "lead_score": score}
         if win_prob is not None:

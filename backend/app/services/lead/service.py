@@ -40,6 +40,11 @@ async def _insert_pre_lead(
     raw_inquiry: str | None,
     disposition: str,
     contacted_at: datetime,
+    utm_source: str | None = None,
+    utm_medium: str | None = None,
+    utm_campaign: str | None = None,
+    utm_content: str | None = None,
+    utm_term: str | None = None,
 ) -> dict:
     """Shared insert path for Database_Design_V1.md §4.3 — used both by
     create_lead's automatic touchpoint logging and by the manual
@@ -51,6 +56,11 @@ async def _insert_pre_lead(
         "contacted_at": contacted_at,
         "raw_inquiry": raw_inquiry,
         "disposition": disposition,
+        "utm_source": utm_source,
+        "utm_medium": utm_medium,
+        "utm_campaign": utm_campaign,
+        "utm_content": utm_content,
+        "utm_term": utm_term,
         "created_at": contacted_at,
     }
     result = await db.pre_leads.insert_one(doc)
@@ -75,7 +85,19 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
             raw_inquiry=payload.raw_inquiry,
             disposition=Disposition.REPEAT_CONTACT.value,
             contacted_at=now,
+            utm_source=payload.utm_source,
+            utm_medium=payload.utm_medium,
+            utm_campaign=payload.utm_campaign,
+            utm_content=payload.utm_content,
+            utm_term=payload.utm_term,
         )
+        # Latest-touch attribution updates on every new touchpoint; original
+        # (first-touch) is never rewritten (spec §9/§32 Rule 3).
+        await db.leads.update_one(
+            {"_id": existing["_id"]},
+            {"$set": {"latest_campaign_id": payload.campaign_id, "updated_at": now}},
+        )
+        existing["latest_campaign_id"] = payload.campaign_id
         return to_out(existing, deduplicated=True)
 
     # FR-LEAD-001/003: new Lead + initial Pre-Lead.
@@ -84,6 +106,8 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
         "phone": normalize_phone(payload.phone),
         "email": payload.email,
         "campaign_id": payload.campaign_id,
+        "original_campaign_id": payload.campaign_id,
+        "latest_campaign_id": payload.campaign_id,
         "customer_state": CustomerState(last_interaction_at=now).model_dump(),
         "consent": Consent().model_dump(),
         "lead_score": 0,
@@ -103,6 +127,11 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
         raw_inquiry=payload.raw_inquiry,
         disposition=Disposition.FIRST_CONTACT.value,
         contacted_at=now,
+        utm_source=payload.utm_source,
+        utm_medium=payload.utm_medium,
+        utm_campaign=payload.utm_campaign,
+        utm_content=payload.utm_content,
+        utm_term=payload.utm_term,
     )
 
     # TODO (Sprint 3+, FR-LEAD-004): dispatch LLM extraction of budget/config/
@@ -120,7 +149,7 @@ async def get_lead(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
 async def list_pre_leads(db: AsyncIOMotorDatabase, lead_id: str) -> list[dict]:
     """GET /leads/{leadId}/pre-leads — API_Specification_V1.md §4.
     Ordered by contacted_at desc, per Database_Design_V1.md §7 index."""
-    cursor = db.pre_leads.find({"lead_id": ObjectId(lead_id)}).sort("contacted_at", -1)
+    cursor = db.pre_leads.find({"lead_id": ObjectId(lead_id)}).sort([("contacted_at", -1), ("_id", -1)])
     return [doc async for doc in cursor]
 
 
@@ -141,16 +170,31 @@ async def add_manual_pre_lead(db: AsyncIOMotorDatabase, lead_id: str, payload: P
         raw_inquiry=payload.raw_inquiry,
         disposition=payload.disposition.value,
         contacted_at=now,
+        utm_source=payload.utm_source,
+        utm_medium=payload.utm_medium,
+        utm_campaign=payload.utm_campaign,
+        utm_content=payload.utm_content,
+        utm_term=payload.utm_term,
+    )
+    await db.leads.update_one(
+        {"_id": ObjectId(lead_id)},
+        {"$set": {"latest_campaign_id": payload.campaign_id, "updated_at": now}},
     )
     return pre_lead_to_out(doc)
 
 
-async def list_leads(db: AsyncIOMotorDatabase, *, stage: str | None = None, limit: int = 50) -> list[dict]:
+async def list_leads(
+    db: AsyncIOMotorDatabase, *, stage: str | None = None, campaign_id: str | None = None, limit: int = 50
+) -> list[dict]:
     """GET /leads — API_Specification_V1.md §4. Filter by
-    customerState.stage per the documented `?stage=` query param."""
+    customerState.stage and/or campaign_id (matches a Lead's own
+    campaign_id — the campaign it's currently attributed to; used by
+    Campaign Detail's "View All Leads" link)."""
     query: dict = {}
     if stage:
         query["customer_state.stage"] = stage
+    if campaign_id:
+        query["campaign_id"] = campaign_id
     cursor = db.leads.find(query).sort("created_at", -1).limit(limit)
     leads = [doc async for doc in cursor]
 
@@ -174,6 +218,8 @@ def to_out(doc: dict, deduplicated: bool = False) -> LeadOut:
         phone=doc["phone"],
         email=doc.get("email"),
         campaign_id=doc["campaign_id"],
+        original_campaign_id=doc.get("original_campaign_id", doc["campaign_id"]),
+        latest_campaign_id=doc.get("latest_campaign_id", doc["campaign_id"]),
         customer_state=CustomerState(**doc["customer_state"]),
         consent=Consent(**doc["consent"]),
         lead_score=doc.get("lead_score", 0),
@@ -194,5 +240,10 @@ def pre_lead_to_out(doc: dict) -> PreLeadOut:
         contacted_at=doc["contacted_at"],
         raw_inquiry=doc.get("raw_inquiry"),
         disposition=doc["disposition"],
+        utm_source=doc.get("utm_source"),
+        utm_medium=doc.get("utm_medium"),
+        utm_campaign=doc.get("utm_campaign"),
+        utm_content=doc.get("utm_content"),
+        utm_term=doc.get("utm_term"),
         created_at=doc["created_at"],
     )

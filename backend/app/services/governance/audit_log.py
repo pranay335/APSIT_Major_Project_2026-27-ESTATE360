@@ -24,6 +24,9 @@ async def write_entry(
     human_approval_required: bool,
     subject_lead_id: str | None = None,
     subject_deal_id: str | None = None,
+    subject_campaign_id: str | None = None,
+    approver_id: str | None = None,
+    approval_decision: str | None = None,
 ) -> AuditLogEntry:
     now = datetime.now(timezone.utc)
     doc = {
@@ -31,11 +34,12 @@ async def write_entry(
         "proposed_by": proposed_by,
         "subject_lead_id": subject_lead_id,
         "subject_deal_id": subject_deal_id,
+        "subject_campaign_id": subject_campaign_id,
         "rules_checked": [r.model_dump() for r in rules_checked],
         "decision": decision.value,
         "human_approval_required": human_approval_required,
-        "approver_id": None,
-        "approval_decision": None,
+        "approver_id": approver_id,
+        "approval_decision": approval_decision,
         "timestamp": now,
     }
     result = await db.governance_audit_log.insert_one(doc)
@@ -47,12 +51,15 @@ async def list_entries(
     db: AsyncIOMotorDatabase,
     *,
     lead_id: str | None = None,
+    campaign_id: str | None = None,
     decision: str | None = None,
     limit: int = 50,
 ) -> list[AuditLogEntry]:
     query: dict = {}
     if lead_id:
         query["subject_lead_id"] = lead_id
+    if campaign_id:
+        query["subject_campaign_id"] = campaign_id
     if decision:
         query["decision"] = decision
     cursor = db.governance_audit_log.find(query).sort("timestamp", -1).limit(limit)
@@ -66,6 +73,7 @@ def _to_entry(doc: dict) -> AuditLogEntry:
         proposed_by=doc["proposed_by"],
         subject_lead_id=doc.get("subject_lead_id"),
         subject_deal_id=doc.get("subject_deal_id"),
+        subject_campaign_id=doc.get("subject_campaign_id"),
         rules_checked=[RuleCheckResult(**r) for r in doc["rules_checked"]],
         decision=Decision(doc["decision"]),
         human_approval_required=doc["human_approval_required"],

@@ -1,20 +1,26 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { listLeads } from "../api/leads";
+import { getCampaign } from "../api/campaigns";
 import StatusBadge from "../components/StatusBadge";
 
 // Table-first Lead list — a lighter precursor to the full Kanban view
 // (UIUX_Design_V1.md §4.1), which needs React Flow drag-and-drop and is a
 // later sprint. This gives a real, working way to see created Leads now.
+// Supports ?campaign=<id> so Campaign Detail's "View All Leads" can link
+// here pre-filtered (Feature 2).
 export default function LeadList() {
+  const [searchParams] = useSearchParams();
+  const campaignId = searchParams.get("campaign");
   const [leads, setLeads] = useState([]);
+  const [campaignName, setCampaignName] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    listLeads()
+    listLeads({ campaignId })
       .then((data) => {
         if (!cancelled) setLeads(data);
       })
@@ -24,15 +30,32 @@ export default function LeadList() {
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
+    if (campaignId) {
+      getCampaign(campaignId).then((c) => {
+        if (!cancelled) setCampaignName(c.name);
+      }).catch(() => {});
+    } else {
+      setCampaignName(null);
+    }
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [campaignId]);
 
   return (
     <div className="max-w-4xl mx-auto p-6">
       <div className="flex items-center justify-between mb-4">
-        <h1 className="text-xl font-semibold">Leads</h1>
+        <div>
+          <h1 className="text-xl font-semibold">Leads</h1>
+          {campaignId && (
+            <p className="text-xs text-neutral mt-1">
+              Filtered by campaign: <span className="font-medium">{campaignName ?? campaignId}</span>{" "}
+              <Link to="/leads" className="text-primary">
+                (clear)
+              </Link>
+            </p>
+          )}
+        </div>
         <Link to="/leads/new" className="text-primary text-sm font-medium">
           + New Lead
         </Link>
@@ -42,7 +65,7 @@ export default function LeadList() {
       {error && <p className="text-danger text-sm">{error}</p>}
 
       {!loading && !error && leads.length === 0 && (
-        <p className="text-neutral text-sm">No leads yet. Create one to get started.</p>
+        <p className="text-neutral text-sm">No leads yet{campaignId ? " for this campaign" : ""}.</p>
       )}
 
       {!loading && leads.length > 0 && (

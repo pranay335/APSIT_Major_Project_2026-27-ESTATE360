@@ -30,9 +30,10 @@ async def post_lead(payload: LeadCreate, db: AsyncIOMotorDatabase = Depends(get_
 @router.get("", response_model=list[LeadOut])
 async def get_leads(
     stage: str | None = None,
+    campaign_id: str | None = None,
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    docs = await list_leads(db, stage=stage)
+    docs = await list_leads(db, stage=stage, campaign_id=campaign_id)
     return [to_out(d) for d in docs]
 
 

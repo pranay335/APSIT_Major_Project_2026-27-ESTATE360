@@ -24,6 +24,7 @@ class ActionType(str, Enum):
     EMAIL_SEND = "email_send"
     QUOTATION_DISPATCH = "quotation_dispatch"
     DEAL_STAGE_CHANGE = "deal_stage_change"
+    CAMPAIGN_STATUS_CHANGE = "campaign_status_change"
 
 
 class GovernanceCheckRequest(BaseModel):
@@ -53,6 +54,7 @@ class AuditLogEntry(BaseModel):
     proposed_by: str
     subject_lead_id: str | None = None
     subject_deal_id: str | None = None
+    subject_campaign_id: str | None = None
     rules_checked: list[RuleCheckResult]
     decision: Decision
     human_approval_required: bool

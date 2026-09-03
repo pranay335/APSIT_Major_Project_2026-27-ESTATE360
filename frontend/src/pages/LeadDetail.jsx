@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { getLead, getPreLeads } from "../api/leads";
 import { getAuditLog } from "../api/governance";
+import { getCampaign } from "../api/campaigns";
 import StatusBadge from "../components/StatusBadge";
 import DecisionBadge from "../components/DecisionBadge";
 
@@ -16,17 +17,37 @@ export default function LeadDetail() {
   const [lead, setLead] = useState(null);
   const [preLeads, setPreLeads] = useState([]);
   const [auditLog, setAuditLog] = useState([]);
+  const [originalCampaign, setOriginalCampaign] = useState(null);
+  const [latestCampaign, setLatestCampaign] = useState(null);
+  const [campaignNames, setCampaignNames] = useState({});
   const [error, setError] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([getLead(leadId), getPreLeads(leadId), getAuditLog({ leadId })])
       .then(([leadData, preLeadData, auditData]) => {
-        if (!cancelled) {
-          setLead(leadData);
-          setPreLeads(preLeadData);
-          setAuditLog(auditData);
+        if (cancelled) return;
+        setLead(leadData);
+        setPreLeads(preLeadData);
+        setAuditLog(auditData);
+
+        getCampaign(leadData.original_campaign_id).then((c) => {
+          if (!cancelled) setOriginalCampaign(c);
+        }).catch(() => {});
+
+        if (leadData.latest_campaign_id === leadData.original_campaign_id) {
+          setLatestCampaign(null);
+        } else {
+          getCampaign(leadData.latest_campaign_id).then((c) => {
+            if (!cancelled) setLatestCampaign(c);
+          }).catch(() => {});
         }
+
+        const uniqueCampaignIds = [...new Set(preLeadData.map((pl) => pl.campaign_id))];
+        Promise.all(uniqueCampaignIds.map((id) => getCampaign(id).then((c) => [id, c.name]).catch(() => [id, null])))
+          .then((pairs) => {
+            if (!cancelled) setCampaignNames(Object.fromEntries(pairs));
+          });
       })
       .catch((err) => {
         if (!cancelled) setError(err.response?.data?.error?.message ?? "Failed to load lead");
@@ -69,7 +90,41 @@ export default function LeadDetail() {
           </dl>
         </section>
 
-        <section id="contact-history" className="border rounded p-4">
+        <section className="border rounded p-4">
+          <h2 className="text-sm font-semibold text-neutral mb-3">Attribution</h2>
+          <dl className="text-sm space-y-2">
+            <div className="flex justify-between">
+              <dt className="text-neutral">First Touch (Original)</dt>
+              <dd>
+                {originalCampaign ? (
+                  <Link to={`/campaigns/${originalCampaign.id}`} className="text-primary">
+                    {originalCampaign.name}
+                  </Link>
+                ) : (
+                  "—"
+                )}
+              </dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-neutral">Latest Touch</dt>
+              <dd>
+                {latestCampaign ? (
+                  <Link to={`/campaigns/${latestCampaign.id}`} className="text-primary">
+                    {latestCampaign.name}
+                  </Link>
+                ) : (
+                  <span className="text-xs text-neutral">Same as first touch</span>
+                )}
+              </dd>
+            </div>
+            <div className="flex justify-between">
+              <dt className="text-neutral">Pre-Lead Touchpoints</dt>
+              <dd>{lead.pre_lead_count}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section id="contact-history" className="border rounded p-4 col-span-2">
           <h2 className="text-sm font-semibold text-neutral mb-3">
             Contact History{" "}
             <span className="font-normal">({preLeads.length})</span>
@@ -82,6 +137,13 @@ export default function LeadDetail() {
                   <span className="capitalize">{pl.channel.replace("_", " ")}</span>
                   <span className="text-xs text-neutral capitalize">{pl.disposition.replace("_", " ")}</span>
                 </div>
+                <p className="text-xs text-primary mt-1">
+                  {campaignNames[pl.campaign_id] ? (
+                    <Link to={`/campaigns/${pl.campaign_id}`}>{campaignNames[pl.campaign_id]}</Link>
+                  ) : (
+                    "—"
+                  )}
+                </p>
                 {pl.raw_inquiry && <p className="text-xs text-neutral mt-1">"{pl.raw_inquiry}"</p>}
                 <p className="text-xs text-neutral">{new Date(pl.contacted_at).toLocaleString()}</p>
               </li>

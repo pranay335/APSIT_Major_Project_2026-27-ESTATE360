@@ -11,8 +11,8 @@ export async function getLead(leadId) {
   return data;
 }
 
-export async function listLeads({ stage } = {}) {
-  const { data } = await apiClient.get("/leads", { params: { stage } });
+export async function listLeads({ stage, campaignId } = {}) {
+  const { data } = await apiClient.get("/leads", { params: { stage, campaign_id: campaignId } });
   return data;
 }
 

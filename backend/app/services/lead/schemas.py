@@ -51,6 +51,11 @@ class LeadCreate(BaseModel):
     campaign_id: str
     channel: str  # portal | webform | call | whatsapp | walkin | cp_referral
     raw_inquiry: str | None = None
+    utm_source: str | None = None
+    utm_medium: str | None = None
+    utm_campaign: str | None = None
+    utm_content: str | None = None
+    utm_term: str | None = None
 
 
 class LeadOut(BaseModel):
@@ -59,6 +64,8 @@ class LeadOut(BaseModel):
     phone: str
     email: str | None = None
     campaign_id: str
+    original_campaign_id: str | None = None  # first-touch — set once, never overwritten
+    latest_campaign_id: str | None = None  # latest-touch — updated on each new Pre-Lead
     customer_state: CustomerState
     consent: Consent
     lead_score: int = 0
@@ -92,6 +99,11 @@ class PreLeadCreate(BaseModel):
     campaign_id: str
     raw_inquiry: str | None = None
     disposition: Disposition = Disposition.REENGAGEMENT
+    utm_source: str | None = None
+    utm_medium: str | None = None
+    utm_campaign: str | None = None
+    utm_content: str | None = None
+    utm_term: str | None = None
 
 
 class PreLeadOut(BaseModel):
@@ -102,4 +114,9 @@ class PreLeadOut(BaseModel):
     contacted_at: datetime
     raw_inquiry: str | None = None
     disposition: Disposition
+    utm_source: str | None = None
+    utm_medium: str | None = None
+    utm_campaign: str | None = None
+    utm_content: str | None = None
+    utm_term: str | None = None
     created_at: datetime
