@@ -27,7 +27,7 @@
 1. [Product Summary](#1-product-summary)
 2. [Prioritized Feature List](#2-prioritized-feature-list)
 3. [User Stories](#3-user-stories)
-4. [Acceptance Criteria (P0 Features)](#4-acceptance-criteria-p0-features)
+4. [Acceptance Criteria](#4-acceptance-criteria)
 5. [MVP Scope Definition](#5-mvp-scope-definition)
 6. [Out of Scope](#6-out-of-scope)
 7. [Feature Dependency Map](#7-feature-dependency-map)
@@ -45,7 +45,7 @@ This PRD translates those 12 modules into buildable, prioritized, testable requi
 
 ## 2. Prioritized Feature List
 
-Priority key: **P0** = Must-have for MVP (system doesn't function without it) · **P1** = Should-have (important, demo works without it) · **P2** = Nice-to-have (build if time permits).
+Priority key: **P0** = Must-have for minimum viable core (system doesn't function without it) · **P1** = Should-have (important for a complete MVP demo, but the core system works without it; select P1 items are included in the MVP as stretch goals) · **P2** = Nice-to-have (build if time permits, deferred past MVP).
 
 ### 2.1 Module 1 — Campaign & Lead Source Management
 
@@ -151,6 +151,9 @@ Priority key: **P0** = Must-have for MVP (system doesn't function without it) ·
 | 10.1 | Structured post-booking query intake with AI auto-categorization | P2 |
 | 10.2 | SLA tracking per query category with breach escalation | P2 |
 | 10.3 | Proactive monthly construction progress updates to buyers | P2 |
+| 10.4 | Complaint handling workflow with assignment to appropriate team member | P2 |
+| 10.5 | Handover checklist tracking (documentation, keys, inspection) | P2 |
+| 10.6 | Supported query types: construction progress, possession timelines, documentation status, payment receipts, complaints | P2 |
 
 ### 2.11 Module 11 — Governance & Compliance Engine
 
@@ -164,12 +167,16 @@ Priority key: **P0** = Must-have for MVP (system doesn't function without it) ·
 | 11.6 | Full audit trail logging for every governance decision (allow/block/escalate) | P0 |
 | 11.7 | TRAI DLT template validation — unregistered WhatsApp/SMS templates blocked | P0 |
 | 11.8 | Call recording, transcription, and automated disclosure/compliance transcript scan | P0 |
-| 11.9 | RERA disclosure injection in buyer communications | P1 |
+| 11.9 | RERA disclosure injection in buyer communications | P0 |
 | 11.10 | Weekly 10% random call QA sample workflow for manager review | P1 |
 | 11.11 | Budget-authority gate — discount beyond threshold requires manager approval | P1 |
 | 11.12 | High-value deal gate (>₹1 Cr in negotiation) requires manager review | P1 |
 | 11.13 | Legal document dispatch gate (Human-in-the-Loop) | P2 |
 | 11.14 | Safe Mode — automatic halt of all autonomous outreach if Governance Layer is unavailable | P0 |
+| 11.15 | DPDP data retention enforcement — personal data auto-anonymized after 3 years post-lead closure | P1 |
+| 11.16 | DPDP right to erasure — buyer requests deletion; records anonymized within 30 days | P1 |
+| 11.17 | DPDP breach notification — internal team alerted within 24 hours; impacted individuals within 72 hours | P1 |
+| 11.18 | Role-based access control — agents see only assigned leads; CPs see only their referred leads | P0 |
 
 ### 2.12 Module 12 — Analytics & Intelligence Dashboard
 
@@ -232,11 +239,60 @@ Roles referenced: **System/Agent** (the NEXUS Agent Runtime and its specialized 
 - As a **Developer Admin**, I want a real-time pipeline dashboard showing deals by stage and stalled opportunities, so that I can intervene before deals go cold.
 - As a **Sales Manager (Developer Admin)**, I want to see AI disclosure compliance rate as a tracked metric, so that I have ongoing proof the system is behaving correctly, not just a one-time audit.
 
+### Booking & Payment
+- As a **System/Agent**, I want to auto-populate the booking form from CRM data and flag missing fields, so that the sales team doesn't waste time on manual data entry.
+- As a **System/Agent**, I want to send automated payment reminders at T-7, T-3, T-0, and escalate overdue payments to the manager at T+7, so that payment collection stays on track without manual follow-up.
+- As a **Developer Admin**, I want booking dispatch to always require explicit human confirmation, so that no binding financial commitment goes out without oversight.
+- As a **Customer**, I want to receive timely reminders about upcoming payment milestones, so that I never miss a deadline unintentionally.
+
+### Document Intelligence
+- As a **Customer**, I want to upload my KYC documents once and have the system extract the required fields automatically, so that I don't have to fill forms repeatedly.
+- As a **System/Agent**, I want to flag low-confidence document extractions for human review, so that data quality is maintained without slowing down high-confidence cases.
+- As a **Compliance Officer**, I want all KYC data encrypted at rest per the DPDP Act, so that we meet data protection obligations structurally.
+
+### Customer Support
+- As a **Customer**, I want to submit post-booking queries through a structured portal and receive an automated acknowledgment with expected resolution time, so that I know my issue is being tracked.
+- As a **Customer**, I want to receive proactive monthly construction progress updates, so that I don't have to call the developer's office for status.
+- As a **Developer Admin**, I want support queries auto-categorized and assigned to the appropriate team member with SLA tracking, so that no query falls through the cracks.
+
 ---
 
-## 4. Acceptance Criteria (P0 Features)
+## 4. Acceptance Criteria
 
-### 4.1 Agent Runtime & Core Orchestration
+### 4.1 Campaign & Lead Source Management
+
+**Feature 1.1 — Campaign CRUD**
+- Developer Admin can create a Parent Campaign and nest Child Campaigns under it; each Child Campaign has source type, start/end dates, budget, and target fields — all required, validated on save.
+- Campaign hierarchy is retrievable via API and displayed correctly in the dashboard.
+
+**Feature 1.2 — Auto-Tagging**
+- Every Lead and Pre-Lead created in the system is automatically tagged to its originating Child Campaign at creation time — verified by checking 100% of test leads have a non-null `campaign_id` field.
+- No Lead record exists in the database without campaign attribution — enforced at the data model level (required field).
+
+**Feature 1.3 — Webhook Ingestion**
+- Inbound webhooks from property portals (99acres, MagicBricks, Housing.com) are parsed, deduplicated, and converted into Lead/Pre-Lead records with correct campaign tagging within 5 seconds of receipt.
+- Malformed webhook payloads are logged with the raw payload and rejection reason — never silently dropped.
+- Duplicate detection: a repeat inquiry from the same phone number or email within the same campaign links as a new Pre-Lead to the existing Lead, not a new Lead.
+
+### 4.2 Customer State & Lead Management
+
+**Feature 2.1 — Unified Lead Record**
+- Every Lead record contains: identity (name, phone, email), contact details, requirements (budget, configuration, location, timeline), and co-applicant fields.
+- Required fields (name, phone) are enforced at the data model level; records missing required fields cannot be saved.
+
+**Feature 2.2 — Pre-Lead Deduplication**
+- When a new inquiry arrives from a phone number or email that matches an existing Lead, the system creates a Pre-Lead linked to that Lead — not a duplicate Lead.
+- Deduplication is verified by test cases: submitting the same contact via two different campaigns produces one Lead with two Pre-Leads.
+
+**Feature 2.3 — Dynamic Customer State**
+- Customer State (stage, intent score, active objections, pending tasks) is updated automatically after every interaction event (call, message, site visit, form submission).
+- State transitions are logged with timestamps and triggering events — queryable for audit.
+
+**Feature 2.4 — Memory vs. Knowledge Separation**
+- Interaction history (Memory) is stored in the primary database (MongoDB) per customer; inventory, pricing, and FAQ data (Knowledge) is stored separately and queryable via vector search (Qdrant).
+- An agent can retrieve a customer's full interaction history without loading inventory data, and vice versa — verified by API tests.
+
+### 4.3 Agent Runtime & Core Orchestration
 
 **Feature 3.1 — Central Agent Runtime**
 - Given a new business event (e.g., `LeadCreated`, `CallCompleted`), the Runtime parses Customer State and dispatches the correct specialized agent within a defined latency budget, logged with a timestamp.
@@ -248,19 +304,31 @@ Roles referenced: **System/Agent** (the NEXUS Agent Runtime and its specialized 
 - No fixed "Day-1/Day-3/Day-7" logic is present anywhere in the NBA decision path — action selection is state-driven, verified by code review and test cases with varied Customer States producing different actions.
 - 100% of outbound voice actions are timestamp-checked against 9:00 AM–9:00 PM IST before execution; any action generated outside this window is queued, never executed. Verified via automated test suite firing events at boundary and out-of-window timestamps.
 
-### 4.2 Qualification & Property Matching
+### 4.4 Qualification & Property Matching
 
 **Feature 3.2 — Qualification Agent**
 - Every AI-initiated qualification call opens with the mandatory AI disclosure line before any other content is spoken — verified on 100% of test call transcripts.
 - Budget, configuration, location, and possession timeline are extracted and written to the Lead record within 5 seconds of call completion, with ≥85% field-accuracy against human-reviewed ground truth on a 100-call test sample (per the Vision Document's own validation methodology).
 - If the buyer requests a human at any point, the call is transferred within the same session — no call in the test set may end without honoring this request.
 
+**Feature 4.1 — Property Inventory CRUD**
+- Developer Admin can create, read, update, and delete property records with full hierarchy: project → tower → floor → unit, each with price, availability status, configuration, and amenities.
+- Availability status changes (Available → Reserved → Booked) are reflected in the system within one database write cycle — no stale availability served to agents or dashboard.
+- Deleting or deactivating a unit that is referenced by an active Lead's matched-units list triggers a re-match notification — never a dead reference.
+
 **Feature 4.2 / 4.3 — Property Matching**
 - For a given buyer profile, the system returns the top-3 matching available units, precision ≥90% top-3 against a 50-profile test set evaluated by a domain expert.
 - Matched units returned during a live call within the round-trip latency budget (95th percentile <800ms per the Vision Document's target).
 - Units with status "Booked," "Reserved," or "On Hold" are never returned as available matches — verified by test cases covering each status.
 
-### 4.3 Governance & Compliance Engine (highest-scrutiny module)
+### 4.5 Site Visit Management
+
+**Feature 5.1 — Auto-Book Site Visit**
+- When the buyer agrees to a site visit during a qualification call, the system books the next available slot on the assigned sales agent's calendar within the same interaction — no manual scheduling step required.
+- Booked visits are constrained to site office hours — no visit can be scheduled outside configured operating hours.
+- Double-booking prevention: no two visits are scheduled in the same slot for the same sales agent — verified by concurrent-booking test cases.
+
+### 4.6 Governance & Compliance Engine (highest-scrutiny module)
 
 **Feature 11.1 — AI Disclosure Hard Rule**
 - 100% of AI-initiated calls and messages in the test/audit sample include the disclosure statement verbatim (or within an approved template variant) before any substantive content. Any miss is logged as a governance incident — zero tolerance, measured via automated transcript scan.
@@ -290,11 +358,19 @@ Roles referenced: **System/Agent** (the NEXUS Agent Runtime and its specialized 
 - 100% of AI-initiated calls are recorded and transcribed.
 - Every transcript is automatically scanned for disclosure presence, with scan results feeding the governance audit log; scan coverage is 100% of calls, not a sample (the 10% QA sample in 11.10 is a *human* review layer on top of this automated 100% scan).
 
+**Feature 11.9 — RERA Disclosure**
+- Mandatory RERA project disclosures (RERA registration number, project details as per regulatory requirement) are injected into every buyer-facing communication — verified on 100% of test messages and call transcripts.
+- RERA disclosure content is configurable per project but cannot be omitted — absence triggers a governance block, logged as an incident.
+
 **Feature 11.14 — Safe Mode**
 - If the Governance Layer becomes unavailable (health check failure), all autonomous outbound AI actions halt within one polling interval; no customer-facing AI action executes while the Governance Layer is down — verified by a chaos/failure-injection test that kills the Governance service and confirms zero outbound actions fire afterward.
 - Human agents receive a dashboard alert listing affected leads with last-known context when Safe Mode activates.
 
-### 4.4 Dashboard
+**Feature 11.18 — Role-Based Access Control**
+- Sales agents can view and act on only their assigned leads; CPs can view only their referred leads and commission data — verified by cross-user access test cases attempting to read unauthorized records.
+- Admin users have full access; access control is enforced at the API layer, not just the UI — direct API calls with insufficient permissions return 403 Forbidden.
+
+### 4.7 Dashboard
 
 **Feature 12.1 — Real-Time CRM Dashboard**
 - Lead stage, count, and deal value update on the dashboard within a defined refresh interval (e.g., ≤10 seconds) of the underlying CRM record changing.
@@ -306,7 +382,7 @@ Roles referenced: **System/Agent** (the NEXUS Agent Runtime and its specialized 
 
 The Vision Document defines two distinct phasing layers, and both matter to this PRD:
 
-- **Engineering/Academic MVP** (§20 of the Vision Document): the working prototype this project team delivers by the end of Q3, covering the complete lead-to-site-visit pipeline. **This is the MVP this PRD scopes for build.**
+- **Engineering/Academic MVP** (Vision Document §13 and §20): the working prototype this project team delivers by the end of Q3, covering the complete lead-to-site-visit pipeline. **This is the MVP this PRD scopes for build.**
 - **Business Adoption Phasing** (§13 of the Vision Document): a three-phase trust-building rollout (Assisted Intelligence → Supervised Autonomy → Full Autonomy) describing how a *real developer client* would progressively grant the deployed system more autonomy after go-live. This governs configuration/rollout behavior, not what gets engineered first — it is captured here for context and should inform which P0 features ship with an "autonomy toggle."
 
 ### 5.1 What Ships in Phase 1 (MVP — by end of Q3)
@@ -319,7 +395,7 @@ The Vision Document defines two distinct phasing layers, and both matter to this
 | Voice AI | AI-disclosed, TRAI-compliant voice qualification calls (Modules 3, 10 §Voice AI) |
 | Property matching | Vector semantic search, top-3 real-time retrieval (Module 4 P0) |
 | Site visits | Auto-booking on agent calendar (Module 5 P0; confirmations/reminders as P1 stretch) |
-| Compliance | Full Governance Engine hard rules: AI disclosure, DNC, TRAI hours, consent, human opt-out, audit log, Safe Mode, DLT validation (Module 11 — all P0 items) |
+| Compliance | Full Governance Engine hard rules: AI disclosure, DNC, TRAI hours, RERA disclosure, consent, human opt-out, audit log, Safe Mode, DLT validation, role-based access control (Module 11 — all P0 items) |
 | Outreach | DLT-compliant automated follow-up sequences (Module 3 P1, delivered as part of NBA) |
 | CP | Basic CP registration and lead submission portal (Module 8 P1) |
 | Dashboard | Real-time CRM/pipeline dashboard (Module 12 P0) |
@@ -359,6 +435,9 @@ Directly carried from the Vision Document's Scope Boundaries (§18), plus module
 | Discount/price negotiation without human approval | Always requires manager sign-off, in every phase |
 | Deals >₹1 Crore proceeding without manager review | Always requires human review, in every phase |
 | Full Document Intelligence, Customer Support Portal, and CP fraud/commission automation | Deferred past MVP per §5.2 above — not part of this build cycle |
+| Native Mobile Apps (iOS/Android) | UI will be responsive web-based and utilize WhatsApp for mobile delivery. Native app development is excluded. |
+| Legacy Data Migration | The MVP assumes a fresh deployment. Importing and cleaning historical data from Excel/legacy CRMs is excluded. |
+| Telephony/VoIP Infrastructure Provisioning | NEXUS will integrate with standard cloud telephony APIs (e.g., Twilio/Exotel). Setting up physical PBX or SIP trunks is excluded. |
 
 ---
 
@@ -403,7 +482,7 @@ Module 8 (CP Portal) ── depends on Module 1 (campaign/lead attribution) for 
 
 ### 8.3 Traceability Note
 
-Every priority and acceptance criterion in this PRD is derived directly from the Vision Document's stated modules (§8), governance rules (§8.11, §14), phased rollout (§13), and validation targets (§17, §19). Where the Vision Document presented two framings of "Phase 1" (business trust rollout vs. academic build scope), this PRD explicitly resolves the ambiguity in §5 — engineering builds against the academic MVP (§20 of the Vision Document), while the business rollout phasing (§13) is treated as a post-deployment configuration concern.
+Every priority and acceptance criterion in this PRD is derived directly from the Vision Document's stated modules (§8), governance rules (§8.11, §14), phased rollout (§13), and validation targets (§17, §19). Where the Vision Document presented two framings of "Phase 1" (business trust rollout vs. academic build scope), this PRD explicitly resolves the ambiguity in §5 — engineering builds against the academic MVP (Vision Document §13 and §20), while the business rollout phasing (§13) is treated as a post-deployment configuration concern.
 
 ---
 
