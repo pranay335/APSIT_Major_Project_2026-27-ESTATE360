@@ -14,7 +14,7 @@ from app.services.lead.service import create_lead
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def _make_child(db, name, parent_id, **overrides) -> str:

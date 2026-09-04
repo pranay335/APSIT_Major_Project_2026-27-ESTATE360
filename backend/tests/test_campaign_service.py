@@ -11,7 +11,7 @@ from app.services.campaign.service import campaign_exists, create_campaign, get_
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def test_create_parent_campaign(db):

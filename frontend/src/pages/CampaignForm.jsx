@@ -1,14 +1,24 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { createCampaign, listCampaigns } from "../api/campaigns";
+import {
+  ALL_ATTRIBUTION_FIELD_NAMES,
+  CAMPAIGN_ATTRIBUTION_CONFIG,
+  buildDefaultAttributionValues,
+  getChannelConfig,
+  getChannelsForSourceType,
+} from "../config/campaignAttribution";
 
-const SOURCE_TYPES = ["digital", "portal", "offline", "referral"];
+const SOURCE_TYPES = Object.keys(CAMPAIGN_ATTRIBUTION_CONFIG);
+
+const emptyAttribution = () => Object.fromEntries(ALL_ATTRIBUTION_FIELD_NAMES.map((name) => [name, ""]));
 
 // Create Parent or Child Campaign — Vision_Document_V2.md §8.1, SRS
 // FR-CAM-001/002. A Child requires an existing Parent (enforced both here
 // for a good UX and on the backend as the real gate). Sectioned per the
 // production Campaign spec: Basic Info / Channel / Duration / Budget &
-// Targets / Attribution (UTM).
+// Targets / Attribution & Tracking — the last section is fully dynamic,
+// driven by CAMPAIGN_ATTRIBUTION_CONFIG (Dynamic Campaign Attribution spec).
 export default function CampaignForm() {
   const navigate = useNavigate();
   const [type, setType] = useState("parent");
@@ -19,9 +29,7 @@ export default function CampaignForm() {
     description: "",
     projectName: "",
     sourceType: "digital",
-    channel: "",
-    source: "",
-    medium: "",
+    channelKey: "",
     startDate: new Date().toISOString().slice(0, 10),
     endDate: "",
     budget: "",
@@ -31,12 +39,8 @@ export default function CampaignForm() {
     expectedBookings: "",
     expectedRevenue: "",
     campaignOwner: "",
-    utmSource: "",
-    utmMedium: "",
-    utmCampaign: "",
-    utmContent: "",
-    utmTerm: "",
   });
+  const [attribution, setAttribution] = useState(emptyAttribution());
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -48,15 +52,55 @@ export default function CampaignForm() {
     return (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
   }
 
+  function updateAttribution(field) {
+    return (e) => setAttribution((a) => ({ ...a, [field]: e.target.value }));
+  }
+
+  // Source Type change: clear Channel selection and every attribution field
+  // — nothing from the previous type may silently remain (spec §7/§13).
+  function handleSourceTypeChange(e) {
+    const sourceType = e.target.value;
+    setForm((f) => ({ ...f, sourceType, channelKey: "" }));
+    setAttribution(emptyAttribution());
+  }
+
+  // Channel change: clear attribution fields belonging to the PREVIOUS
+  // channel, then populate the new channel's defaults (prefilled but
+  // editable) — never retain e.g. utm_source=instagram after switching to
+  // Google (spec §13's worked example).
+  function handleChannelChange(e) {
+    const channelKey = e.target.value;
+    setForm((f) => ({ ...f, channelKey }));
+    setAttribution(buildDefaultAttributionValues(form.sourceType, channelKey));
+  }
+
   function num(value) {
     return value === "" ? null : Number(value);
   }
+
+  const channels = getChannelsForSourceType(form.sourceType);
+  const activeChannel = getChannelConfig(form.sourceType, form.channelKey);
 
   async function handleSubmit(e) {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
     try {
+      // Only submit attribution fields that belong to the selected channel
+      // (plus its fixedValues) — irrelevant fields stay "" and are sent as
+      // null, never leaking a stale value from a different channel/type
+      // (spec §7/§21 frontend test #20).
+      const relevantFieldNames = new Set([
+        ...(activeChannel?.fields.map((f) => f.name) ?? []),
+        ...(activeChannel?.fixedValues ? Object.keys(activeChannel.fixedValues) : []),
+      ]);
+      const attributionPayload = Object.fromEntries(
+        ALL_ATTRIBUTION_FIELD_NAMES.map((name) => [
+          name,
+          relevantFieldNames.has(name) && attribution[name] ? attribution[name] : null,
+        ])
+      );
+
       const campaign = await createCampaign({
         type,
         parent_id: type === "child" ? form.parentId : null,
@@ -64,9 +108,9 @@ export default function CampaignForm() {
         description: form.description || null,
         project_name: form.projectName || null,
         source_type: form.sourceType,
-        channel: form.channel || null,
-        source: form.source || null,
-        medium: form.medium || null,
+        channel: CAMPAIGN_ATTRIBUTION_CONFIG[form.sourceType]?.label || null,
+        source: activeChannel?.source || null,
+        medium: activeChannel?.medium || null,
         start_date: form.startDate,
         end_date: form.endDate || null,
         budget: num(form.budget),
@@ -76,11 +120,7 @@ export default function CampaignForm() {
         expected_bookings: num(form.expectedBookings),
         expected_revenue: num(form.expectedRevenue),
         campaign_owner: form.campaignOwner || null,
-        utm_source: form.utmSource || null,
-        utm_medium: form.utmMedium || null,
-        utm_campaign: form.utmCampaign || null,
-        utm_content: form.utmContent || null,
-        utm_term: form.utmTerm || null,
+        ...attributionPayload,
       });
       navigate(type === "child" ? `/campaigns/${campaign.id}` : "/campaigns");
     } catch (err) {
@@ -152,40 +192,45 @@ export default function CampaignForm() {
           />
           <input
             className="w-full border rounded px-3 py-2"
-            placeholder="Project (e.g. NEXUS Heights — Thane, optional)"
+            placeholder="Project (e.g. Estate360 Heights — Thane, optional)"
             value={form.projectName}
             onChange={update("projectName")}
           />
         </Section>
 
         <Section title="Channel">
-          <select className="w-full border rounded px-3 py-2" value={form.sourceType} onChange={update("sourceType")}>
-            {SOURCE_TYPES.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <div className="flex gap-3">
-            <input
-              className="flex-1 border rounded px-3 py-2"
-              placeholder="Channel (e.g. Digital Media)"
-              value={form.channel}
-              onChange={update("channel")}
-            />
-            <input
-              className="flex-1 border rounded px-3 py-2"
-              placeholder="Source (e.g. Instagram)"
-              value={form.source}
-              onChange={update("source")}
-            />
-            <input
-              className="flex-1 border rounded px-3 py-2"
-              placeholder="Medium (e.g. Paid Social)"
-              value={form.medium}
-              onChange={update("medium")}
-            />
-          </div>
+          <label className="block text-sm">
+            Source Type
+            <select className="w-full border rounded px-3 py-2 mt-1" value={form.sourceType} onChange={handleSourceTypeChange}>
+              {SOURCE_TYPES.map((s) => (
+                <option key={s} value={s}>
+                  {CAMPAIGN_ATTRIBUTION_CONFIG[s].label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {type === "child" && (
+            <label className="block text-sm">
+              Channel
+              <select className="w-full border rounded px-3 py-2 mt-1" value={form.channelKey} onChange={handleChannelChange} required>
+                <option value="" disabled>
+                  Select Channel
+                </option>
+                {Object.entries(channels).map(([key, ch]) => (
+                  <option key={key} value={key}>
+                    {ch.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {type === "parent" && (
+            <p className="text-xs text-neutral">
+              A Parent Campaign groups Child Campaigns under one initiative — pick a specific Channel (and its
+              Attribution & Tracking) on each Child Campaign instead.
+            </p>
+          )}
         </Section>
 
         <Section title="Duration">
@@ -224,15 +269,45 @@ export default function CampaignForm() {
           <input className="w-full border rounded px-3 py-2" placeholder="Campaign Owner (optional)" value={form.campaignOwner} onChange={update("campaignOwner")} />
         </Section>
 
-        <Section title="Attribution (UTM)">
-          <div className="grid grid-cols-2 gap-3">
-            <input className="border rounded px-3 py-2" placeholder="utm_source" value={form.utmSource} onChange={update("utmSource")} />
-            <input className="border rounded px-3 py-2" placeholder="utm_medium" value={form.utmMedium} onChange={update("utmMedium")} />
-            <input className="border rounded px-3 py-2" placeholder="utm_campaign" value={form.utmCampaign} onChange={update("utmCampaign")} />
-            <input className="border rounded px-3 py-2" placeholder="utm_content" value={form.utmContent} onChange={update("utmContent")} />
-            <input className="border rounded px-3 py-2" placeholder="utm_term" value={form.utmTerm} onChange={update("utmTerm")} />
-          </div>
-        </Section>
+        {type === "child" && (
+          activeChannel ? (
+            <Section title={activeChannel.sectionTitle}>
+              <div className="grid grid-cols-2 gap-3">
+                {activeChannel.fields.map((field) => (
+                  <label key={field.name} className="text-sm">
+                    {field.label}
+                    {field.type === "select" ? (
+                      <select
+                        className="w-full border rounded px-3 py-2 mt-1"
+                        value={attribution[field.name]}
+                        onChange={updateAttribution(field.name)}
+                      >
+                        <option value="">—</option>
+                        {field.options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type={field.type === "date" ? "date" : "text"}
+                        className="w-full border rounded px-3 py-2 mt-1"
+                        placeholder={field.placeholder}
+                        value={attribution[field.name]}
+                        onChange={updateAttribution(field.name)}
+                      />
+                    )}
+                  </label>
+                ))}
+              </div>
+            </Section>
+          ) : (
+            <Section title="Attribution & Tracking">
+              <p className="text-xs text-neutral">Select a Channel above to configure attribution for this campaign.</p>
+            </Section>
+          )
+        )}
 
         <button
           type="submit"

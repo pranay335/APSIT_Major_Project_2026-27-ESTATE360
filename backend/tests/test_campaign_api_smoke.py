@@ -12,7 +12,7 @@ from app.main import app
 @pytest.fixture
 async def client():
     test_client = AsyncMongoMockClient()
-    test_db = test_client["nexus_test"]
+    test_db = test_client["estate360_test"]
     original_get_db = mongo.get_db
     app.dependency_overrides[original_get_db] = lambda: test_db
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:

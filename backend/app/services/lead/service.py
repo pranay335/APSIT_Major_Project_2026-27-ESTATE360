@@ -19,6 +19,17 @@ from app.services.lead.schemas import (
     PreLeadOut,
 )
 
+# Touchpoint-level attribution fields carried by both LeadCreate (first
+# touchpoint) and PreLeadCreate (subsequent touchpoints) — spec §17: every
+# Pre-Lead retains its OWN attribution regardless of which channel it came
+# from, rather than only the Campaign-level defaults.
+ATTRIBUTION_FIELDS = (
+    "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term",
+    "portal_listing_id", "portal_campaign_id",
+    "offline_location", "offline_reference", "event_name", "hoarding_code",
+    "referrer_id", "referral_code", "referral_type",
+)
+
 
 class InvalidCampaignError(ValueError):
     """Raised when campaign_id does not reference an existing Child Campaign
@@ -31,6 +42,10 @@ class LeadNotFoundError(ValueError):
     doesn't exist."""
 
 
+def _extract_attribution(payload) -> dict:
+    return {field: getattr(payload, field) for field in ATTRIBUTION_FIELDS}
+
+
 async def _insert_pre_lead(
     db: AsyncIOMotorDatabase,
     *,
@@ -40,11 +55,7 @@ async def _insert_pre_lead(
     raw_inquiry: str | None,
     disposition: str,
     contacted_at: datetime,
-    utm_source: str | None = None,
-    utm_medium: str | None = None,
-    utm_campaign: str | None = None,
-    utm_content: str | None = None,
-    utm_term: str | None = None,
+    attribution: dict | None = None,
 ) -> dict:
     """Shared insert path for Database_Design_V1.md §4.3 — used both by
     create_lead's automatic touchpoint logging and by the manual
@@ -56,12 +67,9 @@ async def _insert_pre_lead(
         "contacted_at": contacted_at,
         "raw_inquiry": raw_inquiry,
         "disposition": disposition,
-        "utm_source": utm_source,
-        "utm_medium": utm_medium,
-        "utm_campaign": utm_campaign,
-        "utm_content": utm_content,
-        "utm_term": utm_term,
         "created_at": contacted_at,
+        **{field: None for field in ATTRIBUTION_FIELDS},
+        **(attribution or {}),
     }
     result = await db.pre_leads.insert_one(doc)
     doc["_id"] = result.inserted_id
@@ -85,11 +93,7 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
             raw_inquiry=payload.raw_inquiry,
             disposition=Disposition.REPEAT_CONTACT.value,
             contacted_at=now,
-            utm_source=payload.utm_source,
-            utm_medium=payload.utm_medium,
-            utm_campaign=payload.utm_campaign,
-            utm_content=payload.utm_content,
-            utm_term=payload.utm_term,
+            attribution=_extract_attribution(payload),
         )
         # Latest-touch attribution updates on every new touchpoint; original
         # (first-touch) is never rewritten (spec §9/§32 Rule 3).
@@ -127,11 +131,7 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
         raw_inquiry=payload.raw_inquiry,
         disposition=Disposition.FIRST_CONTACT.value,
         contacted_at=now,
-        utm_source=payload.utm_source,
-        utm_medium=payload.utm_medium,
-        utm_campaign=payload.utm_campaign,
-        utm_content=payload.utm_content,
-        utm_term=payload.utm_term,
+        attribution=_extract_attribution(payload),
     )
 
     # TODO (Sprint 3+, FR-LEAD-004): dispatch LLM extraction of budget/config/
@@ -170,11 +170,7 @@ async def add_manual_pre_lead(db: AsyncIOMotorDatabase, lead_id: str, payload: P
         raw_inquiry=payload.raw_inquiry,
         disposition=payload.disposition.value,
         contacted_at=now,
-        utm_source=payload.utm_source,
-        utm_medium=payload.utm_medium,
-        utm_campaign=payload.utm_campaign,
-        utm_content=payload.utm_content,
-        utm_term=payload.utm_term,
+        attribution=_extract_attribution(payload),
     )
     await db.leads.update_one(
         {"_id": ObjectId(lead_id)},
@@ -240,10 +236,6 @@ def pre_lead_to_out(doc: dict) -> PreLeadOut:
         contacted_at=doc["contacted_at"],
         raw_inquiry=doc.get("raw_inquiry"),
         disposition=doc["disposition"],
-        utm_source=doc.get("utm_source"),
-        utm_medium=doc.get("utm_medium"),
-        utm_campaign=doc.get("utm_campaign"),
-        utm_content=doc.get("utm_content"),
-        utm_term=doc.get("utm_term"),
         created_at=doc["created_at"],
+        **{field: doc.get(field) for field in ATTRIBUTION_FIELDS},
     )

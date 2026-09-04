@@ -16,7 +16,7 @@ from app.services.lead.service import InvalidCampaignError, create_lead, list_le
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def _make_child_campaign(db, name="Instagram Ads") -> str:
@@ -66,7 +66,7 @@ async def test_create_lead_rejects_unknown_campaign_id():
     """FR-CAM-003: creation must fail validation if the campaign reference
     does not resolve to a real campaign."""
     client = AsyncMongoMockClient()
-    db = client["nexus_test_no_campaign"]
+    db = client["estate360_test_no_campaign"]
     payload = LeadCreate(name="Ravi Sharma", phone="9876543210", campaign_id="does-not-exist", channel="webform")
 
     with pytest.raises(InvalidCampaignError):

@@ -1,7 +1,7 @@
 [project]
-name = "nexus-backend"
+name = "estate360-backend"
 version = "0.1.0"
-description = "NEXUS — Autonomous AI-Powered Real Estate CRM backend"
+description = "Estate360 — Autonomous AI-Powered Real Estate CRM backend"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",

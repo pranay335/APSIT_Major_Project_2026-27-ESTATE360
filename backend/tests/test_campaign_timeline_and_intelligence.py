@@ -21,7 +21,7 @@ from app.services.lead.service import create_lead
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def test_timeline_shows_only_real_events_for_a_fresh_draft(db):

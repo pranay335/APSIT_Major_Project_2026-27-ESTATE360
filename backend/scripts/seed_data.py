@@ -3,7 +3,7 @@ campaigns, leads (across all pipeline stages), pre-lead touchpoints
 (including dedup examples), and governance audit log entries.
 
 This is NOT test fixture data (mongomock) — it writes to whatever
-NEXUS_MONGO_URI is configured in backend/.env, so it persists across
+ESTATE360_MONGO_URI is configured in backend/.env, so it persists across
 restarts for manual UI testing per Database_Design_V1.md's real schema.
 
 Leads are created through the real create_lead() service path (so
@@ -30,7 +30,7 @@ from app.services.governance.schemas import Decision, RuleCheckResult
 from app.services.lead.schemas import LeadCreate
 from app.services.lead.service import create_lead
 
-PROJECT_NAME = "NEXUS Heights — September 2026 Launch"
+PROJECT_NAME = "Estate360 Heights — September 2026 Launch"
 
 SEED_MARKER = "seed-v1"  # tagged onto campaign names so --clear can find them precisely
 

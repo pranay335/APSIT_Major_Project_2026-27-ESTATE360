@@ -32,20 +32,45 @@ export default function App() {
 function NavBar() {
   const location = useLocation();
   const linkClass = (path) =>
-    `text-sm ${location.pathname.startsWith(path) ? "text-primary font-medium" : "text-neutral"}`;
+    `text-sm pb-4 -mb-px border-b-2 ${
+      location.pathname.startsWith(path)
+        ? "text-primary font-medium border-primary"
+        : "text-neutral border-transparent hover:text-gray-700"
+    }`;
 
   return (
-    <nav className="border-b px-6 py-3 flex items-center gap-6">
-      <span className="font-semibold">NEXUS</span>
-      <Link to="/campaigns" className={linkClass("/campaigns")}>
-        Campaigns
-      </Link>
-      <Link to="/leads" className={linkClass("/leads")}>
-        Leads
-      </Link>
-      <Link to="/governance/audit-log" className={linkClass("/governance")}>
-        Governance
-      </Link>
+    <nav className="border-b bg-white px-6 flex items-center justify-between">
+      <div className="flex items-center gap-8">
+        <span className="flex items-center gap-2 font-semibold text-gray-900 py-4">
+          <span className="w-7 h-7 rounded-lg bg-primary text-white flex items-center justify-center text-xs">
+            E
+          </span>
+          Estate360
+        </span>
+        <div className="flex items-center gap-6 pt-4">
+          <Link to="/campaigns" className={linkClass("/campaigns")}>
+            Campaigns
+          </Link>
+          <Link to="/leads" className={linkClass("/leads")}>
+            Leads
+          </Link>
+          <Link to="/governance/audit-log" className={linkClass("/governance")}>
+            Governance
+          </Link>
+        </div>
+      </div>
+      <div className="flex items-center gap-4">
+        <button className="relative w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-neutral" title="Notifications">
+          🔔
+          <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-primary" />
+        </button>
+        <button className="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center text-neutral" title="Help">
+          ?
+        </button>
+        <span className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center text-xs text-neutral">
+          👤
+        </span>
+      </div>
     </nav>
   );
 }

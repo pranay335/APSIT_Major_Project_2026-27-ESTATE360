@@ -8,6 +8,8 @@ const STATUSES = [
   "scheduled", "active", "paused", "completed", "archived",
 ];
 
+const STATUS_LABELS = { pending_approval: "Pending Approval" };
+
 // Campaign & Lead Source Management — Vision_Document_V2.md §8.1,
 // UIUX_Design_V1.md site map (/campaigns). Shows Parent campaigns with
 // their Child campaigns nested, mirroring the hierarchy from
@@ -52,33 +54,48 @@ export default function CampaignList() {
   );
 
   return (
-    <div className="max-w-4xl mx-auto p-6">
-      <div className="flex items-center justify-between mb-4">
-        <h1 className="text-xl font-semibold">Campaigns</h1>
-        <Link to="/campaigns/new" className="text-primary text-sm font-medium">
+    <div className="max-w-5xl mx-auto px-6 py-8">
+      <div className="flex items-start justify-between mb-6">
+        <div>
+          <h1 className="text-2xl font-semibold text-gray-900">Campaigns</h1>
+          <p className="text-sm text-neutral mt-1">Manage and track all your marketing campaigns</p>
+        </div>
+        <Link
+          to="/campaigns/new"
+          className="bg-primary text-white text-sm font-medium rounded-lg px-4 py-2.5 hover:bg-primary/90"
+        >
           + New Campaign
         </Link>
       </div>
 
-      <div className="flex gap-3 mb-4">
-        <input
-          className="flex-1 border rounded px-3 py-2 text-sm"
-          placeholder="Search campaigns..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+      <div className="flex gap-3 mb-6">
+        <div className="relative flex-1">
+          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral text-sm">🔍</span>
+          <input
+            className="w-full border rounded-lg pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
+            placeholder="Search campaigns..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
         <select
-          className="border rounded px-3 py-2 text-sm"
+          className="border rounded-lg px-3 py-2.5 text-sm min-w-[9rem]"
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
         >
           <option value="">All statuses</option>
           {STATUSES.map((s) => (
             <option key={s} value={s}>
-              {s}
+              {STATUS_LABELS[s] ?? s}
             </option>
           ))}
         </select>
+        <button
+          className="border rounded-lg px-3 py-2.5 text-neutral hover:bg-gray-50"
+          title="More filters"
+        >
+          ▤
+        </button>
       </div>
 
       {loading && <p className="text-neutral text-sm">Loading...</p>}

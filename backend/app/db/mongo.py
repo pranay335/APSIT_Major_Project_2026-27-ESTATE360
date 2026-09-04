@@ -11,9 +11,9 @@ _client: AsyncIOMotorClient | None = None
 def get_client() -> AsyncIOMotorClient:
     global _client
     if _client is None:
-        _client = AsyncIOMotorClient(settings.nexus_mongo_uri)
+        _client = AsyncIOMotorClient(settings.estate360_mongo_uri)
     return _client
 
 
 def get_db() -> AsyncIOMotorDatabase:
-    return get_client()[settings.nexus_mongo_db_name]
+    return get_client()[settings.estate360_mongo_db_name]

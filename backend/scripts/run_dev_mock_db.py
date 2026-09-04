@@ -13,7 +13,7 @@ _original_get_db = mongo.get_db
 
 
 def _mock_get_db():
-    return _client["nexus_dev"]
+    return _client["estate360_dev"]
 
 
 app.dependency_overrides[_original_get_db] = _mock_get_db

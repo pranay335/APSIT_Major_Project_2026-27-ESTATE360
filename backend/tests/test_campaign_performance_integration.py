@@ -15,7 +15,7 @@ from app.services.lead.service import create_lead
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def test_campaign_performance_counts_leads_but_cost_per_lead_needs_actual_spend(db):

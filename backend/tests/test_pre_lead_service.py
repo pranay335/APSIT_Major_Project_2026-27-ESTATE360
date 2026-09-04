@@ -20,7 +20,7 @@ from app.services.lead.service import (
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def _make_child_campaign(db, name="Instagram Ads") -> str:

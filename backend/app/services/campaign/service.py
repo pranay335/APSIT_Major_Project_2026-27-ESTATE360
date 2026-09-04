@@ -32,12 +32,14 @@ from app.services.campaign.schemas import (
     FunnelStage,
     IntelligenceInsight,
     LeadAttribution,
+    SourceType,
     TargetMetric,
     TargetProgress,
     TargetStatus,
     TimelineEvent,
     TouchDistributionRow,
     UtmMappingResult,
+    _validate_attribution_matches_source_type,
 )
 from app.services.governance.audit_log import write_entry as write_governance_entry
 from app.services.governance.schemas import ActionType, Decision
@@ -109,6 +111,16 @@ async def create_campaign(db: AsyncIOMotorDatabase, payload: CampaignCreate, cre
         "utm_campaign": payload.utm_campaign,
         "utm_content": payload.utm_content,
         "utm_term": payload.utm_term,
+        "portal_listing_id": payload.portal_listing_id,
+        "portal_campaign_id": payload.portal_campaign_id,
+        "offline_location": payload.offline_location,
+        "offline_reference": payload.offline_reference,
+        "event_name": payload.event_name,
+        "event_date": payload.event_date.isoformat() if payload.event_date else None,
+        "hoarding_code": payload.hoarding_code,
+        "referrer_id": payload.referrer_id,
+        "referral_code": payload.referral_code,
+        "referral_type": payload.referral_type,
         "created_at": now,
         "updated_at": now,
     }
@@ -177,8 +189,16 @@ async def update_campaign(db: AsyncIOMotorDatabase, campaign_id: str, payload: C
     updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
     if "end_date" in updates:
         updates["end_date"] = updates["end_date"].isoformat()
+    if "event_date" in updates:
+        updates["event_date"] = updates["event_date"].isoformat()
     if not updates:
         return doc
+
+    # Attribution fields must match the campaign's own (immutable) source_type
+    # — same rule CampaignCreate enforces, re-applied here since source_type
+    # itself isn't part of CampaignUpdate (spec §9: reject a Property Portal
+    # campaign silently accepting Digital UTM attribution on edit too).
+    _validate_attribution_matches_source_type(SourceType(doc["source_type"]), updates)
 
     touches_critical_field = bool(set(updates) & CRITICAL_FIELDS_REQUIRING_REAPPROVAL)
     current_status = CampaignStatus(doc["status"])
@@ -669,8 +689,15 @@ async def get_cross_channel_attribution(db: AsyncIOMotorDatabase, campaign_id: s
     async for pl in db.pre_leads.find({"lead_id": {"$in": lead_ids}}).sort("contacted_at", 1):
         pre_leads_by_lead.setdefault(pl["lead_id"], []).append(pl["campaign_id"])
 
+    # Must include every campaign_id actually touched by a Pre-Lead, not
+    # just each Lead's original/latest — a journey's from/to endpoints come
+    # from the touched sequence, and can differ from original/latest (e.g.
+    # a middle touchpoint). Missing one here previously showed a raw
+    # ObjectId instead of a campaign name in the Cross-Channel Attribution UI.
     referenced_ids = {doc.get("original_campaign_id") or doc["campaign_id"] for doc in leads}
     referenced_ids |= {doc.get("latest_campaign_id") or doc["campaign_id"] for doc in leads}
+    for touched in pre_leads_by_lead.values():
+        referenced_ids.update(touched)
     campaign_names: dict[str, str] = {}
     for cid in referenced_ids:
         camp = await get_campaign(db, cid)
@@ -889,6 +916,16 @@ def to_out(doc: dict) -> CampaignOut:
         utm_campaign=doc.get("utm_campaign"),
         utm_content=doc.get("utm_content"),
         utm_term=doc.get("utm_term"),
+        portal_listing_id=doc.get("portal_listing_id"),
+        portal_campaign_id=doc.get("portal_campaign_id"),
+        offline_location=doc.get("offline_location"),
+        offline_reference=doc.get("offline_reference"),
+        event_name=doc.get("event_name"),
+        event_date=doc.get("event_date"),
+        hoarding_code=doc.get("hoarding_code"),
+        referrer_id=doc.get("referrer_id"),
+        referral_code=doc.get("referral_code"),
+        referral_type=doc.get("referral_type"),
         submitted_by=doc.get("submitted_by"),
         submitted_at=doc.get("submitted_at"),
         approved_by=doc.get("approved_by"),

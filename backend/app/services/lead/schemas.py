@@ -51,11 +51,24 @@ class LeadCreate(BaseModel):
     campaign_id: str
     channel: str  # portal | webform | call | whatsapp | walkin | cp_referral
     raw_inquiry: str | None = None
+    # Digital touchpoint attribution.
     utm_source: str | None = None
     utm_medium: str | None = None
     utm_campaign: str | None = None
     utm_content: str | None = None
     utm_term: str | None = None
+    # Portal touchpoint attribution.
+    portal_listing_id: str | None = None
+    portal_campaign_id: str | None = None
+    # Offline touchpoint attribution.
+    offline_location: str | None = None
+    offline_reference: str | None = None
+    event_name: str | None = None
+    hoarding_code: str | None = None
+    # Referral touchpoint attribution.
+    referrer_id: str | None = None
+    referral_code: str | None = None
+    referral_type: str | None = None
 
 
 class LeadOut(BaseModel):
@@ -104,6 +117,15 @@ class PreLeadCreate(BaseModel):
     utm_campaign: str | None = None
     utm_content: str | None = None
     utm_term: str | None = None
+    portal_listing_id: str | None = None
+    portal_campaign_id: str | None = None
+    offline_location: str | None = None
+    offline_reference: str | None = None
+    event_name: str | None = None
+    hoarding_code: str | None = None
+    referrer_id: str | None = None
+    referral_code: str | None = None
+    referral_type: str | None = None
 
 
 class PreLeadOut(BaseModel):
@@ -119,4 +141,13 @@ class PreLeadOut(BaseModel):
     utm_campaign: str | None = None
     utm_content: str | None = None
     utm_term: str | None = None
+    portal_listing_id: str | None = None
+    portal_campaign_id: str | None = None
+    offline_location: str | None = None
+    offline_reference: str | None = None
+    event_name: str | None = None
+    hoarding_code: str | None = None
+    referrer_id: str | None = None
+    referral_code: str | None = None
+    referral_type: str | None = None
     created_at: datetime

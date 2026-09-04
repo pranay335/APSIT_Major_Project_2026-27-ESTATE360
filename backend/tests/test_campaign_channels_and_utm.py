@@ -13,7 +13,7 @@ from app.services.lead.service import create_lead
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def test_channel_performance_aggregates_each_child_separately(db):

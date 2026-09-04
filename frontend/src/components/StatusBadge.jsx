@@ -1,5 +1,5 @@
-// Status Badge component — UIUX_Design_V1.md §3.4. One color-coded style,
-// label text changes per customerState.stage.
+// Status Badge component — UIUX_Design_V1.md §3.4. One color-coded style
+// with a small stage icon, label text changes per customerState.stage.
 const STAGE_STYLES = {
   New: "bg-gray-100 text-gray-700",
   AttemptedContact: "bg-gray-100 text-gray-700",
@@ -13,10 +13,25 @@ const STAGE_STYLES = {
   Lost: "bg-danger/10 text-danger",
 };
 
+const STAGE_ICONS = {
+  New: "○",
+  AttemptedContact: "📞",
+  Connected: "🔗",
+  Qualified: "🎯",
+  SiteVisitScheduled: "📅",
+  SiteVisitDone: "✓",
+  Negotiation: "⚠",
+  Booked: "📋",
+  Registered: "👤",
+  Lost: "✕",
+};
+
 export default function StatusBadge({ stage }) {
   const style = STAGE_STYLES[stage] ?? "bg-gray-100 text-gray-700";
+  const icon = STAGE_ICONS[stage];
   return (
-    <span className={`inline-block text-xs font-medium px-2 py-1 rounded ${style}`}>
+    <span className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded ${style}`}>
+      {icon && <span className="text-[10px]">{icon}</span>}
       {stage}
     </span>
   );

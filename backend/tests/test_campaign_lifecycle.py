@@ -21,7 +21,7 @@ from app.services.campaign.service import (
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def _make_campaign(db):

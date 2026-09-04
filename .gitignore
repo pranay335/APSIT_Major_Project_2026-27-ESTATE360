@@ -217,7 +217,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# NEXUS-specific additions
+# Estate360-specific additions
 # Node / frontend
 node_modules/
 frontend/dist/

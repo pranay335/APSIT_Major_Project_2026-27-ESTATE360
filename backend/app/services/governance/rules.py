@@ -41,8 +41,8 @@ def check_calling_hours(scheduled_at: datetime | None) -> RuleCheckResult:
     # prototype; true timezone conversion (UTC -> IST) is a Sprint 4+ task
     # once real telephony scheduling is wired in.
     hour = when.hour
-    start = settings.nexus_governance_calling_hour_start
-    end = settings.nexus_governance_calling_hour_end
+    start = settings.estate360_governance_calling_hour_start
+    end = settings.estate360_governance_calling_hour_end
     if start <= hour < end:
         return RuleCheckResult(rule="calling_hours", result=True, reason=f"{hour}:00 is within {start}:00-{end}:00 IST")
     return RuleCheckResult(

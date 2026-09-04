@@ -17,7 +17,7 @@ from app.services.governance.service import evaluate
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 WITHIN_HOURS = datetime(2026, 9, 3, 14, 0, tzinfo=timezone.utc)

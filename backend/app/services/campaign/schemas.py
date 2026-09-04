@@ -1,7 +1,7 @@
 """Campaign schemas — Database_Design_V1.md §4.1, SRS FR-CAM-001/002/006.
 
 Upgraded for production-grade Campaign Management + Marketing Attribution
-(NEXUS Campaign spec): hierarchy, lifecycle status, project association,
+(Estate360 Campaign spec): hierarchy, lifecycle status, project association,
 channel/source/medium, budget vs. actual spend, funnel targets, UTM
 attribution, and ownership — while keeping `source_type` for backward
 compatibility with existing Lead validation and seed data.
@@ -53,14 +53,53 @@ ALLOWED_STATUS_TRANSITIONS: dict[CampaignStatus, set[CampaignStatus]] = {
     CampaignStatus.ARCHIVED: set(),
 }
 
+
+# Which attribution field GROUPS are valid for each SourceType (spec §9/§19
+# — "Property Portal campaign + Instagram UTM attribution should not be
+# silently accepted"). Kept as one dict so the rule lives in exactly one
+# place, mirroring CAMPAIGN_ATTRIBUTION_CONFIG on the frontend.
+_UTM_FIELDS = {"utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"}
+_PORTAL_FIELDS = {"portal_listing_id", "portal_campaign_id"}
+_OFFLINE_FIELDS = {"offline_location", "offline_reference", "event_name", "event_date", "hoarding_code"}
+_REFERRAL_FIELDS = {"referrer_id", "referral_code", "referral_type"}
+
+_ALLOWED_ATTRIBUTION_FIELDS: dict[SourceType, set[str]] = {
+    SourceType.DIGITAL: _UTM_FIELDS,
+    SourceType.PORTAL: _PORTAL_FIELDS,
+    SourceType.OFFLINE: _OFFLINE_FIELDS,
+    SourceType.REFERRAL: _REFERRAL_FIELDS,
+}
+_ALL_ATTRIBUTION_FIELDS = _UTM_FIELDS | _PORTAL_FIELDS | _OFFLINE_FIELDS | _REFERRAL_FIELDS
+
 # Editing any of these on a Child Campaign that has already been approved
 # invalidates that approval (spec Feature 7: "Critical fields that may
-# require re-approval after approval").
+# require re-approval after approval") — attribution fields are included
+# since they define what the campaign IS acquiring against, same as budget/
+# dates/targets.
 CRITICAL_FIELDS_REQUIRING_REAPPROVAL = {
     "budget", "channel", "source", "project_id", "project_name",
     "end_date", "expected_leads_target", "expected_qualified_leads",
     "expected_site_visits", "expected_bookings", "expected_revenue",
-}
+} | _ALL_ATTRIBUTION_FIELDS
+
+
+def _validate_attribution_matches_source_type(source_type: SourceType, values: dict) -> None:
+    """Reject a clearly wrong attribution/source_type combination (e.g. a
+    Property Portal campaign submitted with utm_source) while leaving every
+    field optional — a campaign need not fill in ANY attribution field, it
+    just can't fill in ones that belong to a different source type. Kept
+    permissive on purpose: existing/older records are never validated
+    retroactively, only new Create/Update payloads pass through this."""
+    allowed = _ALLOWED_ATTRIBUTION_FIELDS.get(source_type, set())
+    disallowed_but_set = [
+        field for field in _ALL_ATTRIBUTION_FIELDS - allowed
+        if values.get(field) not in (None, "")
+    ]
+    if disallowed_but_set:
+        raise ValueError(
+            f"{sorted(disallowed_but_set)} do not apply to source_type={source_type.value!r} "
+            f"— attribution fields must match the campaign's Source Type"
+        )
 
 
 class CampaignCreate(BaseModel):
@@ -83,11 +122,25 @@ class CampaignCreate(BaseModel):
     expected_bookings: int | None = None
     expected_revenue: float | None = None
     campaign_owner: str | None = None
+    # Digital Media attribution — UTM (Dynamic Attribution spec §3/§10).
     utm_source: str | None = None
     utm_medium: str | None = None
     utm_campaign: str | None = None
     utm_content: str | None = None
     utm_term: str | None = None
+    # Property Portal attribution (spec §4).
+    portal_listing_id: str | None = None
+    portal_campaign_id: str | None = None
+    # Offline attribution (spec §5).
+    offline_location: str | None = None
+    offline_reference: str | None = None
+    event_name: str | None = None
+    event_date: date | None = None
+    hoarding_code: str | None = None
+    # Referral attribution (spec §6).
+    referrer_id: str | None = None
+    referral_code: str | None = None
+    referral_type: str | None = None
 
     @model_validator(mode="after")
     def parent_id_required_for_child(self):
@@ -114,6 +167,11 @@ class CampaignCreate(BaseModel):
                 raise ValueError(f"{field_name} must not be negative")
         return self
 
+    @model_validator(mode="after")
+    def attribution_matches_source_type(self):
+        _validate_attribution_matches_source_type(self.source_type, self.model_dump())
+        return self
+
 
 class CampaignUpdate(BaseModel):
     """PATCH /campaigns/{id}. Identity fields (`type`, `parent_id`) are
@@ -136,6 +194,21 @@ class CampaignUpdate(BaseModel):
     expected_bookings: int | None = None
     expected_revenue: float | None = None
     campaign_owner: str | None = None
+    utm_source: str | None = None
+    utm_medium: str | None = None
+    utm_campaign: str | None = None
+    utm_content: str | None = None
+    utm_term: str | None = None
+    portal_listing_id: str | None = None
+    portal_campaign_id: str | None = None
+    offline_location: str | None = None
+    offline_reference: str | None = None
+    event_name: str | None = None
+    event_date: date | None = None
+    hoarding_code: str | None = None
+    referrer_id: str | None = None
+    referral_code: str | None = None
+    referral_type: str | None = None
 
     @model_validator(mode="after")
     def non_negative(self):
@@ -192,6 +265,16 @@ class CampaignOut(BaseModel):
     utm_campaign: str | None = None
     utm_content: str | None = None
     utm_term: str | None = None
+    portal_listing_id: str | None = None
+    portal_campaign_id: str | None = None
+    offline_location: str | None = None
+    offline_reference: str | None = None
+    event_name: str | None = None
+    event_date: date | None = None
+    hoarding_code: str | None = None
+    referrer_id: str | None = None
+    referral_code: str | None = None
+    referral_type: str | None = None
     submitted_by: str | None = None
     submitted_at: datetime | None = None
     approved_by: str | None = None

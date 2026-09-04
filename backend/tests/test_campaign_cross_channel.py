@@ -15,7 +15,7 @@ from app.services.lead.service import create_lead
 @pytest.fixture
 def db():
     client = AsyncMongoMockClient()
-    return client["nexus_test"]
+    return client["estate360_test"]
 
 
 async def _make_child(db, name, parent_id) -> str:
@@ -77,6 +77,30 @@ async def test_first_touch_distribution_reflects_original_campaign_only(db):
     assert first_touch_by_name.get("Instagram Ads") == 1  # Rahul stays Instagram first-touch
     assert first_touch_by_name.get("99acres") == 1  # Priya's own first touch
     assert latest_touch_by_name.get("99acres") == 2  # Rahul's latest + Priya's only touch
+
+
+async def test_journey_endpoints_always_resolve_to_a_real_campaign_name(db):
+    """Regression: a journey's from/to name must never fall back to the raw
+    ObjectId string — every campaign_id touched by a Pre-Lead must be
+    resolved, not just each Lead's original/latest_campaign_id."""
+    parent = await create_campaign(
+        db, CampaignCreate(type=CampaignType.PARENT, name="Launch", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    instagram = await _make_child(db, "Instagram Ads", parent.id)
+    portal = await _make_child(db, "99acres", parent.id)
+    referral = await _make_child(db, "Customer Referral", parent.id)
+
+    await create_lead(db, LeadCreate(name="Rahul", phone="9876543210", campaign_id=instagram, channel="webform"))
+    await create_lead(db, LeadCreate(name="Rahul", phone="9876543210", campaign_id=portal, channel="portal"))
+    await create_lead(db, LeadCreate(name="Rahul", phone="9876543210", campaign_id=referral, channel="cp_referral"))
+
+    # Scope the query to a single Child Campaign (as the Campaign Detail
+    # page does) rather than the Parent, mirroring the real UI call.
+    attribution = await get_cross_channel_attribution(db, instagram)
+
+    for journey in attribution.journeys:
+        assert journey.from_campaign_name != journey.from_campaign_id
+        assert journey.to_campaign_name != journey.to_campaign_id
 
 
 async def test_three_way_journey_uses_endpoints_not_intermediate(db):

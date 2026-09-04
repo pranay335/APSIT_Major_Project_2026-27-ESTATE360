@@ -9,6 +9,13 @@ import { formatCurrency, formatNumber, formatPercent } from "../utils/format";
 // and child campaigns underneath. Health is derived from the same
 // leads-vs-qualification-rate signal already computed server-side — never
 // a fabricated verdict.
+const CHANNEL_ICON = {
+  digital: { icon: "📣", bg: "bg-blue-50", fg: "text-primary" },
+  portal: { icon: "🌐", bg: "bg-emerald-50", fg: "text-emerald-600" },
+  offline: { icon: "📍", bg: "bg-amber-50", fg: "text-amber-600" },
+  referral: { icon: "🤝", bg: "bg-purple-50", fg: "text-purple-600" },
+};
+
 export default function ParentCampaignCard({ parent, children, matchesSearch }) {
   const [performance, setPerformance] = useState(null);
 
@@ -24,76 +31,99 @@ export default function ParentCampaignCard({ parent, children, matchesSearch }) 
 
   const childCampaigns = children.filter((c) => c.parent_id === parent.id);
   const visibleChildren = childCampaigns.filter((c) => matchesSearch(c));
+  const iconStyle = CHANNEL_ICON[parent.source_type] ?? CHANNEL_ICON.digital;
 
   const isBehind =
     performance &&
     performance.leads_generated === 0 &&
     childCampaigns.some((c) => c.status === "active");
 
+  const bookingConversion =
+    performance && performance.leads_generated > 0
+      ? performance.bookings / performance.leads_generated
+      : null;
+
   return (
-    <div className="border rounded p-4">
-      <div className="flex items-center justify-between mb-1">
-        <div className="flex items-center gap-2">
-          <Link to={`/campaigns/${parent.id}`} className="font-medium text-primary">
-            {parent.name}
-          </Link>
-          <CampaignStatusBadge status={parent.status} />
+    <div className="border border-gray-200 rounded-xl p-5 bg-white">
+      <div className="flex items-start justify-between mb-1">
+        <div className="flex items-start gap-3">
+          <span className={`w-10 h-10 rounded-lg flex items-center justify-center text-lg shrink-0 ${iconStyle.bg} ${iconStyle.fg}`}>
+            {iconStyle.icon}
+          </span>
+          <div>
+            <div className="flex items-center gap-2">
+              <Link to={`/campaigns/${parent.id}`} className="font-semibold text-gray-900 hover:text-primary">
+                {parent.name}
+              </Link>
+              <CampaignStatusBadge status={parent.status} />
+            </div>
+            <p className="text-xs text-neutral mt-0.5">
+              {parent.source_type} · Started {parent.start_date}
+              {parent.project_name ? ` · ${parent.project_name}` : ""} · {childCampaigns.length} Child Campaign
+              {childCampaigns.length === 1 ? "" : "s"}
+            </p>
+          </div>
         </div>
         {performance && (
-          <span className={`text-xs font-medium ${isBehind ? "text-warning" : "text-success"}`}>
-            {isBehind ? "⚠ Behind Target" : "● On Track"}
+          <span
+            className={`inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full whitespace-nowrap ${
+              isBehind ? "bg-warning/10 text-warning" : "bg-success/10 text-success"
+            }`}
+          >
+            <span className="text-[10px]">{isBehind ? "⚠" : "●"}</span>
+            {isBehind ? "Behind Target" : "On Track"}
           </span>
         )}
       </div>
-      <p className="text-xs text-neutral mb-3">
-        {parent.channel || parent.source_type} · started {parent.start_date}
-        {parent.project_name ? ` · ${parent.project_name}` : ""} · {childCampaigns.length} Child Campaign
-        {childCampaigns.length === 1 ? "" : "s"}
-      </p>
 
       {performance && (
-        <div className="grid grid-cols-4 gap-2 text-xs mb-3">
-          <MiniStat label="Budget" value={formatCurrency(performance.budget)} />
-          <MiniStat label="Spend" value={formatCurrency(performance.actual_spend)} />
-          <MiniStat label="Leads" value={formatNumber(performance.leads_generated)} />
-          <MiniStat label="Qualified" value={formatNumber(performance.qualified_leads)} />
-          <MiniStat label="Site Visits" value={formatNumber(performance.site_visits)} />
-          <MiniStat label="Bookings" value={formatNumber(performance.bookings)} />
-          <MiniStat label="Qual. Rate" value={formatPercent(performance.qualification_rate)} />
-          <MiniStat
-            label="Booking Conv."
-            value={performance.leads_generated > 0 ? formatPercent(performance.bookings / performance.leads_generated) : "—"}
-          />
+        <div className="grid grid-cols-4 gap-3 mt-4 mb-1">
+          <MiniStat icon="💳" label="Budget" value={formatCurrency(performance.budget)} />
+          <MiniStat icon="📊" label="Spend" value={formatCurrency(performance.actual_spend)} />
+          <MiniStat icon="👥" label="Leads" value={formatNumber(performance.leads_generated)} />
+          <MiniStat icon="👤" label="Qualified" value={formatNumber(performance.qualified_leads)} />
+          <MiniStat icon="👁" label="Site Visits" value={formatNumber(performance.site_visits)} />
+          <MiniStat icon="🛍" label="Bookings" value={formatNumber(performance.bookings)} />
+          <MiniStat icon="📈" label="Qual. Rate" value={formatPercent(performance.qualification_rate)} />
+          <MiniStat icon="📉" label="Booking Conv." value={formatPercent(bookingConversion)} />
         </div>
       )}
 
-      <ul className="space-y-1">
+      <div className="mt-2">
         {visibleChildren.map((child) => (
-          <li key={child.id} className="flex items-center justify-between text-sm border-t pt-2">
+          <Link
+            key={child.id}
+            to={`/campaigns/${child.id}`}
+            className="flex items-center justify-between text-sm border-t border-gray-100 py-2.5 hover:bg-gray-50 -mx-5 px-5"
+          >
             <div className="flex items-center gap-2">
-              <Link to={`/campaigns/${child.id}`} className="text-primary">
-                {child.name}
-              </Link>
+              <span className="text-primary font-medium">{child.name}</span>
               <CampaignStatusBadge status={child.status} />
             </div>
-            <span className="text-neutral text-xs">
-              {child.budget != null ? `Budget ${formatCurrency(child.budget)}` : "No budget set"}
-            </span>
-          </li>
+            <div className="flex items-center gap-2 text-neutral text-xs">
+              <span>{child.budget != null ? `Budget ${formatCurrency(child.budget)}` : "No budget set"}</span>
+              <span className="text-gray-300">›</span>
+            </div>
+          </Link>
         ))}
         {childCampaigns.length === 0 && (
-          <li className="text-xs text-neutral pt-2 border-t">No child campaigns yet.</li>
+          <p className="text-xs text-neutral pt-2.5 border-t border-gray-100">No child campaigns yet.</p>
         )}
-      </ul>
+      </div>
     </div>
   );
 }
 
-function MiniStat({ label, value }) {
+function MiniStat({ icon, label, value }) {
   return (
-    <div className="bg-gray-50 rounded px-2 py-1.5">
-      <p className="text-neutral">{label}</p>
-      <p className="font-semibold text-sm">{value}</p>
+    <div className="flex items-center gap-2 bg-gray-50 rounded-lg px-3 py-2.5">
+      <span className="w-7 h-7 rounded-md bg-white border border-gray-100 flex items-center justify-center text-sm shrink-0">
+        {icon}
+      </span>
+      <div className="min-w-0">
+        <p className="text-neutral text-[11px] leading-tight truncate">{label}</p>
+        <p className="font-semibold text-sm leading-tight">{value}</p>
+      </div>
     </div>
   );
 }
