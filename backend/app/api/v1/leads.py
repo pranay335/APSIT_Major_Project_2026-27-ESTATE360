@@ -1,8 +1,11 @@
 """Lead & Pre-Lead endpoints — API_Specification_V1.md §4."""
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
+from app.services.agent_runtime.service import run_qualification_agent
 from app.services.lead.schemas import ConsentUpdate, LeadOut, LeadCreate, PreLeadCreate, PreLeadOut
 from app.services.lead.service import (
     InvalidCampaignError,
@@ -17,15 +20,36 @@ from app.services.lead.service import (
     update_consent,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 
 @router.post("", response_model=LeadOut, status_code=201)
 async def post_lead(payload: LeadCreate, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:
-        return await create_lead(db, payload)
+        lead = await create_lead(db, payload)
     except InvalidCampaignError as e:
         raise HTTPException(status_code=400, detail={"error": {"code": "invalid_campaign", "message": str(e)}})
+
+    if not lead.deduplicated:
+        # Auto-dispatch the Qualification Agent on lead.created, per
+        # Agent_Architecture_V1.md §2 ("Invoked By: Runtime, on
+        # lead.created"). A brand-new Lead has no consent granted yet, so
+        # this will usually come back BLOCKED — that's the Governance
+        # checkpoint working as designed, not a failure. A repeat
+        # touchpoint (deduplicated=True) doesn't re-trigger; the existing
+        # Lead's qualification history already covers it.
+        #
+        # Best-effort, synchronous dispatch — no real event bus (Redis
+        # Streams) exists yet, so this never retries independently of the
+        # HTTP request. A runtime failure must never break lead creation.
+        try:
+            await run_qualification_agent(db, lead.id)
+        except Exception:
+            logger.warning("Auto-dispatch of Qualification Agent failed for lead %s", lead.id, exc_info=True)
+
+    return lead
 
 
 @router.get("", response_model=list[LeadOut])
