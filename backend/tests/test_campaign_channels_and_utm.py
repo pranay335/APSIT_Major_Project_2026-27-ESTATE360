@@ -4,7 +4,9 @@ from datetime import date
 import pytest
 from mongomock_motor import AsyncMongoMockClient
 
-from app.services.campaign.schemas import CampaignCreate, CampaignType, CampaignUpdate, SourceType
+from bson import ObjectId
+
+from app.services.campaign.schemas import CampaignCreate, CampaignStatus, CampaignType, CampaignUpdate, SourceType
 from app.services.campaign.service import create_campaign, get_channel_performance, map_utm, update_campaign
 from app.services.lead.schemas import LeadCreate
 from app.services.lead.service import create_lead
@@ -65,6 +67,29 @@ async def test_parent_performance_sums_children(db):
 
     assert perf.leads_generated == 2
     assert perf.budget == 3000
+
+
+async def test_channel_performance_tolerates_legacy_child_missing_status_field(db):
+    """Regression test — a Child Campaign doc in the real database was
+    missing the `status` field entirely (predates it being always set, or
+    a partial/manual insert), which crashed GET /campaigns/{parent}/channels
+    with a raw KeyError. get_channel_performance must degrade the same way
+    to_out() already does for a missing status: default to Draft rather
+    than raising."""
+    parent = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.PARENT, name="Launch", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    child = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.CHILD, parent_id=parent.id, name="Instagram Ads", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    await db.campaigns.update_one({"_id": ObjectId(child.id)}, {"$unset": {"status": ""}})
+
+    rows = await get_channel_performance(db, parent.id)
+
+    assert len(rows) == 1
+    assert rows[0].status == CampaignStatus.DRAFT
 
 
 async def test_utm_mapping_matches_configured_child_campaign(db):

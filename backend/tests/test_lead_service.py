@@ -122,3 +122,52 @@ async def test_list_leads_filters_by_stage(db):
 
     assert len(matching) == 1
     assert len(non_matching) == 0
+
+
+async def test_list_leads_filters_by_child_campaign_id(db):
+    instagram = await _make_child_campaign(db, name="Instagram Ads")
+    google = await _make_child_campaign(db, name="Google Search")
+    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id=instagram, channel="webform"))
+    await create_lead(db, LeadCreate(name="B", phone="9222222222", campaign_id=google, channel="webform"))
+
+    docs = await list_leads(db, campaign_id=instagram)
+
+    assert len(docs) == 1
+    assert docs[0]["name"] == "A"
+
+
+async def test_list_leads_filters_by_parent_campaign_id_resolves_to_children(db):
+    """Regression test: Campaign Detail's "View All Leads" link for a
+    Parent Campaign passes the PARENT's id as campaign_id — a Lead's
+    campaign_id is always a Child's id (a Parent has no Leads of its own),
+    so this must resolve to the Parent's children, the same way every
+    other Parent rollup query does. Previously this filtered on the raw
+    parent id and always returned zero leads."""
+    parent = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.PARENT, name="Digital Media", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    instagram = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.CHILD, parent_id=parent.id, name="Instagram Ads", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    facebook = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.CHILD, parent_id=parent.id, name="Facebook Ads", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    other_parent = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.PARENT, name="Property Portals", source_type=SourceType.PORTAL, start_date=date(2026, 1, 1)),
+    )
+    ninety9acres = await create_campaign(
+        db,
+        CampaignCreate(type=CampaignType.CHILD, parent_id=other_parent.id, name="99acres", source_type=SourceType.PORTAL, start_date=date(2026, 1, 1)),
+    )
+
+    await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id=instagram.id, channel="webform"))
+    await create_lead(db, LeadCreate(name="B", phone="9222222222", campaign_id=facebook.id, channel="webform"))
+    await create_lead(db, LeadCreate(name="C", phone="9333333333", campaign_id=ninety9acres.id, channel="portal"))
+
+    docs = await list_leads(db, campaign_id=parent.id)
+
+    assert {d["name"] for d in docs} == {"A", "B"}  # not C, which belongs to a different Parent

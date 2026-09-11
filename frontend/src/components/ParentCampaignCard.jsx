@@ -1,14 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { getCampaignPerformance } from "../api/campaigns";
+import { getCampaignHealth } from "../api/campaigns";
 import CampaignStatusBadge from "./CampaignStatusBadge";
-import { formatCurrency, formatNumber, formatPercent } from "../utils/format";
+import CampaignHealthBadge from "./CampaignHealthBadge";
+import { formatCurrency } from "../utils/format";
 
-// Feature 9 — richer Parent Campaign summary card: budget/spend/funnel
-// counts/qualification & booking rates, a deterministic health indicator,
-// and child campaigns underneath. Health is derived from the same
-// leads-vs-qualification-rate signal already computed server-side — never
-// a fabricated verdict.
+// Parent Campaign summary card — name/status, a data-driven health
+// indicator, and its child campaigns underneath. Detailed KPIs live on the
+// Parent Campaign Detail page, not duplicated here on the list.
 const CHANNEL_ICON = {
   digital: { icon: "📣", bg: "bg-blue-50", fg: "text-primary" },
   portal: { icon: "🌐", bg: "bg-emerald-50", fg: "text-emerald-600" },
@@ -17,12 +16,12 @@ const CHANNEL_ICON = {
 };
 
 export default function ParentCampaignCard({ parent, children, matchesSearch }) {
-  const [performance, setPerformance] = useState(null);
+  const [health, setHealth] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
-    getCampaignPerformance(parent.id).then((p) => {
-      if (!cancelled) setPerformance(p);
+    getCampaignHealth(parent.id).then((h) => {
+      if (!cancelled) setHealth(h);
     }).catch(() => {});
     return () => {
       cancelled = true;
@@ -32,16 +31,6 @@ export default function ParentCampaignCard({ parent, children, matchesSearch }) 
   const childCampaigns = children.filter((c) => c.parent_id === parent.id);
   const visibleChildren = childCampaigns.filter((c) => matchesSearch(c));
   const iconStyle = CHANNEL_ICON[parent.source_type] ?? CHANNEL_ICON.digital;
-
-  const isBehind =
-    performance &&
-    performance.leads_generated === 0 &&
-    childCampaigns.some((c) => c.status === "active");
-
-  const bookingConversion =
-    performance && performance.leads_generated > 0
-      ? performance.bookings / performance.leads_generated
-      : null;
 
   return (
     <div className="border border-gray-200 rounded-xl p-5 bg-white">
@@ -64,30 +53,8 @@ export default function ParentCampaignCard({ parent, children, matchesSearch }) 
             </p>
           </div>
         </div>
-        {performance && (
-          <span
-            className={`inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-full whitespace-nowrap ${
-              isBehind ? "bg-warning/10 text-warning" : "bg-success/10 text-success"
-            }`}
-          >
-            <span className="text-[10px]">{isBehind ? "⚠" : "●"}</span>
-            {isBehind ? "Behind Target" : "On Track"}
-          </span>
-        )}
+        <CampaignHealthBadge health={health} />
       </div>
-
-      {performance && (
-        <div className="grid grid-cols-4 gap-3 mt-4 mb-1">
-          <MiniStat icon="💳" label="Budget" value={formatCurrency(performance.budget)} />
-          <MiniStat icon="📊" label="Spend" value={formatCurrency(performance.actual_spend)} />
-          <MiniStat icon="👥" label="Leads" value={formatNumber(performance.leads_generated)} />
-          <MiniStat icon="👤" label="Qualified" value={formatNumber(performance.qualified_leads)} />
-          <MiniStat icon="👁" label="Site Visits" value={formatNumber(performance.site_visits)} />
-          <MiniStat icon="🛍" label="Bookings" value={formatNumber(performance.bookings)} />
-          <MiniStat icon="📈" label="Qual. Rate" value={formatPercent(performance.qualification_rate)} />
-          <MiniStat icon="📉" label="Booking Conv." value={formatPercent(bookingConversion)} />
-        </div>
-      )}
 
       <div className="mt-2">
         {visibleChildren.map((child) => (
@@ -109,20 +76,6 @@ export default function ParentCampaignCard({ parent, children, matchesSearch }) 
         {childCampaigns.length === 0 && (
           <p className="text-xs text-neutral pt-2.5 border-t border-gray-100">No child campaigns yet.</p>
         )}
-      </div>
-    </div>
-  );
-}
-
-function MiniStat({ icon, label, value }) {
-  return (
-    <div className="flex items-center gap-2 bg-gray-50 rounded-lg px-3 py-2.5">
-      <span className="w-7 h-7 rounded-md bg-white border border-gray-100 flex items-center justify-center text-sm shrink-0">
-        {icon}
-      </span>
-      <div className="min-w-0">
-        <p className="text-neutral text-[11px] leading-tight truncate">{label}</p>
-        <p className="font-semibold text-sm leading-tight">{value}</p>
       </div>
     </div>
   );

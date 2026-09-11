@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.services.campaign.service import campaign_exists
+from app.services.campaign.service import _resolve_campaign_ids, campaign_exists
 from app.services.lead.dedup import find_existing_lead, normalize_phone
 from app.services.lead.schemas import (
     Consent,
@@ -185,12 +185,16 @@ async def list_leads(
     """GET /leads — API_Specification_V1.md §4. Filter by
     customerState.stage and/or campaign_id (matches a Lead's own
     campaign_id — the campaign it's currently attributed to; used by
-    Campaign Detail's "View All Leads" link)."""
+    Campaign Detail's "View All Leads" link). campaign_id may be a Parent
+    Campaign id — a Parent has no Leads of its own (they only ever
+    attribute to a Child's campaign_id), so it's resolved to that Parent's
+    children first, same as every other Parent rollup query."""
     query: dict = {}
     if stage:
         query["customer_state.stage"] = stage
     if campaign_id:
-        query["campaign_id"] = campaign_id
+        campaign_ids, children = await _resolve_campaign_ids(db, campaign_id)
+        query["campaign_id"] = {"$in": campaign_ids} if children else campaign_id
     cursor = db.leads.find(query).sort("created_at", -1).limit(limit)
     leads = [doc async for doc in cursor]
 

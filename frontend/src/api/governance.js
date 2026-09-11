@@ -1,9 +1,9 @@
 import { apiClient } from "./client";
 
 // Mirrors API_Specification_V1.md §14.
-export async function getAuditLog({ leadId, decision } = {}) {
+export async function getAuditLog({ leadId, campaignId, decision } = {}) {
   const { data } = await apiClient.get("/governance/audit-log", {
-    params: { lead_id: leadId, decision },
+    params: { lead_id: leadId, campaign_id: campaignId, decision },
   });
   return data;
 }

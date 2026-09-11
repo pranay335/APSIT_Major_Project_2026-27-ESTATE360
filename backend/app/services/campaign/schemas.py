@@ -360,6 +360,29 @@ class TargetProgress(BaseModel):
     revenue: TargetMetric
 
 
+class CampaignHealthStatus(str, Enum):
+    """Deterministic campaign-level health, rolled up from TargetProgress —
+    replaces any hardcoded 'On Track' label. Distinct from TargetStatus
+    because it also has to express AHEAD_OF_TARGET and the no-data case
+    across *all* targets at once, not just one metric."""
+    NO_TARGET_SET = "no_target_set"
+    ON_TRACK = "on_track"
+    AHEAD_OF_TARGET = "ahead_of_target"
+    BEHIND_TARGET = "behind_target"
+    AT_RISK = "at_risk"
+
+
+class CampaignHealth(BaseModel):
+    """Campaign header health indicator — computed only from real target
+    vs. actual data (leads/qualified/site visits/bookings), time elapsed in
+    the campaign window, and status. Never a subjective judgement; never
+    contradicts Targets & Progress, since it's derived from the same
+    TargetMetric statuses shown there."""
+    campaign_id: str
+    status: CampaignHealthStatus
+    time_elapsed_pct: float | None = None  # None if start/end dates don't support a window calc
+
+
 class FunnelStage(BaseModel):
     label: str
     count: int

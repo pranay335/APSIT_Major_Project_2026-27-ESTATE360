@@ -7,6 +7,7 @@ from app.services.campaign.schemas import (
     AcquisitionBreakdown,
     CampaignApprovalAction,
     CampaignCreate,
+    CampaignHealth,
     CampaignIntelligence,
     CampaignOut,
     CampaignPerformance,
@@ -28,6 +29,7 @@ from app.services.campaign.service import (
     create_campaign,
     get_acquisition_breakdown,
     get_campaign,
+    get_campaign_health,
     get_campaign_intelligence,
     get_campaign_performance,
     get_campaign_timeline,
@@ -161,6 +163,14 @@ async def get_campaign_performance_route(campaign_id: str, db: AsyncIOMotorDatab
 async def get_campaign_target_progress(campaign_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:
         return await get_target_progress(db, campaign_id)
+    except ValueError:
+        raise _not_found()
+
+
+@router.get("/{campaign_id}/health", response_model=CampaignHealth)
+async def get_campaign_health_route(campaign_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    try:
+        return await get_campaign_health(db, campaign_id)
     except ValueError:
         raise _not_found()
 

@@ -53,6 +53,11 @@ export async function getCampaignTargetProgress(campaignId) {
   return data;
 }
 
+export async function getCampaignHealth(campaignId) {
+  const { data } = await apiClient.get(`/campaigns/${campaignId}/health`);
+  return data;
+}
+
 export async function getCampaignFunnel(campaignId) {
   const { data } = await apiClient.get(`/campaigns/${campaignId}/funnel`);
   return data;

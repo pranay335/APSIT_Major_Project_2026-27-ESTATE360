@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { createCampaign, listCampaigns } from "../api/campaigns";
 import {
   ALL_ATTRIBUTION_FIELD_NAMES,
@@ -21,10 +21,12 @@ const emptyAttribution = () => Object.fromEntries(ALL_ATTRIBUTION_FIELD_NAMES.ma
 // driven by CAMPAIGN_ATTRIBUTION_CONFIG (Dynamic Campaign Attribution spec).
 export default function CampaignForm() {
   const navigate = useNavigate();
-  const [type, setType] = useState("parent");
+  const [searchParams] = useSearchParams();
+  const presetParentId = searchParams.get("parentId");
+  const [type, setType] = useState(presetParentId ? "child" : "parent");
   const [parents, setParents] = useState([]);
   const [form, setForm] = useState({
-    parentId: "",
+    parentId: presetParentId || "",
     name: "",
     description: "",
     projectName: "",
@@ -134,26 +136,33 @@ export default function CampaignForm() {
     <div className="max-w-2xl mx-auto p-6">
       <h1 className="text-xl font-semibold mb-4">New Campaign</h1>
 
-      <div className="flex gap-2 mb-6">
-        <button
-          type="button"
-          className={`text-sm px-3 py-1 rounded border ${type === "parent" ? "bg-primary text-white border-primary" : "text-neutral"}`}
-          onClick={() => setType("parent")}
-        >
-          Parent Campaign
-        </button>
-        <button
-          type="button"
-          className={`text-sm px-3 py-1 rounded border ${type === "child" ? "bg-primary text-white border-primary" : "text-neutral"}`}
-          onClick={() => setType("child")}
-        >
-          Child Campaign
-        </button>
-      </div>
+      {!presetParentId && (
+        <div className="flex gap-2 mb-6">
+          <button
+            type="button"
+            className={`text-sm px-3 py-1 rounded border ${type === "parent" ? "bg-primary text-white border-primary" : "text-neutral"}`}
+            onClick={() => setType("parent")}
+          >
+            Parent Campaign
+          </button>
+          <button
+            type="button"
+            className={`text-sm px-3 py-1 rounded border ${type === "child" ? "bg-primary text-white border-primary" : "text-neutral"}`}
+            onClick={() => setType("child")}
+          >
+            Child Campaign
+          </button>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="space-y-6">
         <Section title="Basic Information">
-          {type === "child" && (
+          {type === "child" && presetParentId && (
+            <p className="text-sm">
+              Parent Campaign: <span className="font-medium">{parents.find((p) => p.id === presetParentId)?.name ?? presetParentId}</span>
+            </p>
+          )}
+          {type === "child" && !presetParentId && (
             <select
               className="w-full border rounded px-3 py-2"
               value={form.parentId}
@@ -170,7 +179,7 @@ export default function CampaignForm() {
               ))}
             </select>
           )}
-          {type === "child" && parents.length === 0 && (
+          {type === "child" && !presetParentId && parents.length === 0 && (
             <p className="text-xs text-warning">
               No Parent Campaigns exist yet — create one first before adding a Child Campaign.
             </p>
@@ -311,7 +320,7 @@ export default function CampaignForm() {
 
         <button
           type="submit"
-          disabled={submitting || (type === "child" && parents.length === 0)}
+          disabled={submitting || (type === "child" && !presetParentId && parents.length === 0)}
           className="bg-primary text-white rounded px-4 py-2 disabled:opacity-50"
         >
           {submitting ? "Creating..." : "Create Campaign"}

@@ -9,8 +9,10 @@ from app.services.campaign.schemas import CampaignCreate, CampaignStatus, Campai
 from app.services.campaign.service import (
     approve_campaign,
     create_campaign,
+    get_acquisition_breakdown,
     get_campaign,
     get_campaign_performance,
+    get_leads_for_campaign,
     submit_for_approval,
     transition_status,
     update_campaign,
@@ -104,3 +106,39 @@ async def test_parent_rollup_does_not_double_count_leads_across_children(db):
     assert instagram_perf.leads_generated == 3
     assert google_perf.leads_generated == 2
     assert parent_perf.leads_generated == 5  # sum of disjoint children, not more
+
+
+async def test_parent_unique_leads_not_inflated_by_overlapping_customer_across_children(db):
+    """A single customer with touchpoints on two different Child Campaigns
+    is still ONE unique Lead at the Parent level — the Lead's own
+    campaign_id (set once, at creation) determines which single child it
+    counts under; a later touchpoint elsewhere does not create a second
+    Lead nor get double-counted at the Parent."""
+    parent = await create_campaign(
+        db, CampaignCreate(type=CampaignType.PARENT, name="Launch", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    instagram = await create_campaign(
+        db, CampaignCreate(type=CampaignType.CHILD, parent_id=parent.id, name="Instagram Ads", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1), source="Instagram"),
+    )
+    magicbricks = await create_campaign(
+        db, CampaignCreate(type=CampaignType.CHILD, parent_id=parent.id, name="MagicBricks", source_type=SourceType.PORTAL, start_date=date(2026, 1, 1), source="MagicBricks"),
+    )
+
+    # Same customer (phone) touches Instagram first, then MagicBricks —
+    # dedup path fires, no second Lead is created.
+    await create_lead(db, LeadCreate(name="Rahul", phone="9876543210", campaign_id=instagram.id, channel="webform"))
+    await create_lead(db, LeadCreate(name="Rahul", phone="9876543210", campaign_id=magicbricks.id, channel="portal"))
+    # A genuinely separate customer on the other child.
+    await create_lead(db, LeadCreate(name="Priya", phone="9111111111", campaign_id=magicbricks.id, channel="portal"))
+
+    parent_perf = await get_campaign_performance(db, parent.id)
+    parent_leads = await get_leads_for_campaign(db, parent.id)
+    parent_acquisition = await get_acquisition_breakdown(db, parent.id)
+
+    assert parent_perf.leads_generated == 2  # Rahul once, Priya once — never 3
+    assert len(parent_leads) == 2
+    assert parent_acquisition.total_leads == 2
+    rahul = next(l for l in parent_leads if l.name == "Rahul")
+    assert rahul.touchpoint_count == 2
+    assert rahul.original_campaign_name == "Instagram Ads"
+    assert rahul.latest_campaign_name == "MagicBricks"

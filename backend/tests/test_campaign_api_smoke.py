@@ -58,7 +58,7 @@ async def test_full_campaign_governed_lifecycle_via_api(client):
     })
     assert lead_resp.status_code == 201
 
-    for path in ("performance", "target-progress", "funnel", "funnel-health", "acquisition", "leads", "attribution", "timeline", "intelligence"):
+    for path in ("performance", "target-progress", "health", "funnel", "funnel-health", "acquisition", "leads", "attribution", "timeline", "intelligence"):
         resp = await client.get(f"/api/v1/campaigns/{child_id}/{path}")
         assert resp.status_code == 200, f"{path} failed: {resp.text}"
 
@@ -69,3 +69,30 @@ async def test_full_campaign_governed_lifecycle_via_api(client):
     filtered_leads = await client.get("/api/v1/leads", params={"campaign_id": child_id})
     assert filtered_leads.status_code == 200
     assert len(filtered_leads.json()) == 1
+
+
+async def test_parent_campaign_detail_endpoints_via_api(client):
+    """Every endpoint the Parent Campaign Detail page calls must resolve
+    successfully for a Parent id, exactly as they do for a Child."""
+    parent_resp = await client.post("/api/v1/campaigns", json={
+        "type": "parent", "name": "Digital Media", "source_type": "digital", "start_date": "2026-01-01",
+    })
+    parent_id = parent_resp.json()["id"]
+
+    child_resp = await client.post("/api/v1/campaigns", json={
+        "type": "child", "parent_id": parent_id, "name": "Instagram Ads",
+        "source_type": "digital", "start_date": "2026-01-01", "budget": 1000,
+    })
+    child_id = child_resp.json()["id"]
+
+    for path in (
+        "performance", "target-progress", "health", "funnel", "funnel-health",
+        "acquisition", "leads", "attribution", "timeline", "intelligence",
+        "children", "channels",
+    ):
+        resp = await client.get(f"/api/v1/campaigns/{parent_id}/{path}")
+        assert resp.status_code == 200, f"{path} failed: {resp.text}"
+
+    children_json = await client.get(f"/api/v1/campaigns/{parent_id}/children")
+    assert len(children_json.json()) == 1
+    assert children_json.json()[0]["id"] == child_id

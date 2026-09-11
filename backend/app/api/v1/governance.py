@@ -12,7 +12,8 @@ router = APIRouter()
 @router.get("/audit-log", response_model=list[AuditLogEntry])
 async def get_audit_log(
     lead_id: str | None = Query(default=None),
+    campaign_id: str | None = Query(default=None),
     decision: str | None = Query(default=None),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    return await list_entries(db, lead_id=lead_id, decision=decision)
+    return await list_entries(db, lead_id=lead_id, campaign_id=campaign_id, decision=decision)

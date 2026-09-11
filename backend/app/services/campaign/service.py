@@ -16,6 +16,8 @@ from app.services.campaign.schemas import (
     AcquisitionBreakdown,
     AcquisitionSourceBreakdown,
     CampaignCreate,
+    CampaignHealth,
+    CampaignHealthStatus,
     CampaignIntelligence,
     CampaignOut,
     CampaignPerformance,
@@ -443,7 +445,7 @@ async def get_channel_performance(db: AsyncIOMotorDatabase, parent_id: str) -> l
                 name=child["name"],
                 channel=child.get("channel"),
                 source=child.get("source"),
-                status=CampaignStatus(child["status"]),
+                status=CampaignStatus(child.get("status", CampaignStatus.DRAFT.value)),
                 performance=perf,
             )
         )
@@ -519,6 +521,53 @@ async def get_target_progress(db: AsyncIOMotorDatabase, campaign_id: str) -> Tar
     )
 
 
+async def get_campaign_health(db: AsyncIOMotorDatabase, campaign_id: str) -> CampaignHealth:
+    """Data-driven replacement for a hardcoded 'On Track' label. Rolls up
+    the same TargetMetric statuses shown in Targets & Progress, so the
+    header can never contradict that section (spec issue: header said
+    'On Track' while Targets & Progress said 'Behind Target')."""
+    campaign = await get_campaign(db, campaign_id)
+    if campaign is None:
+        raise ValueError(f"Campaign {campaign_id!r} does not exist")
+    progress = await get_target_progress(db, campaign_id)
+
+    metrics = [progress.leads, progress.qualified, progress.site_visits, progress.bookings, progress.revenue]
+    set_metrics = [m for m in metrics if m.status != TargetStatus.NOT_SET]
+
+    time_elapsed_pct = None
+    start_date = campaign.get("start_date")
+    end_date = campaign.get("end_date")
+    if start_date and end_date:
+        start = datetime.fromisoformat(start_date) if isinstance(start_date, str) else start_date
+        end = datetime.fromisoformat(end_date) if isinstance(end_date, str) else end_date
+        now = datetime.now(timezone.utc)
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        total_seconds = (end - start).total_seconds()
+        if total_seconds > 0:
+            elapsed_seconds = (now - start).total_seconds()
+            time_elapsed_pct = max(0.0, min(100.0, (elapsed_seconds / total_seconds) * 100))
+
+    if not set_metrics:
+        health = CampaignHealthStatus.NO_TARGET_SET
+    elif any(m.status == TargetStatus.TARGET_ACHIEVED for m in set_metrics) and all(
+        m.status in (TargetStatus.TARGET_ACHIEVED, TargetStatus.ON_TRACK) for m in set_metrics
+    ):
+        health = CampaignHealthStatus.AHEAD_OF_TARGET
+    elif all(m.status == TargetStatus.ON_TRACK or m.status == TargetStatus.TARGET_ACHIEVED for m in set_metrics):
+        health = CampaignHealthStatus.ON_TRACK
+    elif time_elapsed_pct is not None and time_elapsed_pct >= 75 and any(
+        m.status == TargetStatus.BEHIND_TARGET for m in set_metrics
+    ):
+        health = CampaignHealthStatus.AT_RISK
+    else:
+        health = CampaignHealthStatus.BEHIND_TARGET
+
+    return CampaignHealth(campaign_id=campaign_id, status=health, time_elapsed_pct=time_elapsed_pct)
+
+
 async def get_funnel(db: AsyncIOMotorDatabase, campaign_id: str) -> Funnel:
     """Feature 4 — Leads -> Qualified -> Site Visits -> Bookings, with
     stage-to-stage and stage-to-leads conversion percentages. A zero
@@ -581,31 +630,23 @@ async def get_funnel_health(db: AsyncIOMotorDatabase, campaign_id: str) -> Funne
 
 
 async def get_acquisition_breakdown(db: AsyncIOMotorDatabase, campaign_id: str) -> AcquisitionBreakdown:
-    """Feature 6 — Lead Source breakdown, computed from Pre-Lead campaign
-    attribution (the actual acquisition record), not from UTM alone —
-    UTM source is not automatically the same thing as Campaign/source."""
+    """Feature 6 — Lead Source breakdown. Counts unique Leads via the same
+    source of truth as get_leads_for_campaign/get_campaign_performance
+    (Lead.campaign_id, i.e. original first-touch attribution) so all three
+    "how many leads for this campaign" queries always agree. Each Lead is
+    credited to exactly one source — its own campaign_id — never to every
+    campaign a Pre-Lead happens to reference, which is a touchpoint count,
+    not a lead count."""
     campaign_ids, children = await _resolve_campaign_ids(db, campaign_id)
     id_to_campaign = {campaign_id: await get_campaign(db, campaign_id)}
     for c in children:
         id_to_campaign[str(c["_id"])] = c
 
-    pipeline = [
-        {"$match": {"campaign_id": {"$in": campaign_ids}}},
-        {"$group": {"_id": "$lead_id", "campaign_id": {"$first": "$campaign_id"}}},
-    ]
-    # One row per unique Lead (via its first Pre-Lead touchpoint within this
-    # campaign scope) so multiple Pre-Leads for the same Lead never inflate
-    # the source breakdown beyond the Lead's own attributed campaign_id.
-    first_touch_per_lead: dict = {}
-    async for doc in db.pre_leads.aggregate([
-        {"$match": {"campaign_id": {"$in": campaign_ids}}},
-        {"$sort": {"contacted_at": 1}},
-    ]):
-        first_touch_per_lead.setdefault(doc["lead_id"], doc["campaign_id"])
+    leads = await db.leads.find({"campaign_id": {"$in": campaign_ids}}).to_list(length=None)
 
     counts: dict[str, int] = {}
-    for lead_campaign_id in first_touch_per_lead.values():
-        counts[lead_campaign_id] = counts.get(lead_campaign_id, 0) + 1
+    for doc in leads:
+        counts[doc["campaign_id"]] = counts.get(doc["campaign_id"], 0) + 1
 
     total = sum(counts.values())
     rows = []
