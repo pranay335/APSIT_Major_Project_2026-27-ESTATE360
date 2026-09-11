@@ -1,10 +1,19 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { getLead, getPreLeads } from "../api/leads";
+import { getLead, getPreLeads, updateConsent } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
+import { getCallRecords, runQualificationAgent } from "../api/agentRuntime";
 import StatusBadge from "../components/StatusBadge";
 import DecisionBadge from "../components/DecisionBadge";
+
+const QUALIFIABLE_STAGES = new Set(["New", "AttemptedContact", "Connected"]);
+
+const CALL_OUTCOME_LABELS = {
+  mock_qualification_completed: "Qualification Completed (mocked)",
+  blocked_by_governance: "Blocked by Governance",
+  escalated_by_governance: "Escalated by Governance",
+};
 
 // Lead Detail — UIUX_Design_V1.md §4.2. Timeline/call sections from the
 // full design are added once the Voice Service (Sprint 6) exists to
@@ -47,15 +56,56 @@ export default function LeadDetail() {
   const [latestCampaign, setLatestCampaign] = useState(null);
   const [campaignNames, setCampaignNames] = useState({});
   const [error, setError] = useState(null);
+  const [callRecords, setCallRecords] = useState([]);
+  const [consentUpdating, setConsentUpdating] = useState(null);
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [agentError, setAgentError] = useState(null);
+
+  function reloadCallRecords() {
+    getCallRecords(leadId).then(setCallRecords).catch(() => {});
+  }
+
+  function reloadAuditLog() {
+    getAuditLog({ leadId }).then(setAuditLog).catch(() => {});
+  }
+
+  async function handleToggleConsent(channel, currentlyGranted) {
+    setConsentUpdating(channel);
+    try {
+      const updated = await updateConsent(leadId, { channel, granted: !currentlyGranted });
+      setLead(updated);
+    } catch (err) {
+      setAgentError(err.response?.data?.error?.message ?? "Failed to update consent");
+    } finally {
+      setConsentUpdating(null);
+    }
+  }
+
+  async function handleRunQualificationAgent() {
+    setAgentRunning(true);
+    setAgentError(null);
+    try {
+      await runQualificationAgent(leadId);
+      const refreshed = await getLead(leadId);
+      setLead(refreshed);
+      reloadCallRecords();
+      reloadAuditLog();
+    } catch (err) {
+      setAgentError(err.response?.data?.error?.message ?? "Failed to run Qualification Agent");
+    } finally {
+      setAgentRunning(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getLead(leadId), getPreLeads(leadId), getAuditLog({ leadId })])
-      .then(([leadData, preLeadData, auditData]) => {
+    Promise.all([getLead(leadId), getPreLeads(leadId), getAuditLog({ leadId }), getCallRecords(leadId)])
+      .then(([leadData, preLeadData, auditData, callRecordData]) => {
         if (cancelled) return;
         setLead(leadData);
         setPreLeads(preLeadData);
         setAuditLog(auditData);
+        setCallRecords(callRecordData);
 
         getCampaign(leadData.original_campaign_id).then((c) => {
           if (!cancelled) setOriginalCampaign(c);
@@ -114,9 +164,39 @@ export default function LeadDetail() {
             <Row icon="✉" label="Email" value={lead.email ?? "—"} />
             <Row icon="★" label="Lead Score" value={lead.lead_score} />
             <Row icon="📶" label="Win Probability" value={lead.win_probability != null ? `${lead.win_probability}%` : "—"} />
-            <Row icon="📞" label="Consent (call)" value={<ConsentPill granted={lead.consent.call.granted} />} />
-            <Row icon="💬" label="Consent (WhatsApp)" value={<ConsentPill granted={lead.consent.whatsapp.granted} />} />
-            <Row icon="✉" label="Consent (email)" value={<ConsentPill granted={lead.consent.email.granted} />} />
+            <Row
+              icon="📞"
+              label="Consent (call)"
+              value={
+                <ConsentToggle
+                  granted={lead.consent.call.granted}
+                  updating={consentUpdating === "call"}
+                  onToggle={() => handleToggleConsent("call", lead.consent.call.granted)}
+                />
+              }
+            />
+            <Row
+              icon="💬"
+              label="Consent (WhatsApp)"
+              value={
+                <ConsentToggle
+                  granted={lead.consent.whatsapp.granted}
+                  updating={consentUpdating === "whatsapp"}
+                  onToggle={() => handleToggleConsent("whatsapp", lead.consent.whatsapp.granted)}
+                />
+              }
+            />
+            <Row
+              icon="✉"
+              label="Consent (email)"
+              value={
+                <ConsentToggle
+                  granted={lead.consent.email.granted}
+                  updating={consentUpdating === "email"}
+                  onToggle={() => handleToggleConsent("email", lead.consent.email.granted)}
+                />
+              }
+            />
           </dl>
         </Card>
 
@@ -187,6 +267,46 @@ export default function LeadDetail() {
         </div>
 
         <div className="col-span-2">
+          <Card title="Qualification Agent" icon="🤖" iconBg="bg-indigo-50 text-indigo-600">
+            <p className="text-xs text-neutral mb-3">
+              Mocked call — no real telephony/voice pipeline yet — but the Governance check (DNC, calling hours,
+              consent) is real and mandatory before every run.
+            </p>
+            <div className="flex items-center gap-3 mb-4">
+              <button
+                onClick={handleRunQualificationAgent}
+                disabled={agentRunning || !QUALIFIABLE_STAGES.has(lead.customer_state.stage)}
+                className="text-sm bg-primary text-white rounded px-3 py-1.5 disabled:opacity-50"
+              >
+                {agentRunning ? "Running..." : "Run Qualification Agent (Mock)"}
+              </button>
+              {!QUALIFIABLE_STAGES.has(lead.customer_state.stage) && (
+                <span className="text-xs text-neutral">
+                  Not eligible — stage is {lead.customer_state.stage}.
+                </span>
+              )}
+            </div>
+            {agentError && <p className="text-danger text-xs mb-3">{agentError}</p>}
+
+            {callRecords.length === 0 ? (
+              <p className="text-sm text-neutral">No qualification calls run yet.</p>
+            ) : (
+              <ul className="divide-y divide-gray-100">
+                {callRecords.map((rec) => (
+                  <li key={rec.id} className="py-2.5 text-sm flex items-center justify-between">
+                    <span>{CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}</span>
+                    <div className="flex items-center gap-3">
+                      <DecisionBadge decision={rec.governance_decision} />
+                      <span className="text-xs text-neutral">{new Date(rec.created_at).toLocaleString()}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+        </div>
+
+        <div className="col-span-2">
           <Card title={`Governance Events (${auditLog.length})`} icon="🛡" iconBg="bg-amber-50 text-amber-600">
             {auditLog.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-10 text-center">
@@ -238,15 +358,18 @@ function Row({ icon, label, value }) {
   );
 }
 
-function ConsentPill({ granted }) {
+function ConsentToggle({ granted, updating, onToggle }) {
   return (
-    <span
-      className={`text-xs font-medium px-2 py-0.5 rounded-full ${
+    <button
+      onClick={onToggle}
+      disabled={updating}
+      className={`text-xs font-medium px-2 py-0.5 rounded-full disabled:opacity-50 ${
         granted ? "bg-success/10 text-success" : "bg-danger/10 text-danger"
       }`}
+      title={granted ? "Click to revoke" : "Click to grant"}
     >
-      {granted ? "Granted" : "Not granted"}
-    </span>
+      {updating ? "..." : granted ? "Granted" : "Not granted"}
+    </button>
   );
 }
 

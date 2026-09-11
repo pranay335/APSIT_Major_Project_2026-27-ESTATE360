@@ -89,6 +89,20 @@ class LeadOut(BaseModel):
     updated_at: datetime
 
 
+class ConsentChannelName(str, Enum):
+    CALL = "call"
+    WHATSAPP = "whatsapp"
+    EMAIL = "email"
+
+
+class ConsentUpdate(BaseModel):
+    """PATCH /leads/{leadId}/consent — the only way consent.<channel>.granted
+    is ever set to True today; nothing defaults or infers consent."""
+    channel: ConsentChannelName
+    granted: bool
+    method: str | None = None
+
+
 class Channel(str, Enum):
     PORTAL = "portal"
     WEBFORM = "webform"

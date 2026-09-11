@@ -10,6 +10,7 @@ from app.services.campaign.service import _resolve_campaign_ids, campaign_exists
 from app.services.lead.dedup import find_existing_lead, normalize_phone
 from app.services.lead.schemas import (
     Consent,
+    ConsentUpdate,
     CustomerState,
     Disposition,
     LeadCreate,
@@ -144,6 +145,30 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
 
 async def get_lead(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     return await db.leads.find_one({"_id": ObjectId(lead_id)})
+
+
+async def update_consent(db: AsyncIOMotorDatabase, lead_id: str, payload: ConsentUpdate) -> LeadOut:
+    """PATCH /leads/{leadId}/consent — the real, non-simulated basis for the
+    Governance Engine's consent_check (FR-GOV-005). Revoking sets
+    captured_at back to None rather than leaving a stale grant timestamp."""
+    if not await get_lead(db, lead_id):
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+
+    now = datetime.now(timezone.utc)
+    channel = payload.channel.value
+    await db.leads.update_one(
+        {"_id": ObjectId(lead_id)},
+        {
+            "$set": {
+                f"consent.{channel}.granted": payload.granted,
+                f"consent.{channel}.captured_at": now if payload.granted else None,
+                f"consent.{channel}.method": payload.method,
+                "updated_at": now,
+            }
+        },
+    )
+    updated = await get_lead(db, lead_id)
+    return to_out(updated)
 
 
 async def list_pre_leads(db: AsyncIOMotorDatabase, lead_id: str) -> list[dict]:

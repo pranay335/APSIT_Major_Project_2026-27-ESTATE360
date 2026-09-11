@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
-from app.services.lead.schemas import LeadOut, LeadCreate, PreLeadCreate, PreLeadOut
+from app.services.lead.schemas import ConsentUpdate, LeadOut, LeadCreate, PreLeadCreate, PreLeadOut
 from app.services.lead.service import (
     InvalidCampaignError,
     LeadNotFoundError,
@@ -14,6 +14,7 @@ from app.services.lead.service import (
     list_pre_leads,
     pre_lead_to_out,
     to_out,
+    update_consent,
 )
 
 router = APIRouter()
@@ -43,6 +44,14 @@ async def get_lead_by_id(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db
     if not doc:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "Lead not found"}})
     return to_out(doc)
+
+
+@router.patch("/{lead_id}/consent", response_model=LeadOut)
+async def patch_consent(lead_id: str, payload: ConsentUpdate, db: AsyncIOMotorDatabase = Depends(get_db)):
+    try:
+        return await update_consent(db, lead_id, payload)
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
 
 
 @router.get("/{lead_id}/pre-leads", response_model=list[PreLeadOut])

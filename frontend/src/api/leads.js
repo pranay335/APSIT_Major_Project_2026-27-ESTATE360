@@ -20,3 +20,8 @@ export async function getPreLeads(leadId) {
   const { data } = await apiClient.get(`/leads/${leadId}/pre-leads`);
   return data;
 }
+
+export async function updateConsent(leadId, { channel, granted, method } = {}) {
+  const { data } = await apiClient.patch(`/leads/${leadId}/consent`, { channel, granted, method });
+  return data;
+}
