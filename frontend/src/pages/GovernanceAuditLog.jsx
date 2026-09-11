@@ -1,21 +1,30 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { getAuditLog } from "../api/governance";
+import { listCampaigns } from "../api/campaigns";
 import DecisionBadge from "../components/DecisionBadge";
 
 // Governance Audit Log — UIUX_Design_V1.md §4.4. Table-first, not
 // chart-first: a compliance officer needs to find a specific decision
-// quickly (Use_Cases_V1.md UC-15), not a visual summary.
+// quickly (Use_Cases_V1.md UC-15), not a visual summary. Aggregate stats
+// live on the Governance Dashboard (/governance) instead of here.
 export default function GovernanceAuditLog() {
   const [entries, setEntries] = useState([]);
   const [decisionFilter, setDecisionFilter] = useState("");
+  const [campaignFilter, setCampaignFilter] = useState("");
+  const [campaigns, setCampaigns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
 
   useEffect(() => {
+    listCampaigns({}).then(setCampaigns).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    getAuditLog({ decision: decisionFilter || undefined })
+    getAuditLog({ decision: decisionFilter || undefined, campaignId: campaignFilter || undefined })
       .then((data) => {
         if (!cancelled) setEntries(data);
       })
@@ -28,13 +37,18 @@ export default function GovernanceAuditLog() {
     return () => {
       cancelled = true;
     };
-  }, [decisionFilter]);
+  }, [decisionFilter, campaignFilter]);
 
   return (
     <div className="max-w-4xl mx-auto p-6">
-      <h1 className="text-xl font-semibold mb-4">Governance Audit Log</h1>
+      <div className="flex items-center justify-between mb-4">
+        <h1 className="text-xl font-semibold">Governance Audit Log</h1>
+        <Link to="/governance" className="text-sm text-primary font-medium">
+          ← Governance Dashboard
+        </Link>
+      </div>
 
-      <div className="mb-4">
+      <div className="mb-4 flex gap-2">
         <select
           className="border rounded px-2 py-1 text-sm"
           value={decisionFilter}
@@ -44,6 +58,18 @@ export default function GovernanceAuditLog() {
           <option value="Allowed">Allowed</option>
           <option value="Blocked">Blocked</option>
           <option value="Escalated">Escalated</option>
+        </select>
+        <select
+          className="border rounded px-2 py-1 text-sm"
+          value={campaignFilter}
+          onChange={(e) => setCampaignFilter(e.target.value)}
+        >
+          <option value="">All campaigns</option>
+          {campaigns.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
         </select>
       </div>
 

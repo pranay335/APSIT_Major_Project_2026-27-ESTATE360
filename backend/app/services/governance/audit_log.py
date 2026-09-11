@@ -11,7 +11,13 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.services.governance.schemas import AuditLogEntry, Decision, RuleCheckResult
+from app.services.governance.schemas import (
+    AuditLogEntry,
+    Decision,
+    GovernanceSummary,
+    RuleCheckResult,
+    RuleFailureCount,
+)
 
 
 async def write_entry(
@@ -64,6 +70,38 @@ async def list_entries(
         query["decision"] = decision
     cursor = db.governance_audit_log.find(query).sort("timestamp", -1).limit(limit)
     return [_to_entry(doc) async for doc in cursor]
+
+
+async def get_summary(db: AsyncIOMotorDatabase) -> GovernanceSummary:
+    """Aggregate stats over the FULL audit log (not the 50-row page
+    `list_entries` returns) — powers the Governance dashboard's KPI cards
+    and rule-failure breakdown. Counts only, never fabricated."""
+    total = await db.governance_audit_log.count_documents({})
+    allowed = await db.governance_audit_log.count_documents({"decision": Decision.ALLOWED.value})
+    blocked = await db.governance_audit_log.count_documents({"decision": Decision.BLOCKED.value})
+    escalated = await db.governance_audit_log.count_documents({"decision": Decision.ESCALATED.value})
+    pending = await db.governance_audit_log.count_documents(
+        {"human_approval_required": True, "approval_decision": None}
+    )
+
+    rule_failure_counts: dict[str, int] = {}
+    cursor = db.governance_audit_log.find({}, {"rules_checked": 1})
+    async for doc in cursor:
+        for rule in doc.get("rules_checked", []):
+            if not rule.get("result"):
+                rule_failure_counts[rule["rule"]] = rule_failure_counts.get(rule["rule"], 0) + 1
+
+    return GovernanceSummary(
+        total_entries=total,
+        allowed_count=allowed,
+        blocked_count=blocked,
+        escalated_count=escalated,
+        pending_human_approval_count=pending,
+        rule_failure_counts=[
+            RuleFailureCount(rule=rule, failure_count=count)
+            for rule, count in sorted(rule_failure_counts.items(), key=lambda kv: -kv[1])
+        ],
+    )
 
 
 def _to_entry(doc: dict) -> AuditLogEntry:

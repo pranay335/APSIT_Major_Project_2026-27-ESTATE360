@@ -5,6 +5,7 @@ import LeadIntakeForm from "./pages/LeadIntakeForm";
 import LeadList from "./pages/LeadList";
 import LeadDetail from "./pages/LeadDetail";
 import GovernanceAuditLog from "./pages/GovernanceAuditLog";
+import GovernanceDashboard from "./pages/GovernanceDashboard";
 import CampaignList from "./pages/CampaignList";
 import CampaignForm from "./pages/CampaignForm";
 import CampaignDetail from "./pages/CampaignDetail";
@@ -45,6 +46,7 @@ function AuthenticatedApp() {
         <Route path="/leads" element={<LeadList />} />
         <Route path="/leads/new" element={<LeadIntakeForm />} />
         <Route path="/leads/:leadId" element={<LeadDetail />} />
+        <Route path="/governance" element={<GovernanceDashboard />} />
         <Route path="/governance/audit-log" element={<GovernanceAuditLog />} />
         <Route path="*" element={<Overview />} />
       </Routes>
@@ -86,7 +88,7 @@ function NavBar() {
           <Link to="/leads" className={linkClass("/leads")}>
             Leads
           </Link>
-          <Link to="/governance/audit-log" className={linkClass("/governance")}>
+          <Link to="/governance" className={linkClass("/governance")}>
             Governance
           </Link>
         </div>

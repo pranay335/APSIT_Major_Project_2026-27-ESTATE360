@@ -48,6 +48,20 @@ class GovernanceDecision(BaseModel):
     human_approval_required: bool = False
 
 
+class RuleFailureCount(BaseModel):
+    rule: str
+    failure_count: int
+
+
+class GovernanceSummary(BaseModel):
+    total_entries: int
+    allowed_count: int
+    blocked_count: int
+    escalated_count: int
+    pending_human_approval_count: int
+    rule_failure_counts: list[RuleFailureCount]
+
+
 class AuditLogEntry(BaseModel):
     id: str
     action_type: str

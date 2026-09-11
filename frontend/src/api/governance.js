@@ -7,3 +7,8 @@ export async function getAuditLog({ leadId, campaignId, decision } = {}) {
   });
   return data;
 }
+
+export async function getGovernanceSummary() {
+  const { data } = await apiClient.get("/governance/summary");
+  return data;
+}
