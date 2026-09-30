@@ -25,3 +25,8 @@ export async function updateConsent(leadId, { channel, granted, method } = {}) {
   const { data } = await apiClient.patch(`/leads/${leadId}/consent`, { channel, granted, method });
   return data;
 }
+
+export async function updatePreferences(leadId, payload) {
+  const { data } = await apiClient.patch(`/leads/${leadId}/preferences`, payload);
+  return data;
+}

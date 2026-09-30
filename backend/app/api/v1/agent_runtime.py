@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
-from app.services.agent_runtime.schemas import CallRecord
+from app.services.agent_runtime.schemas import CallRecord, MatchedUnit
 from app.services.agent_runtime.service import (
     LeadNotQualifiableError,
+    get_matches_for_lead,
     list_call_records,
     run_qualification_agent,
 )
@@ -32,3 +33,11 @@ async def post_run_qualification_agent(lead_id: str, db: AsyncIOMotorDatabase = 
 @router.get("/leads/{lead_id}/call-records", response_model=list[CallRecord])
 async def get_call_records(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
     return await list_call_records(db, lead_id)
+
+
+@router.get("/leads/{lead_id}/matches", response_model=list[MatchedUnit])
+async def get_matches(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    try:
+        return await get_matches_for_lead(db, lead_id)
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})

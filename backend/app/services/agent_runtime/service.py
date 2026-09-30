@@ -12,11 +12,13 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
-from app.services.agent_runtime.schemas import CallOutcome, CallRecord, NBAAction
+from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.schemas import CallOutcome, CallRecord, MatchedUnit, NBAAction
+from app.services.deal.service import get_or_create_deal
 from app.services.governance.schemas import ActionType, Decision, GovernanceCheckRequest
 from app.services.governance.service import evaluate
 from app.services.lead.schemas import LeadStage
-from app.services.lead.service import LeadNotFoundError, get_lead
+from app.services.lead.service import LeadNotFoundError, get_lead, recompute_scores
 
 # Stages for which a qualification call is meaningful. A Lead already
 # past Qualified (site visit scheduled/done, negotiation, booked,
@@ -86,6 +88,7 @@ async def run_qualification_agent(
 
     ended_at = datetime.now(timezone.utc)
 
+    next_stage = None
     if governance_decision.decision == Decision.BLOCKED:
         outcome = CallOutcome.BLOCKED_BY_GOVERNANCE
         disclosure_confirmed = False
@@ -110,6 +113,27 @@ async def run_qualification_agent(
                 },
             )
 
+    # PROPERTY_MATCH_CALL — Agent_Architecture_V1.md §3.2: invoked
+    # synchronously within a Qualification Agent turn once the call
+    # completes. Only runs on a completed (allowed) call, and only
+    # returns matches if the Lead has captured preferences — never on a
+    # blocked/escalated call, where no qualification conversation happened.
+    matched_units: list[MatchedUnit] = []
+    if outcome == CallOutcome.MOCK_QUALIFICATION_COMPLETED:
+        matched_units = await find_matching_units(db, lead_doc)
+
+    # "Created when a Lead reaches Qualified" (Database_Design_V1.md §4.4)
+    # — a Deal is a system-created side effect of qualification succeeding,
+    # not a separate manual step. Whatever the Property Matching Agent
+    # just shortlisted seeds the Deal's units of interest.
+    if next_stage == LeadStage.QUALIFIED:
+        await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matched_units])
+
+    # FR-LEAD-006/007 — every qualification attempt is a logged
+    # interaction (even a blocked one), and a stage advance is exactly
+    # the "stage transition" trigger FR-LEAD-007 names.
+    await recompute_scores(db, lead_id)
+
     doc = {
         "lead_id": ObjectId(lead_id),
         "direction": "outbound",
@@ -118,6 +142,7 @@ async def run_qualification_agent(
         "outcome": outcome.value,
         "mocked": True,
         "governance_decision": governance_decision.decision.value,
+        "matched_units": [m.model_dump() for m in matched_units],
         "started_at": started_at,
         "ended_at": ended_at,
         "created_at": ended_at,
@@ -125,6 +150,17 @@ async def run_qualification_agent(
     result = await db.call_records.insert_one(doc)
     doc["_id"] = result.inserted_id
     return _to_call_record(doc)
+
+
+async def get_matches_for_lead(db: AsyncIOMotorDatabase, lead_id: str) -> list[MatchedUnit]:
+    """Standalone Property Matching Agent invocation — Agent_Architecture_V1.md
+    §2's "independently on new-inventory proactive-match events" path,
+    e.g. re-checking matches after new inventory is added, without
+    running a full (governance-gated) qualification call."""
+    lead_doc = await get_lead(db, lead_id)
+    if not lead_doc:
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+    return await find_matching_units(db, lead_doc)
 
 
 async def list_call_records(db: AsyncIOMotorDatabase, lead_id: str) -> list[CallRecord]:
@@ -142,6 +178,7 @@ def _to_call_record(doc: dict) -> CallRecord:
         outcome=CallOutcome(doc["outcome"]),
         mocked=doc["mocked"],
         governance_decision=doc["governance_decision"],
+        matched_units=[MatchedUnit(**m) for m in doc.get("matched_units", [])],
         started_at=doc["started_at"],
         ended_at=doc["ended_at"],
         created_at=doc["created_at"],

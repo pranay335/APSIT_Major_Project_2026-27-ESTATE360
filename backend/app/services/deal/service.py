@@ -1,0 +1,199 @@
+"""Deal Service — Database_Design_V1.md §4.4, FR-GOV-008 high-value gate.
+
+A Deal is created automatically when a Lead reaches Qualified
+(get_or_create_deal — called from agent_runtime/service.py when the
+Qualification Agent advances a Lead into that stage). There is no manual
+"create deal" endpoint; API_Specification_V1.md §7 itself lists no
+POST /deals.
+"""
+from datetime import datetime, timezone
+
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from app.services.deal.schemas import ALLOWED_DEAL_STAGE_TRANSITIONS, TERMINAL_DEAL_STAGES, DealOut, DealStageUpdate
+from app.services.governance.schemas import ActionType, Decision, GovernanceCheckRequest
+from app.services.governance.service import evaluate
+from app.services.knowledge.schemas import AvailabilityStatus
+from app.services.lead.schemas import LeadStage
+from app.services.lead.scoring import compute_win_probability
+from app.services.lead.service import recompute_scores
+
+
+class DealNotFoundError(ValueError):
+    """Raised when deal_id does not reference an existing Deal."""
+
+
+class InvalidDealStageTransitionError(ValueError):
+    """Raised when a requested stage change isn't a valid pipeline
+    transition — same discipline as Campaign's status lifecycle."""
+
+
+class DealStageBlockedByGovernanceError(ValueError):
+    """Raised when Governance ESCALATES (not outright blocks) a stage
+    transition — e.g. a >₹1Cr deal moving into Negotiation — requiring
+    manager review before the transition is applied. Mirrors
+    API_Specification_V1.md §7's `423 governance_blocked` response."""
+
+
+async def get_or_create_deal(
+    db: AsyncIOMotorDatabase, lead_id: str, *, unit_ids: list[str] | None = None
+) -> DealOut:
+    """Idempotent only with respect to an OPEN Deal — Database_Design_V1.md's
+    relationship diagram models Lead:Deal as 1-to-many ("Lead 1───* Deal"),
+    so a Lead whose only Deal is Lost or Registered gets a genuinely new
+    one here (re-engagement, or a repeat buyer), rather than resurrecting
+    a closed Deal forever."""
+    existing = await db.deals.find_one(
+        {"lead_id": ObjectId(lead_id), "stage": {"$nin": [s.value for s in TERMINAL_DEAL_STAGES]}}
+    )
+    if existing:
+        return _to_out(existing)
+
+    now = datetime.now(timezone.utc)
+    doc = {
+        "lead_id": ObjectId(lead_id),
+        "units_of_interest": unit_ids or [],
+        "deal_value": None,
+        "stage": LeadStage.QUALIFIED.value,
+        "win_probability": compute_win_probability(LeadStage.QUALIFIED),
+        "stalled_since": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    result = await db.deals.insert_one(doc)
+    doc["_id"] = result.inserted_id
+    return _to_out(doc)
+
+
+async def get_deal_for_lead(db: AsyncIOMotorDatabase, lead_id: str) -> DealOut | None:
+    """The Lead's open Deal if one exists, else its most recent closed
+    one — never an arbitrary pick across multiple Deals."""
+    doc = await db.deals.find_one(
+        {"lead_id": ObjectId(lead_id), "stage": {"$nin": [s.value for s in TERMINAL_DEAL_STAGES]}}
+    )
+    if not doc:
+        doc = await db.deals.find_one({"lead_id": ObjectId(lead_id)}, sort=[("updated_at", -1)])
+    return _to_out(doc) if doc else None
+
+
+async def get_deal(db: AsyncIOMotorDatabase, deal_id: str) -> DealOut:
+    doc = await db.deals.find_one({"_id": ObjectId(deal_id)})
+    if not doc:
+        raise DealNotFoundError(f"Deal {deal_id!r} does not exist")
+    return _to_out(doc)
+
+
+async def list_deals(
+    db: AsyncIOMotorDatabase,
+    *,
+    stage: str | None = None,
+    min_value: float | None = None,
+    lead_id: str | None = None,
+) -> list[DealOut]:
+    query: dict = {}
+    if stage:
+        query["stage"] = stage
+    if min_value is not None:
+        query["deal_value"] = {"$gte": min_value}
+    if lead_id:
+        query["lead_id"] = ObjectId(lead_id)
+    cursor = db.deals.find(query).sort("updated_at", -1)
+    return [_to_out(doc) async for doc in cursor]
+
+
+async def list_stalled_deals(db: AsyncIOMotorDatabase) -> list[DealOut]:
+    """FR-AGT-005. Always empty until a stall-detection process exists
+    (no scheduler is wired up yet) — a real, honestly-empty query, not a
+    fabricated one; it starts surfacing results the moment something
+    begins setting `stalled_since`."""
+    cursor = db.deals.find({"stalled_since": {"$ne": None}}).sort("stalled_since", 1)
+    return [_to_out(doc) async for doc in cursor]
+
+
+async def update_deal_stage(db: AsyncIOMotorDatabase, deal_id: str, payload: DealStageUpdate) -> DealOut:
+    doc = await db.deals.find_one({"_id": ObjectId(deal_id)})
+    if not doc:
+        raise DealNotFoundError(f"Deal {deal_id!r} does not exist")
+
+    current_stage = LeadStage(doc["stage"])
+    target_stage = payload.stage
+    if target_stage not in ALLOWED_DEAL_STAGE_TRANSITIONS.get(current_stage, set()):
+        raise InvalidDealStageTransitionError(
+            f"Cannot transition Deal from {current_stage.value!r} to {target_stage.value!r}"
+        )
+
+    # FR-GOV-008 — a >₹1Cr deal moving into Negotiation is governance-gated.
+    # This is real wiring of an already-tested rule
+    # (governance/rules.py:check_high_value_deal) that had no live caller
+    # until now.
+    if target_stage == LeadStage.NEGOTIATION and doc.get("deal_value"):
+        decision = await evaluate(
+            db,
+            GovernanceCheckRequest(
+                action_type=ActionType.DEAL_STAGE_CHANGE,
+                proposed_by=payload.actor,
+                deal_id=deal_id,
+                deal_value=doc["deal_value"],
+            ),
+        )
+        if decision.decision == Decision.ESCALATED:
+            raise DealStageBlockedByGovernanceError(
+                f"Deal value ₹{doc['deal_value']:,.0f} exceeds the manager-review threshold — awaiting approval"
+            )
+
+    now = datetime.now(timezone.utc)
+    # FR-LEAD-007 — recomputed on every stage transition (the Deal's own
+    # win_probability, distinct from the Lead's — a Deal's negotiation can
+    # be trending differently than the Lead's overall engagement).
+    win_probability = compute_win_probability(target_stage)
+    await db.deals.update_one(
+        {"_id": ObjectId(deal_id)},
+        {"$set": {"stage": target_stage.value, "win_probability": win_probability, "updated_at": now}},
+    )
+
+    # Database_Design_V1.md §4.4: "Deal.stage mirrors Lead.customerState.stage
+    # from Qualified onward" — a Deal stage change IS a Lead stage change,
+    # not a separately-tracked pipeline. Without this, a Lead's own badge
+    # (Lead List/Detail) would freeze at "Qualified" forever even once the
+    # Deal reaches Booked/Registered.
+    await db.leads.update_one(
+        {"_id": doc["lead_id"]},
+        {"$set": {"customer_state.stage": target_stage.value, "customer_state.last_interaction_at": now, "updated_at": now}},
+    )
+    await recompute_scores(db, str(doc["lead_id"]))
+
+    # FR-INV-003 — booking a Deal marks its units unavailable, an
+    # auto-invoked side effect, not a separate manual step the user must
+    # remember to do.
+    if target_stage == LeadStage.BOOKED and doc.get("units_of_interest"):
+        await db.property_units.update_many(
+            {"_id": {"$in": [ObjectId(u) for u in doc["units_of_interest"]]}},
+            {"$set": {"availability_status": AvailabilityStatus.BOOKED.value, "updated_at": now}},
+        )
+
+    updated = await db.deals.find_one({"_id": ObjectId(deal_id)})
+    return _to_out(updated)
+
+
+async def update_deal_value(db: AsyncIOMotorDatabase, deal_id: str, deal_value: float) -> DealOut:
+    if not await db.deals.find_one({"_id": ObjectId(deal_id)}):
+        raise DealNotFoundError(f"Deal {deal_id!r} does not exist")
+    now = datetime.now(timezone.utc)
+    await db.deals.update_one({"_id": ObjectId(deal_id)}, {"$set": {"deal_value": deal_value, "updated_at": now}})
+    updated = await db.deals.find_one({"_id": ObjectId(deal_id)})
+    return _to_out(updated)
+
+
+def _to_out(doc: dict) -> DealOut:
+    return DealOut(
+        id=str(doc["_id"]),
+        lead_id=str(doc["lead_id"]),
+        units_of_interest=doc.get("units_of_interest", []),
+        deal_value=doc.get("deal_value"),
+        stage=LeadStage(doc["stage"]),
+        win_probability=doc.get("win_probability"),
+        stalled_since=doc.get("stalled_since"),
+        created_at=doc["created_at"],
+        updated_at=doc["updated_at"],
+    )

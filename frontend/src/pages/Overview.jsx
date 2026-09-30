@@ -1,4 +1,16 @@
+import { motion } from "framer-motion";
 import StatusBadge from "../components/StatusBadge";
+import AnimatedNumber from "../components/AnimatedNumber";
+
+const fadeUp = {
+  hidden: { opacity: 0, y: 12 },
+  show: { opacity: 1, y: 0 },
+};
+
+const staggerContainer = {
+  hidden: {},
+  show: { transition: { staggerChildren: 0.06 } },
+};
 
 // Standalone page. Does NOT touch App.jsx or any teammate's files besides
 // this one route registration. All data is mock — replace each section's
@@ -56,32 +68,41 @@ const mockActivity = [
 
 export default function Overview() {
   return (
-    <div className="max-w-6xl mx-auto px-6 py-8 space-y-6">
-      <div className="flex items-start justify-between">
+    <motion.div
+      variants={staggerContainer}
+      initial="hidden"
+      animate="show"
+      className="max-w-6xl mx-auto px-6 py-8 space-y-6"
+    >
+      <motion.div variants={fadeUp} className="flex items-start justify-between">
         <div>
           <h1 className="text-2xl font-semibold text-gray-900">Admin Overview</h1>
           <p className="text-sm text-neutral mt-1">A real-time snapshot of leads, campaigns, and governance health.</p>
         </div>
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-success/10 text-success">
-            <span className="w-1.5 h-1.5 rounded-full bg-success" />
+            <motion.span
+              className="w-1.5 h-1.5 rounded-full bg-success"
+              animate={{ opacity: [1, 0.4, 1] }}
+              transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
+            />
             Governance {mockGovernance.status}
           </span>
           <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-blue-50 text-primary">
             {mockGovernance.approvalsPending} Approvals Pending
           </span>
         </div>
-      </div>
+      </motion.div>
 
-      <div className="grid grid-cols-4 gap-4">
-        <KPICard icon="👥" label="Total Leads" value={mockKPIs.totalLeads.toLocaleString()} />
-        <KPICard icon="✓" label="Qualified Leads" value={mockKPIs.qualifiedLeads.toLocaleString()} />
-        <KPICard icon="🏠" label="Site Visits" value={mockKPIs.siteVisits.toLocaleString()} />
-        <KPICard icon="📅" label="Bookings" value={mockKPIs.bookings.toLocaleString()} />
-      </div>
+      <motion.div variants={staggerContainer} className="grid grid-cols-4 gap-4">
+        <KPICard icon="👥" label="Total Leads" value={mockKPIs.totalLeads} gradient="from-blue-500 to-primary" />
+        <KPICard icon="✓" label="Qualified Leads" value={mockKPIs.qualifiedLeads} gradient="from-emerald-500 to-success" />
+        <KPICard icon="🏠" label="Site Visits" value={mockKPIs.siteVisits} gradient="from-purple-500 to-info" />
+        <KPICard icon="📅" label="Bookings" value={mockKPIs.bookings} gradient="from-amber-500 to-warning" />
+      </motion.div>
 
       <div className="grid grid-cols-2 gap-4">
-        <section className="border border-gray-200 rounded-xl p-5 bg-white">
+        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
           <SectionHeader icon="📊" title="Lead Funnel" />
           <div className="space-y-3 mt-4">
             {mockFunnelStages.map((stage, i) => {
@@ -100,9 +121,9 @@ export default function Overview() {
               );
             })}
           </div>
-        </section>
+        </motion.section>
 
-        <section className="border border-gray-200 rounded-xl p-5 bg-white">
+        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
           <SectionHeader icon="⚠" title="Stage Dropout Analysis" />
           <div className="space-y-3 mt-4">
             {mockDropout.map((d) => (
@@ -112,11 +133,11 @@ export default function Overview() {
               </div>
             ))}
           </div>
-        </section>
+        </motion.section>
       </div>
 
       <div className="grid grid-cols-3 gap-4">
-        <section className="border border-gray-200 rounded-xl p-5 bg-white col-span-2">
+        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white col-span-2 hover:shadow-md transition-shadow">
           <SectionHeader icon="🔥" title="Churn Risk" />
           <table className="w-full text-sm mt-4 border-collapse">
             <thead>
@@ -142,9 +163,9 @@ export default function Overview() {
               ))}
             </tbody>
           </table>
-        </section>
+        </motion.section>
 
-        <section className="border border-gray-200 rounded-xl p-5 bg-white">
+        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
           <SectionHeader icon="🛡" title="Governance Engine Health" />
           <div className="space-y-3 mt-4 text-sm">
             <div className="flex items-center justify-between">
@@ -164,10 +185,10 @@ export default function Overview() {
               <span className="font-medium text-danger">{mockGovernance.hardRulesBlockedToday}</span>
             </div>
           </div>
-        </section>
+        </motion.section>
       </div>
 
-      <section className="border border-gray-200 rounded-xl p-5 bg-white">
+      <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
         <SectionHeader icon="📣" title="Campaign Performance" />
         <table className="w-full text-sm mt-4 border-collapse">
           <thead>
@@ -191,9 +212,9 @@ export default function Overview() {
             ))}
           </tbody>
         </table>
-      </section>
+      </motion.section>
 
-      <section className="border border-gray-200 rounded-xl p-5 bg-white">
+      <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
         <SectionHeader icon="🕐" title="Live Activity Feed" />
         <ul className="space-y-3 mt-4">
           {mockActivity.map((a, i) => (
@@ -206,22 +227,28 @@ export default function Overview() {
             </li>
           ))}
         </ul>
-      </section>
-    </div>
+      </motion.section>
+    </motion.div>
   );
 }
 
-function KPICard({ icon, label, value }) {
+function KPICard({ icon, label, value, gradient }) {
   return (
-    <div className="border border-gray-200 rounded-xl p-4 bg-white flex items-center gap-3">
-      <span className="w-10 h-10 rounded-lg bg-blue-50 text-primary flex items-center justify-center text-lg shrink-0">
+    <motion.div
+      variants={fadeUp}
+      whileHover={{ y: -2 }}
+      className="border border-gray-200 rounded-xl p-4 bg-white flex items-center gap-3 hover:shadow-md transition-shadow"
+    >
+      <span className={`w-10 h-10 rounded-lg bg-gradient-to-br ${gradient} text-white flex items-center justify-center text-lg shrink-0 shadow-sm`}>
         {icon}
       </span>
       <div>
         <p className="text-xs text-neutral">{label}</p>
-        <p className="text-xl font-semibold text-gray-900">{value}</p>
+        <p className="text-xl font-semibold text-gray-900">
+          <AnimatedNumber value={value} />
+        </p>
       </div>
-    </div>
+    </motion.div>
   );
 }
 

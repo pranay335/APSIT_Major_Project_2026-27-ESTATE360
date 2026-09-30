@@ -4,6 +4,8 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 
+from app.services.knowledge.schemas import Configuration
+
 
 class LeadStage(str, Enum):
     NEW = "New"
@@ -40,6 +42,14 @@ class CustomerState(BaseModel):
     last_interaction_at: datetime | None = None
     memory_summary: str | None = None
     lost_reason: str | None = None
+    # Captured directly via PATCH /leads/{leadId}/preferences — NOT
+    # LLM-extracted from raw_inquiry (FR-LEAD-004's automatic extraction
+    # remains a TODO until an LLM provider key is configured). Feeds the
+    # Property Matching Agent (agent_runtime/matching.py).
+    budget_min: float | None = None
+    budget_max: float | None = None
+    configuration_preference: Configuration | None = None
+    location_preference: str | None = None
 
 
 class LeadCreate(BaseModel):
@@ -87,6 +97,17 @@ class LeadOut(BaseModel):
     pre_lead_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class PreferencesUpdate(BaseModel):
+    """PATCH /leads/{leadId}/preferences. Every field is optional/nullable
+    so a preference can be captured incrementally as it's learned, and a
+    field left out of a request is left untouched (not reset to null)."""
+
+    budget_min: float | None = None
+    budget_max: float | None = None
+    configuration_preference: Configuration | None = None
+    location_preference: str | None = None
 
 
 class ConsentChannelName(str, Enum):

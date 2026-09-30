@@ -144,3 +144,33 @@ async def test_whatsapp_send_blocked_for_unregistered_dlt_template(db):
     decision = await evaluate(db, req, consent={"whatsapp": {"granted": True}})
 
     assert decision.decision == Decision.BLOCKED
+
+
+async def test_site_visit_booking_blocked_outside_office_hours(db):
+    """Tool Registry (Agent_Architecture_V1.md §4) — calendar.book_slot is
+    Governance-gated on office hours, reusing check_calling_hours."""
+    req = GovernanceCheckRequest(
+        action_type=ActionType.SITE_VISIT_BOOKING,
+        proposed_by="SiteVisitAgent",
+        lead_id="lead-8",
+        deal_id="deal-1",
+        scheduled_at=OUTSIDE_HOURS,
+    )
+    decision = await evaluate(db, req)
+
+    assert decision.decision == Decision.BLOCKED
+    hours_check = next(c for c in decision.rules_checked if c.rule == "calling_hours")
+    assert hours_check.result is False
+
+
+async def test_site_visit_booking_allowed_within_office_hours(db):
+    req = GovernanceCheckRequest(
+        action_type=ActionType.SITE_VISIT_BOOKING,
+        proposed_by="SiteVisitAgent",
+        lead_id="lead-9",
+        deal_id="deal-2",
+        scheduled_at=WITHIN_HOURS,
+    )
+    decision = await evaluate(db, req)
+
+    assert decision.decision == Decision.ALLOWED

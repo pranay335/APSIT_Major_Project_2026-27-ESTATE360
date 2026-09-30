@@ -16,9 +16,13 @@ from app.services.lead.schemas import (
     LeadCreate,
     LeadOut,
     LeadStage,
+    PreferencesUpdate,
     PreLeadCreate,
     PreLeadOut,
 )
+from app.services.lead.scoring import compute_lead_score, compute_win_probability
+
+_PREFERENCE_FIELDS = ("budget_min", "budget_max", "configuration_preference", "location_preference")
 
 # Touchpoint-level attribution fields carried by both LeadCreate (first
 # touchpoint) and PreLeadCreate (subsequent touchpoints) — spec §17: every
@@ -102,10 +106,14 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
             {"_id": existing["_id"]},
             {"$set": {"latest_campaign_id": payload.campaign_id, "updated_at": now}},
         )
-        existing["latest_campaign_id"] = payload.campaign_id
-        return to_out(existing, deduplicated=True)
+        await recompute_scores(db, str(existing["_id"]))  # FR-LEAD-006 — a new touchpoint is an interaction
+        refreshed = await get_lead(db, str(existing["_id"]))
+        return to_out(refreshed, deduplicated=True)
 
-    # FR-LEAD-001/003: new Lead + initial Pre-Lead.
+    # FR-LEAD-001/003: new Lead + initial Pre-Lead. FR-LEAD-006/007: initial
+    # score/probability computed from the real facts already known at
+    # creation (stage=New, no consent, no preferences, 1 touchpoint) rather
+    # than a placeholder 0/null.
     lead_doc = {
         "name": payload.name,
         "phone": normalize_phone(payload.phone),
@@ -115,8 +123,10 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
         "latest_campaign_id": payload.campaign_id,
         "customer_state": CustomerState(last_interaction_at=now).model_dump(),
         "consent": Consent().model_dump(),
-        "lead_score": 0,
-        "win_probability": None,
+        "lead_score": compute_lead_score(
+            LeadStage.NEW, has_any_consent=False, has_any_preference=False, pre_lead_count=1
+        ),
+        "win_probability": compute_win_probability(LeadStage.NEW),
         "created_at": now,
         "updated_at": now,
         "deleted_at": None,
@@ -147,6 +157,34 @@ async def get_lead(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     return await db.leads.find_one({"_id": ObjectId(lead_id)})
 
 
+async def recompute_scores(
+    db: AsyncIOMotorDatabase, lead_id: str, *, feedback_interest_level: str | None = None
+) -> None:
+    """FR-LEAD-006/007 — called after every logged interaction (a
+    qualification call attempt, a new touchpoint, a site visit outcome).
+    Silently no-ops for an unknown lead_id so callers never need a
+    try/except just to keep a score fresh."""
+    doc = await get_lead(db, lead_id)
+    if not doc:
+        return
+
+    stage = LeadStage(doc["customer_state"]["stage"])
+    consent = doc.get("consent", {})
+    has_any_consent = any(isinstance(c, dict) and c.get("granted") for c in consent.values())
+    state = doc.get("customer_state", {})
+    has_any_preference = any(state.get(k) not in (None, "") for k in _PREFERENCE_FIELDS)
+    pre_lead_count = await db.pre_leads.count_documents({"lead_id": ObjectId(lead_id)})
+
+    lead_score = compute_lead_score(
+        stage, has_any_consent=has_any_consent, has_any_preference=has_any_preference, pre_lead_count=pre_lead_count
+    )
+    win_probability = compute_win_probability(stage, feedback_interest_level)
+
+    await db.leads.update_one(
+        {"_id": ObjectId(lead_id)}, {"$set": {"lead_score": lead_score, "win_probability": win_probability}}
+    )
+
+
 async def update_consent(db: AsyncIOMotorDatabase, lead_id: str, payload: ConsentUpdate) -> LeadOut:
     """PATCH /leads/{leadId}/consent — the real, non-simulated basis for the
     Governance Engine's consent_check (FR-GOV-005). Revoking sets
@@ -167,6 +205,26 @@ async def update_consent(db: AsyncIOMotorDatabase, lead_id: str, payload: Consen
             }
         },
     )
+    updated = await get_lead(db, lead_id)
+    return to_out(updated)
+
+
+async def update_preferences(db: AsyncIOMotorDatabase, lead_id: str, payload: PreferencesUpdate) -> LeadOut:
+    """PATCH /leads/{leadId}/preferences — feeds the Property Matching
+    Agent. Only fields explicitly present in the request are written
+    (exclude_unset), so a partial update never resets an already-captured
+    preference back to null."""
+    if not await get_lead(db, lead_id):
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+
+    fields = payload.model_dump(exclude_unset=True)
+    if not fields:
+        return to_out(await get_lead(db, lead_id))
+
+    now = datetime.now(timezone.utc)
+    updates = {f"customer_state.{k}": (v.value if hasattr(v, "value") else v) for k, v in fields.items()}
+    updates["updated_at"] = now
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": updates})
     updated = await get_lead(db, lead_id)
     return to_out(updated)
 
@@ -201,6 +259,7 @@ async def add_manual_pre_lead(db: AsyncIOMotorDatabase, lead_id: str, payload: P
         {"_id": ObjectId(lead_id)},
         {"$set": {"latest_campaign_id": payload.campaign_id, "updated_at": now}},
     )
+    await recompute_scores(db, lead_id)  # FR-LEAD-006 — a new touchpoint is an interaction
     return pre_lead_to_out(doc)
 
 

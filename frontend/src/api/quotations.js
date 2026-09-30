@@ -1,0 +1,27 @@
+import { apiClient } from "./client";
+
+// Mirrors API_Specification_V1.md §9.
+export async function createQuotation(payload) {
+  const { data } = await apiClient.post("/quotations", payload);
+  return data;
+}
+
+export async function listQuotations({ dealId, status } = {}) {
+  const { data } = await apiClient.get("/quotations", { params: { deal_id: dealId, status } });
+  return data;
+}
+
+export async function getQuotation(quotationId) {
+  const { data } = await apiClient.get(`/quotations/${quotationId}`);
+  return data;
+}
+
+export async function approveQuotation(quotationId, approverId) {
+  const { data } = await apiClient.post(`/quotations/${quotationId}/approve`, { approver_id: approverId });
+  return data;
+}
+
+export async function dispatchQuotation(quotationId) {
+  const { data } = await apiClient.post(`/quotations/${quotationId}/dispatch`);
+  return data;
+}

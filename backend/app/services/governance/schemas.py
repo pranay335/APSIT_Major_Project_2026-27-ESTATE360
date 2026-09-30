@@ -25,6 +25,8 @@ class ActionType(str, Enum):
     QUOTATION_DISPATCH = "quotation_dispatch"
     DEAL_STAGE_CHANGE = "deal_stage_change"
     CAMPAIGN_STATUS_CHANGE = "campaign_status_change"
+    SITE_VISIT_BOOKING = "site_visit_booking"
+    BOOKING_DISPATCH_CONFIRMATION = "booking_dispatch_confirmation"
 
 
 class GovernanceCheckRequest(BaseModel):
@@ -46,6 +48,10 @@ class GovernanceDecision(BaseModel):
     decision: Decision
     rules_checked: list[RuleCheckResult]
     human_approval_required: bool = False
+    # The AuditLogEntry this evaluation wrote — lets a caller (e.g.
+    # Quotation) store a real approvalRef (Database_Design_V1.md §4.7)
+    # pointing at the actual governance record, not a fabricated one.
+    audit_log_entry_id: str | None = None
 
 
 class RuleFailureCount(BaseModel):

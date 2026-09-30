@@ -33,6 +33,21 @@ class CallOutcome(str, Enum):
     ESCALATED_BY_GOVERNANCE = "escalated_by_governance"
 
 
+class MatchedUnit(BaseModel):
+    """Property Matching Agent output — Agent_Architecture_V1.md §2,
+    FR-INV-006. A deterministic structured-attribute score (configuration/
+    budget/location), not the Qdrant semantic search the RAG Pipeline
+    Design envisions (see agent_runtime/matching.py for why)."""
+
+    unit_id: str
+    project_name: str
+    project_location: str
+    configuration: str
+    base_price: float
+    match_score: float
+    match_reasons: list[str]
+
+
 class CallRecord(BaseModel):
     """A narrowed CallRecord (Database_Design_V1.md §4.12) — fields that
     require a real voice pipeline (recordingRef, transcript, sentiment,
@@ -46,6 +61,7 @@ class CallRecord(BaseModel):
     outcome: CallOutcome
     mocked: bool = True
     governance_decision: str
+    matched_units: list[MatchedUnit] = []
     started_at: datetime
     ended_at: datetime
     created_at: datetime

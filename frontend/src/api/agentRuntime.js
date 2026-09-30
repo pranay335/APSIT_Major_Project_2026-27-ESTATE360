@@ -11,3 +11,8 @@ export async function getCallRecords(leadId) {
   const { data } = await apiClient.get(`/agent-runtime/leads/${leadId}/call-records`);
   return data;
 }
+
+export async function getMatches(leadId) {
+  const { data } = await apiClient.get(`/agent-runtime/leads/${leadId}/matches`);
+  return data;
+}

@@ -32,6 +32,12 @@ from app.services.governance.schemas import (
 # Action types whose relevant hard rules are always evaluated together.
 _CALL_ACTIONS = {ActionType.OUTBOUND_CALL}
 _MESSAGE_ACTIONS = {ActionType.WHATSAPP_SEND, ActionType.EMAIL_SEND}
+# The Tool Registry (Agent_Architecture_V1.md §4) marks calendar.book_slot
+# "Governance-gated (office hours)" — reusing check_calling_hours rather
+# than a near-duplicate function, since it's the same real constraint (a
+# proposed time must fall in a permissible business-hours window), just
+# applied to a site visit slot instead of a phone call.
+_OFFICE_HOURS_ACTIONS = {ActionType.SITE_VISIT_BOOKING}
 
 
 async def evaluate(db: AsyncIOMotorDatabase, req: GovernanceCheckRequest, consent: dict | None = None) -> GovernanceDecision:
@@ -53,9 +59,12 @@ async def evaluate(db: AsyncIOMotorDatabase, req: GovernanceCheckRequest, consen
     if req.action_type == ActionType.DEAL_STAGE_CHANGE:
         checks.append(check_high_value_deal(req.deal_value))
 
+    if req.action_type in _OFFICE_HOURS_ACTIONS:
+        checks.append(check_calling_hours(req.scheduled_at))
+
     decision, human_approval_required = _assemble_decision(req.action_type, checks)
 
-    await write_entry(
+    entry = await write_entry(
         db,
         action_type=req.action_type.value,
         proposed_by=req.proposed_by,
@@ -66,7 +75,12 @@ async def evaluate(db: AsyncIOMotorDatabase, req: GovernanceCheckRequest, consen
         subject_deal_id=req.deal_id,
     )
 
-    return GovernanceDecision(decision=decision, rules_checked=checks, human_approval_required=human_approval_required)
+    return GovernanceDecision(
+        decision=decision,
+        rules_checked=checks,
+        human_approval_required=human_approval_required,
+        audit_log_entry_id=entry.id,
+    )
 
 
 # Rules whose failure means "needs a human decision", not "permanently blocked" —

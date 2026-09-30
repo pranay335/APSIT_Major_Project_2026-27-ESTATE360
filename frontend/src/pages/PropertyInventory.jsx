@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createProject, createUnit, listProjects, listUnits } from "../api/properties";
+import { createProject, createUnit, listProjects, listUnits, updateUnitAvailability, updateUnitPrice } from "../api/properties";
 import { formatCurrency } from "../utils/format";
 
 // Property Inventory — Database_Design_V1.md §4.5, FR-INV-001-006. Real
@@ -145,7 +145,16 @@ export default function PropertyInventory() {
         />
       )}
 
-      {selectedUnit && <UnitDetailModal unit={selectedUnit} onClose={() => setSelectedUnit(null)} />}
+      {selectedUnit && (
+        <UnitDetailModal
+          unit={selectedUnit}
+          onClose={() => setSelectedUnit(null)}
+          onUpdated={(updated) => {
+            setSelectedUnit(updated);
+            reload();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -283,11 +292,44 @@ function FloorRows({ units, onSelectUnit }) {
   );
 }
 
-function UnitDetailModal({ unit, onClose }) {
+const AVAILABILITY_OPTIONS = ["Available", "Booked", "Reserved", "OnHold"];
+
+function UnitDetailModal({ unit, onClose, onUpdated }) {
+  const [priceInput, setPriceInput] = useState(unit.base_price);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+
+  async function handleSavePrice(e) {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateUnitPrice(unit.id, Number(priceInput));
+      onUpdated(updated);
+    } catch (err) {
+      setError(err.response?.data?.error?.message ?? "Failed to update price");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleChangeAvailability(status) {
+    setSaving(true);
+    setError(null);
+    try {
+      const updated = await updateUnitAvailability(unit.id, status);
+      onUpdated(updated);
+    } catch (err) {
+      setError(err.response?.data?.error?.message ?? "Failed to update availability");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={onClose}>
       <div
-        className="bg-white rounded-xl p-6 max-w-md w-full space-y-4"
+        className="bg-white rounded-xl p-6 max-w-md w-full space-y-4 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between">
@@ -295,9 +337,16 @@ function UnitDetailModal({ unit, onClose }) {
             <h2 className="text-lg font-semibold text-gray-900">{unit.unit_number}</h2>
             <p className="text-sm text-neutral">{unit.project_name} · {unit.project_location}</p>
           </div>
-          <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${AVAILABILITY_STYLES[unit.availability_status] ?? ""}`}>
-            {unit.availability_status}
-          </span>
+          <select
+            className={`text-xs font-medium px-2 py-0.5 rounded-full border-0 ${AVAILABILITY_STYLES[unit.availability_status] ?? ""}`}
+            value={unit.availability_status}
+            disabled={saving}
+            onChange={(e) => handleChangeAvailability(e.target.value)}
+          >
+            {AVAILABILITY_OPTIONS.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
         </div>
 
         <dl className="text-sm divide-y divide-gray-100">
@@ -306,13 +355,45 @@ function UnitDetailModal({ unit, onClose }) {
           <DetailRow label="Tower" value={unit.tower ?? UNASSIGNED_TOWER} />
           <DetailRow label="Floor" value={unit.floor ?? "Not specified"} />
           <DetailRow label="Facing" value={unit.facing ?? "—"} />
-          <DetailRow label="Base Price" value={formatCurrency(unit.base_price)} />
           <DetailRow
             label="Amenities"
             value={unit.amenities.length > 0 ? unit.amenities.join(", ") : "—"}
           />
           <DetailRow label="Last Updated" value={new Date(unit.updated_at).toLocaleString()} />
         </dl>
+
+        <form onSubmit={handleSavePrice} className="space-y-2">
+          <p className="text-xs font-semibold text-neutral">Base Price</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="number" min="0"
+              className="border rounded px-2 py-1.5 text-sm flex-1"
+              value={priceInput}
+              onChange={(e) => setPriceInput(e.target.value)}
+            />
+            <button type="submit" disabled={saving || Number(priceInput) === unit.base_price} className="text-sm border border-gray-300 rounded px-3 py-1.5 text-gray-700 disabled:opacity-50">
+              Update Price
+            </button>
+          </div>
+          {error && <p className="text-danger text-xs">{error}</p>}
+        </form>
+
+        {unit.price_history.length > 1 && (
+          <div>
+            <p className="text-xs font-semibold text-neutral mb-1">Price History</p>
+            <ul className="text-xs text-neutral space-y-1">
+              {[...unit.price_history].reverse().map((p, i) => (
+                <li key={i} className="flex items-center justify-between">
+                  <span>{formatCurrency(p.price)}</span>
+                  <span>
+                    from {new Date(p.effective_from).toLocaleDateString()}
+                    {p.effective_to ? ` to ${new Date(p.effective_to).toLocaleDateString()}` : " (current)"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         <button onClick={onClose} className="text-sm border border-gray-300 rounded px-3 py-1.5 text-gray-700 w-full">
           Close

@@ -6,7 +6,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
 from app.services.agent_runtime.service import run_qualification_agent
-from app.services.lead.schemas import ConsentUpdate, LeadOut, LeadCreate, PreLeadCreate, PreLeadOut
+from app.services.lead.schemas import ConsentUpdate, LeadOut, LeadCreate, PreferencesUpdate, PreLeadCreate, PreLeadOut
 from app.services.lead.service import (
     InvalidCampaignError,
     LeadNotFoundError,
@@ -18,6 +18,7 @@ from app.services.lead.service import (
     pre_lead_to_out,
     to_out,
     update_consent,
+    update_preferences,
 )
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,14 @@ async def get_lead_by_id(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db
 async def patch_consent(lead_id: str, payload: ConsentUpdate, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:
         return await update_consent(db, lead_id, payload)
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+
+
+@router.patch("/{lead_id}/preferences", response_model=LeadOut)
+async def patch_preferences(lead_id: str, payload: PreferencesUpdate, db: AsyncIOMotorDatabase = Depends(get_db)):
+    try:
+        return await update_preferences(db, lead_id, payload)
     except LeadNotFoundError as e:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
 

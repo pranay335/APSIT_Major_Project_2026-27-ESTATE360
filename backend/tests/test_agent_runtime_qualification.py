@@ -17,9 +17,12 @@ from app.services.agent_runtime.service import (
 )
 from app.services.campaign.schemas import CampaignCreate, CampaignType, SourceType
 from app.services.campaign.service import create_campaign
+from app.services.deal.service import get_deal_for_lead
 from app.services.governance.schemas import Decision
-from app.services.lead.schemas import ConsentChannelName, ConsentUpdate, LeadCreate, LeadStage
-from app.services.lead.service import LeadNotFoundError, create_lead, get_lead, update_consent
+from app.services.knowledge.schemas import Configuration, PropertyProjectCreate, PropertyUnitCreate
+from app.services.knowledge.service import create_project, create_unit
+from app.services.lead.schemas import ConsentChannelName, ConsentUpdate, LeadCreate, LeadStage, PreferencesUpdate
+from app.services.lead.service import LeadNotFoundError, create_lead, get_lead, update_consent, update_preferences
 
 
 @pytest.fixture
@@ -129,3 +132,69 @@ async def test_every_qualification_run_writes_a_call_record(db):
     records = await list_call_records(db, lead_id)
     assert len(records) == 1
     assert records[0].lead_id == lead_id
+
+
+async def test_completed_call_attaches_matched_units_when_lead_has_preferences(db):
+    """PROPERTY_MATCH_CALL (Agent_Architecture_V1.md §3.2) fires within a
+    completed Qualification Agent turn."""
+    lead_id = await _make_lead(db)
+    await update_consent(db, lead_id, ConsentUpdate(channel=ConsentChannelName.CALL, granted=True))
+    await update_preferences(db, lead_id, PreferencesUpdate(budget_max=8500000, configuration_preference=Configuration.TWO_BHK))
+
+    project = await create_project(db, PropertyProjectCreate(name="Estate360 Heights", location="Thane West", rera_registration_number="P51700012345"))
+    await create_unit(
+        db, PropertyUnitCreate(project_id=project.id, unit_number="A-101", carpet_area=650, configuration=Configuration.TWO_BHK, base_price=7500000)
+    )
+
+    record = await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)
+
+    assert len(record.matched_units) == 1
+    assert record.matched_units[0].project_name == "Estate360 Heights"
+
+
+async def test_blocked_call_never_attaches_matched_units(db):
+    """A call blocked by governance never got a qualification conversation
+    — matching must not run (and must not fabricate a shortlist)."""
+    lead_id = await _make_lead(db)
+    await update_preferences(db, lead_id, PreferencesUpdate(budget_max=8500000, configuration_preference=Configuration.TWO_BHK))
+    project = await create_project(db, PropertyProjectCreate(name="Estate360 Heights", location="Thane West", rera_registration_number="P51700012345"))
+    await create_unit(
+        db, PropertyUnitCreate(project_id=project.id, unit_number="A-101", carpet_area=650, configuration=Configuration.TWO_BHK, base_price=7500000)
+    )
+
+    record = await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # no consent granted -> blocked
+
+    assert record.outcome == CallOutcome.BLOCKED_BY_GOVERNANCE
+    assert record.matched_units == []
+
+
+async def test_reaching_qualified_stage_auto_creates_a_deal_seeded_with_matched_units(db):
+    """"Created when a Lead reaches Qualified" (Database_Design_V1.md
+    §4.4) — three completed calls (New -> AttemptedContact -> Connected ->
+    Qualified) must produce exactly one Deal, seeded with whatever the
+    Property Matching Agent shortlisted on the qualifying call."""
+    lead_id = await _make_lead(db)
+    await update_consent(db, lead_id, ConsentUpdate(channel=ConsentChannelName.CALL, granted=True))
+    await update_preferences(db, lead_id, PreferencesUpdate(budget_max=8500000, configuration_preference=Configuration.TWO_BHK))
+    project = await create_project(db, PropertyProjectCreate(name="Estate360 Heights", location="Thane West", rera_registration_number="P51700012345"))
+    unit = await create_unit(
+        db, PropertyUnitCreate(project_id=project.id, unit_number="A-101", carpet_area=650, configuration=Configuration.TWO_BHK, base_price=7500000)
+    )
+
+    assert await get_deal_for_lead(db, lead_id) is None
+
+    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # New -> AttemptedContact
+    assert await get_deal_for_lead(db, lead_id) is None
+
+    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # AttemptedContact -> Connected
+    assert await get_deal_for_lead(db, lead_id) is None
+
+    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # Connected -> Qualified
+
+    deal = await get_deal_for_lead(db, lead_id)
+    assert deal is not None
+    assert deal.stage == LeadStage.QUALIFIED
+    assert deal.units_of_interest == [unit.id]
+
+    lead_doc = await get_lead(db, lead_id)
+    assert lead_doc["customer_state"]["stage"] == LeadStage.QUALIFIED.value
