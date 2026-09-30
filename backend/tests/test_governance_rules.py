@@ -35,23 +35,34 @@ def test_dnc_check_fails_when_phone_missing():
 
 
 # --- Calling hours (FR-GOV-002) -----------------------------------------
+# The rule compares against real IST (UTC+5:30), not raw UTC — every input
+# here is a UTC instant chosen so its IST-converted hour lands where the
+# test name says.
 
 def test_calling_hours_passes_within_window():
-    when = datetime(2026, 9, 3, 14, 0, tzinfo=timezone.utc)  # 14:00, within 9-21
+    when = datetime(2026, 9, 3, 14, 0, tzinfo=timezone.utc)  # 19:30 IST, within 9-21
     result = check_calling_hours(when)
     assert result.result is True
 
 
 def test_calling_hours_fails_before_window():
-    when = datetime(2026, 9, 3, 6, 0, tzinfo=timezone.utc)  # 06:00, before 9
+    when = datetime(2026, 9, 3, 20, 0, tzinfo=timezone.utc)  # 01:30 IST (next day), before 9
     result = check_calling_hours(when)
     assert result.result is False
 
 
 def test_calling_hours_fails_after_window():
-    when = datetime(2026, 9, 3, 22, 0, tzinfo=timezone.utc)  # 22:00, after 21
+    when = datetime(2026, 9, 3, 16, 0, tzinfo=timezone.utc)  # 21:30 IST, after 21
     result = check_calling_hours(when)
     assert result.result is False
+
+
+def test_calling_hours_converts_naive_datetime_as_utc():
+    """A naive datetime (no tzinfo) is assumed UTC before IST conversion —
+    never compared against IST using the raw hour."""
+    when = datetime(2026, 9, 3, 14, 0)  # naive, would be 19:30 IST once treated as UTC
+    result = check_calling_hours(when)
+    assert result.result is True
 
 
 # --- Consent (FR-GOV-005) -------------------------------------------------

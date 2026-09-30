@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
+import Home from "./pages/Home";
 import Overview from "./pages/Overview";
 import Login from "./pages/Login";
 import LeadIntakeForm from "./pages/LeadIntakeForm";
@@ -23,6 +24,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
+        <Route path="/" element={<Home />} />
         <Route path="/login" element={<Login />} />
         <Route path="/*" element={<AuthenticatedApp />} />
       </Routes>

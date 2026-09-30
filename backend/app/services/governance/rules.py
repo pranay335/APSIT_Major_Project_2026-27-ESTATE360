@@ -6,12 +6,14 @@ with NO LLM in the decision path. Every function here is a pure function
 testable and auditable — this is deliberate, not an implementation shortcut.
 """
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from app.core.config import settings
 from app.services.governance.schemas import RuleCheckResult
 
 HIGH_VALUE_DEAL_THRESHOLD_INR = 1_00_00_000  # ₹1 Crore, VD §8.11 / FR-GOV-008
 DEFAULT_DISCOUNT_THRESHOLD_PCT = 5.0  # placeholder until business config exists
+IST = ZoneInfo("Asia/Kolkata")
 
 
 def check_dnc(phone: str | None, dnc_registry: set[str]) -> RuleCheckResult:
@@ -34,19 +36,20 @@ def check_calling_hours(scheduled_at: datetime | None) -> RuleCheckResult:
 
     No configuration override disables this check (config only sets the
     window bounds, per app/core/config.py's comment — it is not a bypass
-    switch).
+    switch). `scheduled_at` may be naive (assumed UTC) or any tz-aware
+    value — always converted to real IST before comparison, so this is
+    correct regardless of the server's own timezone.
     """
     when = scheduled_at or datetime.now(timezone.utc)
-    # NOTE: assumes `when` is already IST-localized by the caller for the
-    # prototype; true timezone conversion (UTC -> IST) is a Sprint 4+ task
-    # once real telephony scheduling is wired in.
-    hour = when.hour
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    hour = when.astimezone(IST).hour
     start = settings.estate360_governance_calling_hour_start
     end = settings.estate360_governance_calling_hour_end
     if start <= hour < end:
-        return RuleCheckResult(rule="calling_hours", result=True, reason=f"{hour}:00 is within {start}:00-{end}:00 IST")
+        return RuleCheckResult(rule="calling_hours", result=True, reason=f"{hour}:00 IST is within {start}:00-{end}:00 IST")
     return RuleCheckResult(
-        rule="calling_hours", result=False, reason=f"{hour}:00 is outside the permissible {start}:00-{end}:00 IST window"
+        rule="calling_hours", result=False, reason=f"{hour}:00 IST is outside the permissible {start}:00-{end}:00 IST window"
     )
 
 
