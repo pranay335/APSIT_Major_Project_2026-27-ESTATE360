@@ -1,142 +1,84 @@
-import { lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
-import { motion } from "framer-motion";
+import { ArrowRight, Bot, ShieldCheck, LayoutGrid, BarChart3, Workflow } from "lucide-react";
+import LandingNav from "../components/landing/LandingNav";
+import Hero from "../components/landing/Hero";
+import PipelineSection from "../components/landing/PipelineSection";
+import FeatureGrid from "../components/landing/FeatureGrid";
+import GovernanceSection from "../components/landing/GovernanceSection";
+import AISection from "../components/landing/AISection";
+import Reveal from "../components/animations/Reveal";
+import Logo from "../components/brand/Logo";
 
-// Shares the same three.js chunk Login.jsx already code-splits — visiting
-// either page loads it once, not twice.
-const ThreeBackground = lazy(() => import("../components/ThreeBackground"));
-
-const fadeUp = {
-  hidden: { opacity: 0, y: 16 },
-  show: { opacity: 1, y: 0 },
-};
-const staggerContainer = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.08 } },
-};
-
-// The modules that actually exist and work end-to-end (backend-tested) —
-// this page describes real capability, not aspirational marketing copy.
-const FEATURES = [
-  { icon: "📣", title: "Campaign Management", desc: "Parent/Child campaign hierarchy with real cost-per-lead, qualification rate, and ROI analytics." },
-  { icon: "👥", title: "Lead Pipeline", desc: "Automatic deduplication, per-channel consent, and a deterministic Lead Score & Win Probability." },
-  { icon: "🛡", title: "Governance Engine", desc: "DNC, calling-hours, consent, DLT, discount-threshold, and high-value-deal rules — enforced, not optional." },
-  { icon: "🏠", title: "Property Matching", desc: "Structured attribute matching against real inventory — configuration, budget, and location fit." },
-  { icon: "🤝", title: "Deal Pipeline", desc: "Qualified → Site Visit → Negotiation → Booked → Registered, every stage transition governed and audited." },
-  { icon: "📄", title: "Quotations & Booking", desc: "Versioned quotations with discount approval workflows, real payment schedules, and a mandatory human dispatch gate." },
+const TRUST_PILLS = [
+  { label: "AI", icon: Bot },
+  { label: "Governance", icon: ShieldCheck },
+  { label: "CRM", icon: LayoutGrid },
+  { label: "Analytics", icon: BarChart3 },
+  { label: "Automation", icon: Workflow },
 ];
 
-const PIPELINE_STAGES = ["Campaign", "Lead", "Qualification", "Deal", "Site Visit", "Quotation", "Booking"];
-
+// Public landing page — the only route that loads three.js (lazily, from
+// the hero). Everything below the fold animates on scroll, once.
 export default function Home() {
   return (
-    <div className="min-h-screen bg-gray-50">
-      <PublicNav />
+    <div className="min-h-screen overflow-x-hidden">
+      <LandingNav />
+      <main>
+        <Hero />
 
-      <section className="relative overflow-hidden bg-gradient-to-b from-blue-50/60 via-white to-gray-50">
-        <Suspense fallback={null}>
-          <ThreeBackground className="absolute inset-0 pointer-events-none opacity-70" />
-        </Suspense>
+        <section aria-label="Capabilities" className="border-y border-gray-200/70 bg-surface/50 backdrop-blur-sm">
+          <div className="max-w-6xl mx-auto px-5 sm:px-6 py-6 flex flex-col md:flex-row items-center gap-4 md:gap-8">
+            <p className="text-sm text-neutral shrink-0">Built for modern real-estate operations</p>
+            <ul className="flex flex-wrap justify-center md:justify-start gap-2">
+              {TRUST_PILLS.map(({ label, icon: Icon }) => (
+                <li key={label} className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-gray-200 bg-surface text-xs font-medium text-gray-700">
+                  <Icon size={13} className="text-primary" /> {label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
 
-        <motion.div
-          variants={staggerContainer}
-          initial="hidden"
-          animate="show"
-          className="relative max-w-4xl mx-auto px-6 pt-24 pb-20 text-center"
-        >
-          <motion.span
-            variants={fadeUp}
-            className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1 rounded-full bg-blue-50 text-primary mb-5"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-            Governance-first AI-powered real estate CRM
-          </motion.span>
+        <PipelineSection />
+        <FeatureGrid />
+        <GovernanceSection />
+        <AISection />
 
-          <motion.h1 variants={fadeUp} className="text-4xl sm:text-5xl font-semibold text-gray-900 tracking-tight">
-            Every lead, deal, and decision —
-            <br />
-            <span className="bg-gradient-to-r from-primary to-info bg-clip-text text-transparent">governed end to end.</span>
-          </motion.h1>
-
-          <motion.p variants={fadeUp} className="text-base text-neutral mt-5 max-w-xl mx-auto">
-            Estate360 runs the full pipeline from campaign to booking — with a real compliance engine
-            (DNC, TRAI calling hours, consent, discount approval) enforced at every step, not bolted on after.
-          </motion.p>
-
-          <motion.div variants={fadeUp} className="mt-8 flex items-center justify-center gap-3">
-            <Link
-              to="/login"
-              className="bg-primary text-white text-sm font-medium rounded-lg px-6 py-3 hover:bg-primary/90 shadow-md shadow-primary/20 transition-colors"
-            >
-              Sign in to Dashboard
-            </Link>
-          </motion.div>
-        </motion.div>
-      </section>
-
-      <motion.section
-        variants={staggerContainer}
-        initial="hidden"
-        whileInView="show"
-        viewport={{ once: true, margin: "-80px" }}
-        className="max-w-5xl mx-auto px-6 py-16"
-      >
-        <motion.div variants={fadeUp} className="text-center mb-10">
-          <h2 className="text-2xl font-semibold text-gray-900">A real pipeline, not a demo shell</h2>
-          <p className="text-sm text-neutral mt-2">Every stage below is a working module with its own governance checks.</p>
-        </motion.div>
-
-        <motion.div variants={fadeUp} className="flex flex-wrap items-center justify-center gap-2 mb-14">
-          {PIPELINE_STAGES.map((stage, i) => (
-            <div key={stage} className="flex items-center gap-2">
-              <span className="text-xs font-medium px-3 py-1.5 rounded-full bg-white border border-gray-200 text-gray-700">
-                {stage}
-              </span>
-              {i < PIPELINE_STAGES.length - 1 && <span className="text-gray-300">→</span>}
+        <section id="about" className="relative py-24 sm:py-28 scroll-mt-20">
+          <Reveal className="max-w-6xl mx-auto px-5 sm:px-6">
+            <div className="relative overflow-hidden card px-6 sm:px-12 py-14 sm:py-16 text-center">
+              <div className="absolute inset-0 bg-grid [mask-image:radial-gradient(ellipse_at_center,black,transparent_70%)]" aria-hidden="true" />
+              <div className="absolute -top-24 left-1/2 -translate-x-1/2 w-[560px] h-[260px] rounded-full bg-primary/15 blur-[90px]" aria-hidden="true" />
+              <div className="relative">
+                <p className="eyebrow text-primary">About Estate360</p>
+                <h2 className="mt-3 text-3xl sm:text-4xl font-semibold tracking-[-0.03em] text-gray-900 max-w-2xl mx-auto">
+                  Governed growth for real-estate sales teams.
+                </h2>
+                <p className="mt-4 text-base text-neutral max-w-xl mx-auto leading-relaxed">
+                  Estate360 is a major project by Group 14 at A. P. Shah Institute of Technology — a working CRM
+                  where compliance is part of the architecture, not a checklist.
+                </p>
+                <div className="mt-8 flex flex-col sm:flex-row gap-3 justify-center">
+                  <Link to="/login" className="btn-primary btn-shine btn-lg group">
+                    Explore Estate360
+                    <ArrowRight size={16} className="transition-transform group-hover:translate-x-1" />
+                  </Link>
+                  <a href="#pipeline" className="btn-secondary btn-lg">
+                    See the pipeline
+                  </a>
+                </div>
+              </div>
             </div>
-          ))}
-        </motion.div>
+          </Reveal>
+        </section>
+      </main>
 
-        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {FEATURES.map((f) => (
-            <motion.div
-              key={f.title}
-              variants={fadeUp}
-              whileHover={{ y: -3 }}
-              className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow"
-            >
-              <span className="w-10 h-10 rounded-lg bg-gradient-to-br from-primary to-info text-white flex items-center justify-center text-lg shadow-sm mb-3">
-                {f.icon}
-              </span>
-              <h3 className="text-sm font-semibold text-gray-900">{f.title}</h3>
-              <p className="text-sm text-neutral mt-1.5">{f.desc}</p>
-            </motion.div>
-          ))}
+      <footer className="border-t border-gray-200/70">
+        <div className="max-w-6xl mx-auto px-5 sm:px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <Logo size={24} textClassName="text-sm" />
+          <p className="text-xs text-neutral text-center">Estate360 — A. P. Shah Institute of Technology · Group 14</p>
         </div>
-      </motion.section>
-
-      <footer className="border-t border-gray-200 py-8">
-        <p className="text-center text-xs text-neutral">Estate360 — A. P. Shah Institute of Technology · Group 14</p>
       </footer>
     </div>
-  );
-}
-
-function PublicNav() {
-  return (
-    <nav className="border-b border-gray-200 bg-white/80 backdrop-blur-sm px-6 py-4 flex items-center justify-between sticky top-0 z-20">
-      <span className="flex items-center gap-2 font-semibold text-gray-900">
-        <span className="w-7 h-7 rounded-lg bg-gradient-to-br from-primary to-info text-white flex items-center justify-center text-xs shadow-sm shadow-primary/30">
-          E
-        </span>
-        Estate360
-      </span>
-      <Link
-        to="/login"
-        className="bg-primary text-white text-sm font-medium rounded-lg px-4 py-2 hover:bg-primary/90 transition-colors"
-      >
-        Login
-      </Link>
-    </nav>
   );
 }

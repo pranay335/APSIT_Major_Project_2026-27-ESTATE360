@@ -1,5 +1,35 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
+import { motion } from "framer-motion";
+import {
+  Phone,
+  Mail,
+  MessageCircle,
+  Globe,
+  FileText,
+  Footprints,
+  Handshake,
+  UserRound,
+  Target,
+  Bot,
+  Building2,
+  ShieldCheck,
+  History,
+  Sparkles,
+  CalendarPlus,
+  Check,
+  X,
+  Send,
+  Receipt,
+  BadgeIndianRupee,
+  MapPin,
+  CalendarDays,
+  Inbox,
+  AlertTriangle,
+  Save,
+  Play,
+  ChevronRight,
+} from "lucide-react";
 import { getLead, getPreLeads, updateConsent, updatePreferences } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
@@ -8,9 +38,15 @@ import { listDeals, updateDealStage, updateDealValue } from "../api/deals";
 import { bookSiteVisit, listSiteVisits, markAttendance } from "../api/siteVisits";
 import { approveQuotation, createQuotation, dispatchQuotation, listQuotations } from "../api/quotations";
 import { confirmDispatch, createBooking, getPaymentSchedule, listBookings, recordPayment } from "../api/bookings";
-import { formatCurrency } from "../utils/format";
+import { formatCurrency, formatRelativeTime, humanizeStage } from "../utils/format";
 import StatusBadge from "../components/StatusBadge";
 import DecisionBadge from "../components/DecisionBadge";
+import PageHeader from "../components/ui/PageHeader";
+import Avatar from "../components/ui/Avatar";
+import ConfirmDialog from "../components/ui/ConfirmDialog";
+import { ErrorState, InlineError, Skeleton } from "../components/ui/States";
+import { StatusRing } from "../components/dashboard/GovernanceHealth";
+import { EASE } from "../components/animations/motion";
 
 const QUALIFIABLE_STAGES = new Set(["New", "AttemptedContact", "Connected"]);
 const CONFIGURATIONS = ["1BHK", "2BHK", "3BHK", "Villa", "Studio"];
@@ -42,24 +78,30 @@ const CALL_OUTCOME_LABELS = {
   escalated_by_governance: "Escalated by Governance",
 };
 
-// Lead Detail — UIUX_Design_V1.md §4.2. Timeline/call sections from the
-// full design are added once the Voice Service (Sprint 6) exists to
-// actually populate them; this shows Customer State, Attribution,
-// Pre-Lead contact history (Database_Design_V1.md §4.3), and governance
-// events concerning this lead — all of which are real today.
+// The linear pipeline a lead moves through (Lost is an exit, shown apart).
+const STAGE_PATH = ["New", "AttemptedContact", "Connected", "Qualified", "SiteVisitScheduled", "SiteVisitDone", "Negotiation", "Booked", "Registered"];
+
+// Property Matching's fit score: configuration 2 + budget 2 + location 1
+// (backend/app/services/agent_runtime/matching.py) — shown as % of 5.
+const MAX_MATCH_SCORE = 5;
+
+// Lead Detail — UIUX_Design_V1.md §4.2. Shows Customer State, Attribution,
+// Pre-Lead contact history (Database_Design_V1.md §4.3), the Deal lifecycle,
+// property matches, the Qualification Agent and governance events
+// concerning this lead — all of which are real today.
 const CHANNEL_ICON = {
-  portal: { icon: "🌐", bg: "bg-emerald-100" },
-  webform: { icon: "📝", bg: "bg-blue-100" },
-  call: { icon: "📞", bg: "bg-purple-100" },
-  whatsapp: { icon: "💬", bg: "bg-green-100" },
-  walkin: { icon: "🚶", bg: "bg-amber-100" },
-  cp_referral: { icon: "🤝", bg: "bg-pink-100" },
+  portal: { icon: Globe, cls: "bg-success/10 text-success" },
+  webform: { icon: FileText, cls: "bg-primary/10 text-primary" },
+  call: { icon: Phone, cls: "bg-info/10 text-info" },
+  whatsapp: { icon: MessageCircle, cls: "bg-success/10 text-success" },
+  walkin: { icon: Footprints, cls: "bg-warning/10 text-warning" },
+  cp_referral: { icon: Handshake, cls: "bg-info/10 text-info" },
 };
 
 const DISPOSITION_STYLES = {
-  first_contact: "bg-success/10 text-success",
-  repeat_contact: "bg-blue-100 text-blue-700",
-  reengagement: "bg-warning/10 text-warning",
+  first_contact: "pill-success",
+  repeat_contact: "pill-primary",
+  reengagement: "pill-warning",
 };
 
 const DISPOSITION_LABELS = {
@@ -67,11 +109,6 @@ const DISPOSITION_LABELS = {
   repeat_contact: "Repeat Contact",
   reengagement: "Re-engagement",
 };
-
-const AVATAR_COLORS = [
-  "bg-blue-100 text-blue-700", "bg-emerald-100 text-emerald-700", "bg-rose-100 text-rose-700",
-  "bg-amber-100 text-amber-700", "bg-purple-100 text-purple-700", "bg-cyan-100 text-cyan-700",
-];
 
 export default function LeadDetail() {
   const { leadId } = useParams();
@@ -411,462 +448,443 @@ export default function LeadDetail() {
     }
   }, [deal?.id]);
 
-  if (error) return <p className="text-danger p-6">{error}</p>;
-  if (!lead) return <p className="text-neutral p-6">Loading...</p>;
 
-  const avatarColor = AVATAR_COLORS[hashCode(lead.name) % AVATAR_COLORS.length];
+  const [pendingTransition, setPendingTransition] = useState(null);
+
+  if (error) {
+    return (
+      <div className="page">
+        <PageHeader breadcrumbs={[{ label: "Leads", to: "/leads" }, { label: "Lead" }]} title="Lead" />
+        <ErrorState title="Unable to load this lead" description="It may have been removed, or the API is unavailable." />
+      </div>
+    );
+  }
+  if (!lead) return <LeadDetailSkeleton />;
+
+  const stage = lead.customer_state.stage;
+  const transitions = deal ? ALLOWED_DEAL_STAGE_TRANSITIONS[deal.stage] ?? [] : [];
 
   return (
-    <div className="max-w-4xl mx-auto px-6 py-6">
-      <Link to="/leads" className="text-sm text-primary">
-        ← Back to Leads
-      </Link>
+    <div className="page">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-neutral mb-4">
+        <Link to="/leads" className="hover:text-gray-900 transition-colors">
+          Leads
+        </Link>
+        <ChevronRight size={12} className="text-gray-400" />
+        <span className="text-gray-700 truncate">{lead.name}</span>
+      </nav>
 
-      <div className="flex items-center gap-3 mt-3 mb-6">
-        <span className={`w-14 h-14 rounded-full flex items-center justify-center text-base font-semibold shrink-0 ${avatarColor}`}>
-          {initials(lead.name)}
-        </span>
-        <h1 className="text-2xl font-semibold text-gray-900">{lead.name}</h1>
-        <StatusBadge stage={lead.customer_state.stage} />
-      </div>
-
-      <div className="grid grid-cols-2 gap-4">
-        <Card title="Customer State" icon="👤" iconBg="bg-blue-50 text-primary">
-          <dl className="text-sm divide-y divide-gray-100">
-            <Row icon="📞" label="Phone" value={lead.phone} />
-            <Row icon="✉" label="Email" value={lead.email ?? "—"} />
-            <Row icon="★" label="Lead Score" value={lead.lead_score} />
-            <Row icon="📶" label="Win Probability" value={lead.win_probability != null ? `${lead.win_probability}%` : "—"} />
-            <Row
-              icon="📞"
-              label="Consent (call)"
-              value={
-                <ConsentToggle
-                  granted={lead.consent.call.granted}
-                  updating={consentUpdating === "call"}
-                  onToggle={() => handleToggleConsent("call", lead.consent.call.granted)}
-                />
-              }
-            />
-            <Row
-              icon="💬"
-              label="Consent (WhatsApp)"
-              value={
-                <ConsentToggle
-                  granted={lead.consent.whatsapp.granted}
-                  updating={consentUpdating === "whatsapp"}
-                  onToggle={() => handleToggleConsent("whatsapp", lead.consent.whatsapp.granted)}
-                />
-              }
-            />
-            <Row
-              icon="✉"
-              label="Consent (email)"
-              value={
-                <ConsentToggle
-                  granted={lead.consent.email.granted}
-                  updating={consentUpdating === "email"}
-                  onToggle={() => handleToggleConsent("email", lead.consent.email.granted)}
-                />
-              }
-            />
-          </dl>
-        </Card>
-
-        <Card title="Attribution" icon="◎" iconBg="bg-purple-50 text-purple-600">
-          <div className="text-sm divide-y divide-gray-100">
-            <div className="flex justify-between items-center py-2.5">
-              <span className="text-neutral">First Touch (Original)</span>
-              {originalCampaign ? (
-                <Link to={`/campaigns/${originalCampaign.id}`} className="text-primary font-medium">
-                  {originalCampaign.name}
-                </Link>
-              ) : (
-                <span>—</span>
-              )}
-            </div>
-            <div className="flex justify-between items-center py-2.5">
-              <span className="text-neutral">Latest Touch</span>
-              {latestCampaign ? (
-                <Link to={`/campaigns/${latestCampaign.id}`} className="text-primary font-medium">
-                  {latestCampaign.name}
-                </Link>
-              ) : (
-                <span className="text-neutral">Same as first touch</span>
-              )}
-            </div>
-            <div className="flex justify-between items-center py-2.5">
-              <span className="text-neutral">Pre-Lead Touchpoints</span>
-              <span className="font-medium">{lead.pre_lead_count}</span>
+      {/* Hero */}
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: EASE }}
+        className="relative card overflow-hidden mb-5"
+      >
+        <div className="absolute -top-24 -right-16 w-72 h-72 rounded-full bg-gradient-to-br from-primary/15 to-info/15 blur-3xl" aria-hidden="true" />
+        <div className="relative p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center gap-6">
+          <div className="flex items-center gap-4 flex-1 min-w-0">
+            <Avatar name={lead.name} size={60} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-gray-900 truncate">{lead.name}</h1>
+                <StatusBadge stage={stage} />
+                {lead.deduplicated && <span className="pill-violet">Deduplicated</span>}
+              </div>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral">
+                <span className="flex items-center gap-1.5 tabular-nums">
+                  <Phone size={13} /> {lead.phone}
+                </span>
+                {lead.email && (
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Mail size={13} /> {lead.email}
+                  </span>
+                )}
+                <span className="flex items-center gap-1.5">
+                  <CalendarDays size={13} /> Created {formatRelativeTime(lead.created_at)}
+                </span>
+              </p>
             </div>
           </div>
-        </Card>
-
-        <div className="col-span-2">
-          <Card id="contact-history" title={`Contact History (${preLeads.length})`} icon="💬" iconBg="bg-emerald-50 text-emerald-600">
-            {preLeads.length === 0 && <p className="text-sm text-neutral">No touchpoints logged yet.</p>}
-            <ul className="space-y-3">
-              {preLeads.map((pl) => {
-                const channelStyle = CHANNEL_ICON[pl.channel] ?? { icon: "•", bg: "bg-gray-100" };
-                return (
-                  <li key={pl.id} className="flex items-start gap-3">
-                    <span className={`w-9 h-9 rounded-full flex items-center justify-center text-sm shrink-0 ${channelStyle.bg}`}>
-                      {channelStyle.icon}
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between">
-                        <span className="capitalize font-medium text-gray-900">{pl.channel.replace("_", " ")}</span>
-                        <span
-                          className={`text-xs font-medium px-2 py-0.5 rounded-full ${DISPOSITION_STYLES[pl.disposition] ?? "bg-gray-100 text-gray-700"}`}
-                        >
-                          {DISPOSITION_LABELS[pl.disposition] ?? pl.disposition}
-                        </span>
-                      </div>
-                      <p className="text-sm text-primary mt-0.5">
-                        {campaignNames[pl.campaign_id] ? (
-                          <Link to={`/campaigns/${pl.campaign_id}`}>{campaignNames[pl.campaign_id]}</Link>
-                        ) : (
-                          "—"
-                        )}
-                      </p>
-                      {pl.raw_inquiry && <p className="text-sm text-neutral mt-1">"{pl.raw_inquiry}"</p>}
-                      <p className="text-xs text-neutral mt-1">{new Date(pl.contacted_at).toLocaleString()}</p>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </Card>
+          <div className="flex items-center gap-5 shrink-0">
+            <div className="flex items-center gap-3">
+              <StatusRing value={(lead.lead_score ?? 0) / 100} size={72} stroke={7} label={lead.lead_score ?? 0} />
+              <div>
+                <p className="text-xs text-neutral">Lead score</p>
+                <p className="text-sm font-medium text-gray-900">out of 100</p>
+              </div>
+            </div>
+            <div className="w-px h-12 bg-gray-200" />
+            <div>
+              <p className="text-xs text-neutral">Win probability</p>
+              <p className="text-2xl font-semibold text-gray-900 tabular-nums">{lead.win_probability != null ? `${lead.win_probability}%` : "—"}</p>
+            </div>
+          </div>
         </div>
+        <StageStepper stage={stage} />
+      </motion.section>
 
-        {deal && (
-          <div className="col-span-2">
-            <Card id="deal" title="Deal" icon="🤝" iconBg="bg-indigo-50 text-indigo-600">
-              <p className="text-xs text-neutral mb-3">
-                Created automatically when this Lead reached Qualified. Moving into Negotiation on a deal over
-                ₹1 Cr is Governance-gated (FR-GOV-008) — the same rule already enforced for campaigns and calls.
-              </p>
-              <div className="flex items-center justify-between mb-3">
-                <StatusBadge stage={deal.stage} />
+      <div className="grid lg:grid-cols-3 gap-5 items-start">
+        <div className="lg:col-span-2 space-y-5">
+          {deal && (
+            <Panel id="deal" icon={Handshake} title="Deal" subtitle="Created automatically when this lead reached Qualified">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2">
+                  <StatusBadge stage={deal.stage} />
+                  {deal.units_of_interest.length > 0 && (
+                    <span className="text-xs text-neutral">
+                      {deal.units_of_interest.length} unit{deal.units_of_interest.length === 1 ? "" : "s"} of interest (from Property Matching)
+                    </span>
+                  )}
+                </div>
                 <form onSubmit={handleSaveDealValue} className="flex items-center gap-2">
-                  <input
-                    type="number" min="0" placeholder="Deal Value (₹)"
-                    className="border rounded px-2 py-1 text-sm w-40"
-                    value={dealValueInput}
-                    onChange={(e) => setDealValueInput(e.target.value)}
-                  />
-                  <button type="submit" disabled={dealSaving} className="text-sm border border-gray-300 rounded px-2 py-1 text-gray-700 disabled:opacity-50">
-                    Save
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">₹</span>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Deal value"
+                      aria-label="Deal value in rupees"
+                      className="field !h-9 pl-7 w-44 tabular-nums"
+                      value={dealValueInput}
+                      onChange={(e) => setDealValueInput(e.target.value)}
+                    />
+                  </div>
+                  <button type="submit" disabled={dealSaving} className="btn-secondary btn-sm h-9">
+                    <Save size={13} /> Save
                   </button>
                 </form>
               </div>
+              <p className="text-xs text-neutral mb-4 flex items-start gap-1.5">
+                <ShieldCheck size={13} className="text-primary shrink-0 mt-px" />
+                Moving into Negotiation on a deal over ₹1 Cr is Governance-gated (FR-GOV-008) — the same rule already enforced for campaigns and calls.
+              </p>
 
-              {deal.units_of_interest.length > 0 && (
-                <p className="text-sm text-neutral mb-3">
-                  {deal.units_of_interest.length} unit{deal.units_of_interest.length === 1 ? "" : "s"} of interest
-                  (from Property Matching)
-                </p>
-              )}
-
-              {dealError && <p className="text-danger text-xs mb-3">{dealError}</p>}
+              {dealError && <div className="mb-3"><InlineError>{dealError}</InlineError></div>}
 
               {deal.stage === "Qualified" && (
-                <form onSubmit={handleBookSiteVisit} className="flex items-center gap-2 mb-3">
-                  <input
-                    type="datetime-local"
-                    className="border rounded px-2 py-1.5 text-sm"
-                    value={visitDateInput}
-                    onChange={(e) => setVisitDateInput(e.target.value)}
-                    required
-                  />
-                  <button type="submit" disabled={visitSaving || !visitDateInput} className="text-sm bg-primary text-white rounded px-3 py-1.5 disabled:opacity-50">
-                    {visitSaving ? "Booking..." : "Book Site Visit"}
-                  </button>
-                </form>
+                <SubSection title="Book a site visit" icon={CalendarPlus}>
+                  <form onSubmit={handleBookSiteVisit} className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <input
+                      type="datetime-local"
+                      aria-label="Site visit date and time"
+                      className="field !h-9 sm:!w-60"
+                      value={visitDateInput}
+                      onChange={(e) => setVisitDateInput(e.target.value)}
+                      required
+                    />
+                    <button type="submit" disabled={visitSaving || !visitDateInput} className="btn-primary btn-sm h-9">
+                      {visitSaving ? "Booking…" : "Book site visit"}
+                    </button>
+                  </form>
+                </SubSection>
               )}
 
               {deal.stage === "SiteVisitScheduled" && siteVisit && (
-                <div className="mb-3">
-                  <p className="text-sm text-neutral mb-2">
-                    Scheduled for {new Date(siteVisit.scheduled_at).toLocaleString()}
+                <SubSection title="Site visit" icon={MapPin}>
+                  <p className="text-sm text-gray-700 mb-3">
+                    Scheduled for <span className="font-medium">{new Date(siteVisit.scheduled_at).toLocaleString()}</span>
                   </p>
                   <div className="flex gap-2">
-                    <button onClick={() => handleMarkAttendance(true)} disabled={visitSaving} className="text-sm bg-success text-white rounded px-3 py-1.5 disabled:opacity-50">
-                      Mark Attended
+                    <button onClick={() => handleMarkAttendance(true)} disabled={visitSaving} className="btn btn-sm bg-success text-white hover:bg-success/90">
+                      <Check size={13} /> Mark attended
                     </button>
-                    <button onClick={() => handleMarkAttendance(false)} disabled={visitSaving} className="text-sm border border-gray-300 rounded px-3 py-1.5 text-gray-700 disabled:opacity-50">
-                      Mark Not Attended
+                    <button onClick={() => handleMarkAttendance(false)} disabled={visitSaving} className="btn-secondary btn-sm">
+                      <X size={13} /> Not attended
                     </button>
                   </div>
-                </div>
+                </SubSection>
               )}
 
-              {visitError && <p className="text-danger text-xs mb-3">{visitError}</p>}
+              {visitError && <div className="mb-3"><InlineError>{visitError}</InlineError></div>}
 
               {QUOTABLE_STAGES.has(deal.stage) && (
-                <div className="mb-3 border-t border-gray-100 pt-3">
-                  <p className="text-xs font-semibold text-neutral mb-2">Quotations</p>
+                <SubSection title="Quotations" icon={FileText}>
                   {deal.units_of_interest.length === 0 ? (
-                    <p className="text-xs text-neutral mb-2">
-                      No unit of interest on this Deal yet — set Preferences below so Property Matching can attach one.
-                    </p>
+                    <p className="text-xs text-neutral">No unit of interest on this Deal yet — set Preferences below so Property Matching can attach one.</p>
                   ) : (
-                    <form onSubmit={handleCreateQuotation} className="flex items-center gap-2 mb-3">
+                    <form onSubmit={handleCreateQuotation} className="flex flex-col sm:flex-row gap-2 mb-3">
                       <input
-                        type="number" min="0" placeholder="Base Price (₹)"
-                        className="border rounded px-2 py-1.5 text-sm w-36"
+                        type="number"
+                        min="0"
+                        placeholder="Base price (₹)"
+                        aria-label="Base price"
+                        className="field !h-9 sm:!w-40"
                         value={quoteForm.basePrice}
                         onChange={(e) => setQuoteForm((f) => ({ ...f, basePrice: e.target.value }))}
                         required
                       />
                       <input
-                        type="number" min="0" max="100" placeholder="Discount %"
-                        className="border rounded px-2 py-1.5 text-sm w-28"
+                        type="number"
+                        min="0"
+                        max="100"
+                        placeholder="Discount %"
+                        aria-label="Discount percent"
+                        className="field !h-9 sm:!w-32"
                         value={quoteForm.discountPct}
                         onChange={(e) => setQuoteForm((f) => ({ ...f, discountPct: e.target.value }))}
                       />
-                      <button type="submit" disabled={quoteSaving} className="text-sm bg-primary text-white rounded px-3 py-1.5 disabled:opacity-50">
-                        {quoteSaving ? "Creating..." : "Create Quotation"}
+                      <button type="submit" disabled={quoteSaving} className="btn-primary btn-sm h-9">
+                        {quoteSaving ? "Creating…" : "Create quotation"}
                       </button>
                     </form>
                   )}
-                  {quoteError && <p className="text-danger text-xs mb-2">{quoteError}</p>}
+                  {quoteError && <div className="mb-2"><InlineError>{quoteError}</InlineError></div>}
 
                   {quotations.length > 0 && (
-                    <ul className="divide-y divide-gray-100">
+                    <ul className="space-y-2">
                       {quotations.map((q) => (
-                        <li key={q.id} className="py-2 text-sm">
-                          <div className="flex items-center justify-between">
-                            <span>
-                              v{q.version} · {formatCurrency(q.total_amount)}
-                              {q.discount_pct > 0 && ` (${q.discount_pct}% off)`}
+                        <li key={q.id} className="rounded-xl border border-gray-200 bg-surface px-3.5 py-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 text-sm">
+                              <FileText size={14} className="text-primary" />
+                              <span className="font-medium text-gray-900">v{q.version}</span>
+                              <span className="tabular-nums text-gray-700">{formatCurrency(q.total_amount)}</span>
+                              {q.discount_pct > 0 && <span className="text-xs text-neutral">({q.discount_pct}% off)</span>}
                             </span>
-                            <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-700">{q.status}</span>
+                            <span className="pill-neutral">{q.status}</span>
                           </div>
-                          <div className="flex items-center gap-2 mt-1">
-                            {q.human_approval_required && !q.approved && (
-                              <button onClick={() => handleApproveQuotation(q.id)} disabled={quoteSaving} className="text-xs border border-gray-300 rounded px-2 py-1 text-gray-700 disabled:opacity-50">
-                                Approve Discount
-                              </button>
-                            )}
-                            {q.status === "Draft" && (!q.human_approval_required || q.approved) && (
-                              <button onClick={() => handleDispatchQuotation(q.id)} disabled={quoteSaving} className="text-xs border border-gray-300 rounded px-2 py-1 text-gray-700 disabled:opacity-50">
-                                Dispatch
-                              </button>
-                            )}
-                            {q.human_approval_required && !q.approved && (
-                              <span className="text-xs text-warning">Awaiting manager approval (FR-GOV-007)</span>
-                            )}
-                          </div>
+                          {((q.human_approval_required && !q.approved) || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
+                            <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                              {q.human_approval_required && !q.approved && (
+                                <button onClick={() => handleApproveQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                  <ShieldCheck size={13} /> Approve discount
+                                </button>
+                              )}
+                              {q.status === "Draft" && (!q.human_approval_required || q.approved) && (
+                                <button onClick={() => handleDispatchQuotation(q.id)} disabled={quoteSaving} className="btn-secondary btn-sm">
+                                  <Send size={13} /> Dispatch
+                                </button>
+                              )}
+                              {q.human_approval_required && !q.approved && (
+                                <span className="text-xs text-warning">Awaiting manager approval (FR-GOV-007)</span>
+                              )}
+                            </div>
+                          )}
                         </li>
                       ))}
                     </ul>
                   )}
-                </div>
+                </SubSection>
               )}
 
               {BOOKABLE_STAGES.has(deal.stage) && !booking && (
-                <div className="mb-3 border-t border-gray-100 pt-3">
-                  <p className="text-xs font-semibold text-neutral mb-2">Booking</p>
+                <SubSection title="Booking" icon={BadgeIndianRupee}>
                   {deal.units_of_interest.length === 0 ? (
                     <p className="text-xs text-neutral">No unit of interest on this Deal yet.</p>
                   ) : (
-                    <form onSubmit={handleCreateBooking} className="space-y-2">
-                      <div className="flex items-center gap-2">
-                        <select
-                          className="border rounded px-2 py-1.5 text-sm"
-                          value={bookingForm.paymentPlanType}
-                          onChange={(e) => setBookingForm((f) => ({ ...f, paymentPlanType: e.target.value }))}
-                        >
-                          {PAYMENT_PLAN_TYPES.map((t) => (
-                            <option key={t} value={t}>{t}</option>
-                          ))}
-                        </select>
-                        <input
-                          type="number" min="0" placeholder="Booking Amount Paid (₹)"
-                          className="border rounded px-2 py-1.5 text-sm w-44"
-                          value={bookingForm.bookingAmountPaid}
-                          onChange={(e) => setBookingForm((f) => ({ ...f, bookingAmountPaid: e.target.value }))}
-                          required
-                        />
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <input
-                          type="date"
-                          className="border rounded px-2 py-1.5 text-sm"
-                          value={bookingForm.installmentDueDate}
-                          onChange={(e) => setBookingForm((f) => ({ ...f, installmentDueDate: e.target.value }))}
-                        />
-                        <input
-                          type="number" min="0" placeholder="Balance Installment (₹, optional)"
-                          className="border rounded px-2 py-1.5 text-sm w-48"
-                          value={bookingForm.installmentAmount}
-                          onChange={(e) => setBookingForm((f) => ({ ...f, installmentAmount: e.target.value }))}
-                        />
-                        <button type="submit" disabled={bookingSaving} className="text-sm bg-primary text-white rounded px-3 py-1.5 disabled:opacity-50">
-                          {bookingSaving ? "Creating..." : "Create Booking"}
+                    <form onSubmit={handleCreateBooking} className="grid sm:grid-cols-2 gap-2">
+                      <select
+                        aria-label="Payment plan"
+                        className="field !h-9"
+                        value={bookingForm.paymentPlanType}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, paymentPlanType: e.target.value }))}
+                      >
+                        {PAYMENT_PLAN_TYPES.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Booking amount paid (₹)"
+                        aria-label="Booking amount paid"
+                        className="field !h-9"
+                        value={bookingForm.bookingAmountPaid}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, bookingAmountPaid: e.target.value }))}
+                        required
+                      />
+                      <input
+                        type="date"
+                        aria-label="Balance installment due date"
+                        className="field !h-9"
+                        value={bookingForm.installmentDueDate}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, installmentDueDate: e.target.value }))}
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Balance installment (₹, optional)"
+                        aria-label="Balance installment amount"
+                        className="field !h-9"
+                        value={bookingForm.installmentAmount}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, installmentAmount: e.target.value }))}
+                      />
+                      <div className="sm:col-span-2">
+                        <button type="submit" disabled={bookingSaving} className="btn-primary btn-sm h-9">
+                          {bookingSaving ? "Creating…" : "Create booking"}
                         </button>
                       </div>
                     </form>
                   )}
-                </div>
+                </SubSection>
               )}
 
               {booking && (
-                <div className="mb-3 border-t border-gray-100 pt-3">
-                  <div className="flex items-center justify-between mb-2">
-                    <p className="text-xs font-semibold text-neutral">
-                      Booking · {booking.payment_plan_type} · {formatCurrency(booking.booking_amount_paid)} paid
-                    </p>
+                <SubSection title={`Booking · ${booking.payment_plan_type} · ${formatCurrency(booking.booking_amount_paid)} paid`} icon={Receipt}>
+                  <div className="mb-3">
                     {booking.dispatch_confirmed_by ? (
-                      <span className="text-xs text-success">Dispatch confirmed by {booking.dispatch_confirmed_by}</span>
+                      <span className="pill-success">
+                        <Check size={12} /> Dispatch confirmed by {booking.dispatch_confirmed_by}
+                      </span>
                     ) : (
-                      <button onClick={handleConfirmDispatch} disabled={bookingSaving} className="text-xs border border-gray-300 rounded px-2 py-1 text-gray-700 disabled:opacity-50">
-                        Confirm Dispatch (FR-PAY-007)
+                      <button onClick={handleConfirmDispatch} disabled={bookingSaving} className="btn-secondary btn-sm">
+                        <ShieldCheck size={13} /> Confirm dispatch (FR-PAY-007)
                       </button>
                     )}
                   </div>
                   {paymentSchedule.length > 0 && (
-                    <ul className="divide-y divide-gray-100">
-                      {paymentSchedule.map((inst) => (
-                        <li key={inst.id} className="py-2 text-sm flex items-center justify-between">
-                          <span>
-                            #{inst.installment_number} · {formatCurrency(inst.amount_due)} due {inst.due_date}
-                            {inst.trigger_event && ` (${inst.trigger_event})`}
-                          </span>
-                          <div className="flex items-center gap-2">
-                            {inst.is_overdue && <span className="text-xs text-danger">Overdue</span>}
-                            <span className="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-700">{inst.status}</span>
-                            {inst.status !== "Paid" && (
-                              <button onClick={() => handleRecordPayment(inst.id)} disabled={bookingSaving} className="text-xs border border-gray-300 rounded px-2 py-1 text-gray-700 disabled:opacity-50">
-                                Record Payment
-                              </button>
-                            )}
-                          </div>
-                        </li>
-                      ))}
-                    </ul>
+                    <div className="table-wrap rounded-xl border border-gray-200">
+                      <table className="table-e">
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Amount</th>
+                            <th>Due</th>
+                            <th>Status</th>
+                            <th className="sr-only">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {paymentSchedule.map((inst) => (
+                            <tr key={inst.id}>
+                              <td className="tabular-nums">{inst.installment_number}</td>
+                              <td className="tabular-nums font-medium">{formatCurrency(inst.amount_due)}</td>
+                              <td className="text-neutral whitespace-nowrap">
+                                {inst.due_date}
+                                {inst.trigger_event && <span className="block text-[11px]">{inst.trigger_event}</span>}
+                              </td>
+                              <td>
+                                <span className="flex items-center gap-1.5">
+                                  <span className={inst.status === "Paid" ? "pill-success" : "pill-neutral"}>{inst.status}</span>
+                                  {inst.is_overdue && <span className="pill-danger">Overdue</span>}
+                                </span>
+                              </td>
+                              <td className="text-right">
+                                {inst.status !== "Paid" && (
+                                  <button onClick={() => handleRecordPayment(inst.id)} disabled={bookingSaving} className="btn-ghost btn-sm whitespace-nowrap">
+                                    Record payment
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
-                </div>
+                </SubSection>
               )}
 
-              {bookingError && <p className="text-danger text-xs mb-3">{bookingError}</p>}
+              {bookingError && <div className="mb-3"><InlineError>{bookingError}</InlineError></div>}
 
-              <div className="flex flex-wrap gap-2">
-                {(ALLOWED_DEAL_STAGE_TRANSITIONS[deal.stage] ?? []).map((nextStage) => (
+              <div className="flex flex-wrap items-center gap-2 pt-4 border-t border-gray-100">
+                {transitions.map((nextStage) => (
                   <button
                     key={nextStage}
-                    onClick={() => handleAdvanceDealStage(nextStage)}
+                    onClick={() => (nextStage === "Lost" ? setPendingTransition(nextStage) : handleAdvanceDealStage(nextStage))}
                     disabled={dealSaving}
-                    className="text-sm bg-primary text-white rounded px-3 py-1.5 disabled:opacity-50"
+                    className={nextStage === "Lost" ? "btn-secondary btn-sm hover:!text-danger hover:!border-danger/40" : "btn-primary btn-sm"}
                   >
-                    Move to {nextStage}
+                    Move to {humanizeStage(nextStage)}
                   </button>
                 ))}
-                {(ALLOWED_DEAL_STAGE_TRANSITIONS[deal.stage] ?? []).length === 0 && (
-                  <span className="text-xs text-neutral">This Deal is closed — no further transitions.</span>
-                )}
+                {transitions.length === 0 && <span className="text-xs text-neutral">This Deal is closed — no further transitions.</span>}
               </div>
-            </Card>
-          </div>
-        )}
+            </Panel>
+          )}
 
-        <div className="col-span-2">
-          <Card title="Preferences & Property Matches" icon="🏠" iconBg="bg-teal-50 text-teal-600">
-            <p className="text-xs text-neutral mb-3">
-              Captured directly — not extracted from free text (no LLM provider configured yet). Feeds the Property
-              Matching Agent, which ranks real inventory by configuration/budget/location fit.
-            </p>
-            <form onSubmit={handleSavePreferences} className="grid grid-cols-4 gap-2 mb-4">
+          <Panel icon={Building2} title="Preferences & property matches" subtitle="Feeds the Property Matching Agent, which ranks real inventory by fit">
+            <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
               <input
-                type="number" min="0" placeholder="Budget Min (₹)"
-                className="border rounded px-2 py-1.5 text-sm"
+                type="number"
+                min="0"
+                placeholder="Budget min (₹)"
+                aria-label="Budget minimum"
+                className="field !h-9"
                 value={prefsForm.budgetMin}
                 onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMin: e.target.value }))}
               />
               <input
-                type="number" min="0" placeholder="Budget Max (₹)"
-                className="border rounded px-2 py-1.5 text-sm"
+                type="number"
+                min="0"
+                placeholder="Budget max (₹)"
+                aria-label="Budget maximum"
+                className="field !h-9"
                 value={prefsForm.budgetMax}
                 onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMax: e.target.value }))}
               />
               <select
-                className="border rounded px-2 py-1.5 text-sm"
+                aria-label="Configuration"
+                className="field !h-9"
                 value={prefsForm.configuration}
                 onChange={(e) => setPrefsForm((f) => ({ ...f, configuration: e.target.value }))}
               >
                 <option value="">Configuration</option>
                 {CONFIGURATIONS.map((c) => (
-                  <option key={c} value={c}>{c}</option>
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
                 ))}
               </select>
               <input
-                placeholder="Preferred Location"
-                className="border rounded px-2 py-1.5 text-sm"
+                placeholder="Preferred location"
+                aria-label="Preferred location"
+                className="field !h-9"
                 value={prefsForm.location}
                 onChange={(e) => setPrefsForm((f) => ({ ...f, location: e.target.value }))}
               />
-              <button
-                type="submit"
-                disabled={prefsSaving}
-                className="col-span-4 text-sm bg-primary text-white rounded px-3 py-1.5 disabled:opacity-50 w-fit"
-              >
-                {prefsSaving ? "Saving..." : "Save Preferences"}
-              </button>
+              <div className="col-span-2 md:col-span-4 flex items-center justify-between gap-3">
+                <p className="text-[11px] text-neutral">Captured directly — not extracted from free text (no LLM provider configured yet).</p>
+                <button type="submit" disabled={prefsSaving} className="btn-primary btn-sm shrink-0">
+                  {prefsSaving ? "Saving…" : "Save preferences"}
+                </button>
+              </div>
             </form>
-            {prefsError && <p className="text-danger text-xs mb-3">{prefsError}</p>}
+            {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
 
             {matches.length === 0 ? (
-              <p className="text-sm text-neutral">
+              <div className="mt-4 rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-neutral">
                 No matches yet — set at least one preference above, or run the Qualification Agent below.
-              </p>
+              </div>
             ) : (
-              <ul className="divide-y divide-gray-100">
-                {matches.map((m) => (
-                  <li key={m.unit_id} className="py-2.5 text-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-gray-900">
-                        {m.project_name} · {m.configuration}
-                      </span>
-                      <span className="text-neutral">{formatCurrency(m.base_price)}</span>
-                    </div>
-                    <p className="text-xs text-neutral mt-0.5">{m.match_reasons.join(" · ")}</p>
-                  </li>
+              <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                {matches.map((m, i) => (
+                  <MatchCard key={m.unit_id} m={m} index={i} />
                 ))}
-              </ul>
+              </div>
             )}
-          </Card>
-        </div>
+          </Panel>
 
-        <div className="col-span-2">
-          <Card title="Qualification Agent" icon="🤖" iconBg="bg-indigo-50 text-indigo-600">
-            <p className="text-xs text-neutral mb-3">
-              Mocked call — no real telephony/voice pipeline yet — but the Governance check (DNC, calling hours,
-              consent) is real and mandatory before every run.
-            </p>
-            <div className="flex items-center gap-3 mb-4">
-              <button
-                onClick={handleRunQualificationAgent}
-                disabled={agentRunning || !QUALIFIABLE_STAGES.has(lead.customer_state.stage)}
-                className="text-sm bg-primary text-white rounded px-3 py-1.5 disabled:opacity-50"
-              >
-                {agentRunning ? "Running..." : "Run Qualification Agent (Mock)"}
+          <Panel icon={Bot} title="Qualification Agent" subtitle="Mocked call — the Governance check (DNC, calling hours, consent) is real and mandatory before every run">
+            <div className="flex flex-wrap items-center gap-3 mb-4">
+              <button onClick={handleRunQualificationAgent} disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)} className="btn-primary btn-shine">
+                {agentRunning ? (
+                  <>
+                    <span className="w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin" /> Running…
+                  </>
+                ) : (
+                  <>
+                    <Play size={14} /> Run Qualification Agent (mock)
+                  </>
+                )}
               </button>
-              {!QUALIFIABLE_STAGES.has(lead.customer_state.stage) && (
-                <span className="text-xs text-neutral">
-                  Not eligible — stage is {lead.customer_state.stage}.
-                </span>
-              )}
+              {!QUALIFIABLE_STAGES.has(stage) && <span className="text-xs text-neutral">Not eligible — stage is {humanizeStage(stage)}.</span>}
             </div>
-            {agentError && <p className="text-danger text-xs mb-3">{agentError}</p>}
+            {agentError && <div className="mb-3"><InlineError>{agentError}</InlineError></div>}
 
             {callRecords.length === 0 ? (
               <p className="text-sm text-neutral">No qualification calls run yet.</p>
             ) : (
-              <ul className="divide-y divide-gray-100">
+              <ul className="divide-y divide-gray-100 -mx-1">
                 {callRecords.map((rec) => (
-                  <li key={rec.id} className="py-2.5 text-sm flex items-center justify-between">
-                    <span>{CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}</span>
+                  <li key={rec.id} className="px-1 py-3 text-sm flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-gray-900">
+                      <Sparkles size={14} className="text-info" />
+                      {CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}
+                    </span>
                     <div className="flex items-center gap-3">
                       <DecisionBadge decision={rec.governance_decision} />
                       <span className="text-xs text-neutral">{new Date(rec.created_at).toLocaleString()}</span>
@@ -875,90 +893,313 @@ export default function LeadDetail() {
                 ))}
               </ul>
             )}
-          </Card>
+          </Panel>
+
+          <Panel id="contact-history" icon={History} title={`Contact history (${preLeads.length})`} subtitle="Every tagged touchpoint (Pre-Lead) for this lead">
+            {preLeads.length === 0 && <p className="text-sm text-neutral">No touchpoints logged yet.</p>}
+            <ol className="relative space-y-5 before:absolute before:left-[17px] before:top-2 before:bottom-2 before:w-px before:bg-gray-200">
+              {preLeads.map((pl) => {
+                const channelStyle = CHANNEL_ICON[pl.channel] ?? { icon: UserRound, cls: "bg-gray-100 text-gray-500" };
+                const ChannelIcon = channelStyle.icon;
+                return (
+                  <li key={pl.id} className="relative flex items-start gap-3">
+                    <span className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center shrink-0 ring-4 ring-surface ${channelStyle.cls}`}>
+                      <ChannelIcon size={15} />
+                    </span>
+                    <div className="flex-1 min-w-0 pt-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="capitalize font-medium text-gray-900">{pl.channel.replace("_", " ")}</span>
+                        <span className={DISPOSITION_STYLES[pl.disposition] ?? "pill-neutral"}>{DISPOSITION_LABELS[pl.disposition] ?? pl.disposition}</span>
+                      </div>
+                      <p className="text-sm mt-0.5">
+                        {campaignNames[pl.campaign_id] ? (
+                          <Link to={`/campaigns/${pl.campaign_id}`} className="text-primary hover:underline">
+                            {campaignNames[pl.campaign_id]}
+                          </Link>
+                        ) : (
+                          <span className="text-neutral">—</span>
+                        )}
+                      </p>
+                      {pl.raw_inquiry && <p className="text-sm text-gray-600 mt-1.5 rounded-lg bg-gray-50 border border-gray-100 px-3 py-2">“{pl.raw_inquiry}”</p>}
+                      <p className="text-xs text-neutral mt-1.5">{new Date(pl.contacted_at).toLocaleString()}</p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </Panel>
         </div>
 
-        <div className="col-span-2">
-          <Card title={`Governance Events (${auditLog.length})`} icon="🛡" iconBg="bg-amber-50 text-amber-600">
+        <aside className="space-y-5 lg:sticky lg:top-24">
+          <Panel icon={ShieldCheck} title="Consent" subtitle="Granular, per channel — checked before any outreach">
+            <ul className="space-y-1">
+              {[
+                ["call", "Calls", Phone],
+                ["whatsapp", "WhatsApp", MessageCircle],
+                ["email", "Email", Mail],
+              ].map(([channel, label, Icon]) => (
+                <li key={channel} className="flex items-center justify-between py-2">
+                  <span className="flex items-center gap-2.5 text-sm text-gray-700">
+                    <Icon size={15} className="text-gray-400" /> {label}
+                  </span>
+                  <ConsentSwitch
+                    label={label}
+                    granted={lead.consent[channel].granted}
+                    updating={consentUpdating === channel}
+                    onToggle={() => handleToggleConsent(channel, lead.consent[channel].granted)}
+                  />
+                </li>
+              ))}
+            </ul>
+          </Panel>
+
+          <Panel icon={Target} title="Attribution">
+            <dl className="text-sm divide-y divide-gray-100">
+              <div className="flex justify-between items-center gap-3 py-2.5">
+                <dt className="text-neutral">First touch</dt>
+                <dd className="text-right truncate">
+                  {originalCampaign ? (
+                    <Link to={`/campaigns/${originalCampaign.id}`} className="text-primary font-medium hover:underline">
+                      {originalCampaign.name}
+                    </Link>
+                  ) : (
+                    "—"
+                  )}
+                </dd>
+              </div>
+              <div className="flex justify-between items-center gap-3 py-2.5">
+                <dt className="text-neutral">Latest touch</dt>
+                <dd className="text-right truncate">
+                  {latestCampaign ? (
+                    <Link to={`/campaigns/${latestCampaign.id}`} className="text-primary font-medium hover:underline">
+                      {latestCampaign.name}
+                    </Link>
+                  ) : (
+                    <span className="text-neutral">Same as first touch</span>
+                  )}
+                </dd>
+              </div>
+              <div className="flex justify-between items-center py-2.5">
+                <dt className="text-neutral">Touchpoints</dt>
+                <dd className="font-semibold text-gray-900 tabular-nums">{lead.pre_lead_count}</dd>
+              </div>
+            </dl>
+          </Panel>
+
+          <Panel icon={ShieldCheck} title={`Governance events (${auditLog.length})`}>
             {auditLog.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-10 text-center">
-                <span className="text-4xl mb-3">📭</span>
-                <p className="text-sm text-gray-700">No governed actions logged yet for this lead.</p>
-                <p className="text-xs text-neutral mt-1">Governance events and actions will appear here once available.</p>
+              <div className="flex flex-col items-center justify-center py-6 text-center">
+                <span className="w-10 h-10 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center mb-3">
+                  <Inbox size={18} />
+                </span>
+                <p className="text-sm text-gray-700">No governed actions logged yet.</p>
+                <p className="text-xs text-neutral mt-1">Events appear once an action on this lead is evaluated.</p>
               </div>
             ) : (
-              <ul className="divide-y divide-gray-100">
+              <ul className="space-y-3">
                 {auditLog.map((entry) => (
-                  <li key={entry.id} className="py-2.5 text-sm flex items-center justify-between">
-                    <span>{entry.action_type}</span>
-                    <div className="flex items-center gap-3">
-                      <DecisionBadge decision={entry.decision} />
-                      <span className="text-xs text-neutral">{new Date(entry.timestamp).toLocaleString()}</span>
+                  <li key={entry.id} className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs text-gray-900 truncate">{entry.action_type}</p>
+                      <p className="text-[11px] text-neutral">{new Date(entry.timestamp).toLocaleString()}</p>
                     </div>
+                    <DecisionBadge decision={entry.decision} />
                   </li>
                 ))}
               </ul>
             )}
-          </Card>
-        </div>
+          </Panel>
+        </aside>
       </div>
+
+      <ConfirmDialog
+        open={!!pendingTransition}
+        tone="danger"
+        icon={AlertTriangle}
+        title="Mark this deal as Lost?"
+        description="The deal will be closed and no further stage transitions will be possible. This is recorded in the audit trail."
+        confirmLabel="Mark as Lost"
+        busy={dealSaving}
+        onCancel={() => setPendingTransition(null)}
+        onConfirm={async () => {
+          await handleAdvanceDealStage(pendingTransition);
+          setPendingTransition(null);
+        }}
+      />
     </div>
   );
 }
 
-function Card({ id, title, icon, iconBg, children }) {
+function Panel({ id, icon: Icon, title, subtitle, children }) {
   return (
-    <section id={id} className="border border-gray-200 rounded-xl p-5 bg-white h-full">
-      <h2 className="flex items-center gap-2.5 text-sm font-semibold text-gray-900 mb-4">
-        <span className={`w-8 h-8 rounded-lg flex items-center justify-center text-sm ${iconBg}`}>{icon}</span>
-        {title}
-      </h2>
+    <section id={id} className="card p-5 scroll-mt-24">
+      <header className="flex items-start gap-3 mb-4">
+        <span className="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center shrink-0">
+          <Icon size={16} strokeWidth={1.9} />
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold text-gray-900 leading-8">{title}</h2>
+          {subtitle && <p className="text-xs text-neutral -mt-1">{subtitle}</p>}
+        </div>
+      </header>
       {children}
     </section>
   );
 }
 
-function Row({ icon, label, value }) {
+function SubSection({ title, icon: Icon, children }) {
   return (
-    <div className="flex items-center justify-between py-2.5">
-      <dt className="flex items-center gap-2 text-neutral">
-        <span className="text-xs w-4 text-center">{icon}</span>
-        {label}
-      </dt>
-      <dd>{value}</dd>
+    <div className="rounded-xl bg-gray-50/70 border border-gray-100 p-4 mb-3">
+      <p className="flex items-center gap-2 text-xs font-semibold text-gray-700 mb-3">
+        <Icon size={14} className="text-primary" /> {title}
+      </p>
+      {children}
     </div>
   );
 }
 
-function ConsentToggle({ granted, updating, onToggle }) {
+function StageStepper({ stage }) {
+  const lost = stage === "Lost";
+  const idx = STAGE_PATH.indexOf(stage);
+  return (
+    <div className="relative border-t border-gray-100 bg-gray-50/50 px-5 sm:px-6 py-4 overflow-x-auto">
+      {lost ? (
+        <p className="flex items-center gap-2 text-sm text-danger">
+          <AlertTriangle size={15} /> This lead is marked Lost — it has exited the pipeline.
+        </p>
+      ) : (
+        <ol className="flex items-center min-w-[640px]" aria-label="Pipeline progress">
+          {STAGE_PATH.map((s, i) => {
+            const done = i < idx;
+            const current = i === idx;
+            return (
+              <li key={s} className="flex items-center flex-1 last:flex-none">
+                <div className="flex flex-col items-center gap-1.5">
+                  <span
+                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold transition-colors ${
+                      done ? "bg-primary text-white" : current ? "bg-gradient-to-br from-primary to-info text-white ring-4 ring-primary/15" : "bg-surface border border-gray-300 text-gray-400"
+                    }`}
+                    aria-current={current ? "step" : undefined}
+                  >
+                    {done ? <Check size={12} strokeWidth={3} /> : i + 1}
+                  </span>
+                  <span className={`text-[10px] whitespace-nowrap ${current ? "text-gray-900 font-semibold" : "text-neutral"}`}>{humanizeStage(s)}</span>
+                </div>
+                {i < STAGE_PATH.length - 1 && (
+                  <span className="flex-1 h-0.5 mx-1.5 -mt-5 rounded-full bg-gray-200 overflow-hidden">
+                    <motion.span
+                      className="block h-full bg-primary"
+                      initial={{ width: 0 }}
+                      animate={{ width: done ? "100%" : "0%" }}
+                      transition={{ duration: 0.4, delay: 0.1 + i * 0.06 }}
+                    />
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function MatchCard({ m, index }) {
+  const pct = Math.round((Math.min(m.match_score, MAX_MATCH_SCORE) / MAX_MATCH_SCORE) * 100);
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  return (
+    <motion.article
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.35, delay: index * 0.06, ease: EASE }}
+      className="group relative rounded-xl border border-gray-200 bg-surface p-4 hover:border-primary/40 hover:shadow-lift transition-all"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="pill-violet !text-[10px]">
+          <Sparkles size={10} /> AI Match
+        </span>
+        <div className="relative w-11 h-11" title={`Fit score ${m.match_score} of ${MAX_MATCH_SCORE}`}>
+          <svg viewBox="0 0 44 44" className="w-11 h-11 -rotate-90">
+            <circle cx="22" cy="22" r={r} fill="none" stroke="rgb(var(--gray-100))" strokeWidth="4" />
+            <motion.circle
+              cx="22"
+              cy="22"
+              r={r}
+              fill="none"
+              stroke="rgb(var(--primary))"
+              strokeWidth="4"
+              strokeLinecap="round"
+              strokeDasharray={c}
+              initial={{ strokeDashoffset: c }}
+              animate={{ strokeDashoffset: c * (1 - pct / 100) }}
+              transition={{ duration: 0.9, delay: 0.2 + index * 0.06, ease: EASE }}
+            />
+          </svg>
+          <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-gray-900 tabular-nums">{pct}%</span>
+        </div>
+      </div>
+      <p className="mt-2 font-semibold text-gray-900 truncate">{m.project_name}</p>
+      <p className="text-xs text-neutral flex items-center gap-1 truncate">
+        <MapPin size={11} /> {m.project_location}
+      </p>
+      <div className="mt-3 flex items-center justify-between">
+        <span className="pill-neutral">{m.configuration}</span>
+        <span className="text-sm font-semibold text-gray-900 tabular-nums">{formatCurrency(m.base_price)}</span>
+      </div>
+      <ul className="mt-3 space-y-1">
+        {m.match_reasons.map((reason) => (
+          <li key={reason} className="flex items-start gap-1.5 text-[11px] text-gray-600">
+            <Check size={11} className="text-success mt-0.5 shrink-0" /> {reason}
+          </li>
+        ))}
+      </ul>
+    </motion.article>
+  );
+}
+
+function ConsentSwitch({ label, granted, updating, onToggle }) {
   return (
     <button
+      role="switch"
+      aria-checked={granted}
+      aria-label={`${label} consent`}
       onClick={onToggle}
       disabled={updating}
-      className={`text-xs font-medium px-2 py-0.5 rounded-full disabled:opacity-50 ${
-        granted ? "bg-success/10 text-success" : "bg-danger/10 text-danger"
-      }`}
       title={granted ? "Click to revoke" : "Click to grant"}
+      className="flex items-center gap-2 disabled:opacity-60"
     >
-      {updating ? "..." : granted ? "Granted" : "Not granted"}
+      <span className={`text-xs font-medium ${granted ? "text-success" : "text-neutral"}`}>{updating ? "…" : granted ? "Granted" : "Not granted"}</span>
+      <span className={`relative w-9 h-5 rounded-full transition-colors ${granted ? "bg-success" : "bg-gray-300"}`}>
+        <motion.span
+          layout
+          transition={{ type: "spring", stiffness: 600, damping: 35 }}
+          className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow ${granted ? "right-0.5" : "left-0.5"}`}
+        />
+      </span>
     </button>
   );
 }
 
-function initials(name) {
-  return name
-    .split(" ")
-    .map((p) => p[0])
-    .slice(0, 2)
-    .join("")
-    .toUpperCase();
-}
-
-function hashCode(str) {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash << 5) - hash + str.charCodeAt(i);
-    hash |= 0;
-  }
-  return Math.abs(hash);
+function LeadDetailSkeleton() {
+  return (
+    <div className="page space-y-5" aria-busy="true" aria-label="Loading lead">
+      <Skeleton className="h-3 w-32" />
+      <div className="card p-6 flex items-center gap-4">
+        <Skeleton className="w-14 h-14 rounded-full" />
+        <div className="space-y-2 flex-1">
+          <Skeleton className="h-6 w-48" />
+          <Skeleton className="h-3 w-72" />
+        </div>
+        <Skeleton className="w-16 h-16 rounded-full" />
+      </div>
+      <div className="grid lg:grid-cols-3 gap-5">
+        <div className="lg:col-span-2 space-y-5">
+          <Skeleton className="h-56 w-full rounded-2xl" />
+          <Skeleton className="h-40 w-full rounded-2xl" />
+        </div>
+        <Skeleton className="h-72 w-full rounded-2xl" />
+      </div>
+    </div>
+  );
 }

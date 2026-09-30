@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { Layers, Megaphone } from "lucide-react";
 import { createCampaign, listCampaigns } from "../api/campaigns";
+import PageHeader from "../components/ui/PageHeader";
+import { InlineError } from "../components/ui/States";
 import {
   ALL_ATTRIBUTION_FIELD_NAMES,
   CAMPAIGN_ATTRIBUTION_CONFIG,
@@ -133,164 +136,148 @@ export default function CampaignForm() {
   }
 
   return (
-    <div className="max-w-2xl mx-auto p-6">
-      <h1 className="text-xl font-semibold mb-4">New Campaign</h1>
+    <div className="page max-w-4xl">
+      <PageHeader
+        breadcrumbs={[{ label: "Campaigns", to: "/campaigns" }, { label: "New campaign" }]}
+        title="New campaign"
+        description="Parent campaigns group an initiative; child campaigns are the individual channels that generate leads."
+      />
 
       {!presetParentId && (
-        <div className="flex gap-2 mb-6">
-          <button
-            type="button"
-            className={`text-sm px-3 py-1 rounded border ${type === "parent" ? "bg-primary text-white border-primary" : "text-neutral"}`}
+        <div className="grid sm:grid-cols-2 gap-3 mb-5" role="radiogroup" aria-label="Campaign type">
+          <TypeCard
+            active={type === "parent"}
             onClick={() => setType("parent")}
-          >
-            Parent Campaign
-          </button>
-          <button
-            type="button"
-            className={`text-sm px-3 py-1 rounded border ${type === "child" ? "bg-primary text-white border-primary" : "text-neutral"}`}
+            icon={Layers}
+            title="Parent campaign"
+            desc="An overall marketing initiative that groups channels."
+          />
+          <TypeCard
+            active={type === "child"}
             onClick={() => setType("child")}
-          >
-            Child Campaign
-          </button>
+            icon={Megaphone}
+            title="Child campaign"
+            desc="A specific channel with its own budget, targets and attribution."
+          />
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <Section title="Basic Information">
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <Section step={1} title="Basic information">
           {type === "child" && presetParentId && (
-            <p className="text-sm">
-              Parent Campaign: <span className="font-medium">{parents.find((p) => p.id === presetParentId)?.name ?? presetParentId}</span>
+            <p className="text-sm rounded-xl bg-primary/[0.05] border border-primary/15 px-3 py-2.5">
+              Parent campaign: <span className="font-medium text-gray-900">{parents.find((p) => p.id === presetParentId)?.name ?? presetParentId}</span>
             </p>
           )}
           {type === "child" && !presetParentId && (
-            <select
-              className="w-full border rounded px-3 py-2"
-              value={form.parentId}
-              onChange={update("parentId")}
-              required
-            >
-              <option value="" disabled>
-                Select Parent Campaign
-              </option>
-              {parents.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
-          {type === "child" && !presetParentId && parents.length === 0 && (
-            <p className="text-xs text-warning">
-              No Parent Campaigns exist yet — create one first before adding a Child Campaign.
-            </p>
-          )}
-
-          <input
-            className="w-full border rounded px-3 py-2"
-            placeholder="Campaign Name (e.g. Instagram Ads)"
-            value={form.name}
-            onChange={update("name")}
-            required
-          />
-          <textarea
-            className="w-full border rounded px-3 py-2"
-            placeholder="Description (optional)"
-            rows={2}
-            value={form.description}
-            onChange={update("description")}
-          />
-          <input
-            className="w-full border rounded px-3 py-2"
-            placeholder="Project (e.g. Estate360 Heights — Thane, optional)"
-            value={form.projectName}
-            onChange={update("projectName")}
-          />
-        </Section>
-
-        <Section title="Channel">
-          <label className="block text-sm">
-            Source Type
-            <select className="w-full border rounded px-3 py-2 mt-1" value={form.sourceType} onChange={handleSourceTypeChange}>
-              {SOURCE_TYPES.map((s) => (
-                <option key={s} value={s}>
-                  {CAMPAIGN_ATTRIBUTION_CONFIG[s].label}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {type === "child" && (
-            <label className="block text-sm">
-              Channel
-              <select className="w-full border rounded px-3 py-2 mt-1" value={form.channelKey} onChange={handleChannelChange} required>
+            <Field label="Parent campaign">
+              <select className="field" value={form.parentId} onChange={update("parentId")} required>
                 <option value="" disabled>
-                  Select Channel
+                  Select parent campaign
                 </option>
-                {Object.entries(channels).map(([key, ch]) => (
-                  <option key={key} value={key}>
-                    {ch.label}
+                {parents.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
                   </option>
                 ))}
               </select>
-            </label>
+            </Field>
           )}
+          {type === "child" && !presetParentId && parents.length === 0 && (
+            <p className="text-xs text-warning">No Parent Campaigns exist yet — create one first before adding a Child Campaign.</p>
+          )}
+
+          <Field label="Campaign name">
+            <input className="field" placeholder="e.g. Instagram Ads" value={form.name} onChange={update("name")} required />
+          </Field>
+          <Field label="Description (optional)">
+            <textarea className="w-full px-3 py-2.5 text-sm border" rows={2} value={form.description} onChange={update("description")} />
+          </Field>
+          <Field label="Project (optional)">
+            <input className="field" placeholder="e.g. Estate360 Heights — Thane" value={form.projectName} onChange={update("projectName")} />
+          </Field>
+        </Section>
+
+        <Section step={2} title="Channel">
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Field label="Source type">
+              <select className="field" value={form.sourceType} onChange={handleSourceTypeChange}>
+                {SOURCE_TYPES.map((s) => (
+                  <option key={s} value={s}>
+                    {CAMPAIGN_ATTRIBUTION_CONFIG[s].label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            {type === "child" && (
+              <Field label="Channel">
+                <select className="field" value={form.channelKey} onChange={handleChannelChange} required>
+                  <option value="" disabled>
+                    Select channel
+                  </option>
+                  {Object.entries(channels).map(([key, ch]) => (
+                    <option key={key} value={key}>
+                      {ch.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+          </div>
           {type === "parent" && (
             <p className="text-xs text-neutral">
-              A Parent Campaign groups Child Campaigns under one initiative — pick a specific Channel (and its
-              Attribution & Tracking) on each Child Campaign instead.
+              A Parent Campaign groups Child Campaigns under one initiative — pick a specific Channel (and its Attribution & Tracking) on each Child
+              Campaign instead.
             </p>
           )}
         </Section>
 
-        <Section title="Duration">
-          <div className="flex gap-3">
-            <label className="flex-1 text-sm">
-              Start date
-              <input
-                type="date"
-                className="w-full border rounded px-3 py-2 mt-1"
-                value={form.startDate}
-                onChange={update("startDate")}
-                required
-              />
-            </label>
-            <label className="flex-1 text-sm">
-              End date (optional)
-              <input
-                type="date"
-                className="w-full border rounded px-3 py-2 mt-1"
-                value={form.endDate}
-                onChange={update("endDate")}
-              />
-            </label>
+        <Section step={3} title="Duration">
+          <div className="grid sm:grid-cols-2 gap-4">
+            <Field label="Start date">
+              <input type="date" className="field" value={form.startDate} onChange={update("startDate")} required />
+            </Field>
+            <Field label="End date (optional)">
+              <input type="date" className="field" value={form.endDate} onChange={update("endDate")} />
+            </Field>
           </div>
         </Section>
 
-        <Section title="Budget & Targets">
-          <div className="grid grid-cols-2 gap-3">
-            <input type="number" min="0" className="border rounded px-3 py-2" placeholder="Budget (₹)" value={form.budget} onChange={update("budget")} />
-            <input type="number" min="0" className="border rounded px-3 py-2" placeholder="Expected Leads" value={form.expectedLeadsTarget} onChange={update("expectedLeadsTarget")} />
-            <input type="number" min="0" className="border rounded px-3 py-2" placeholder="Expected Qualified Leads" value={form.expectedQualifiedLeads} onChange={update("expectedQualifiedLeads")} />
-            <input type="number" min="0" className="border rounded px-3 py-2" placeholder="Expected Site Visits" value={form.expectedSiteVisits} onChange={update("expectedSiteVisits")} />
-            <input type="number" min="0" className="border rounded px-3 py-2" placeholder="Expected Bookings" value={form.expectedBookings} onChange={update("expectedBookings")} />
-            <input type="number" min="0" className="border rounded px-3 py-2" placeholder="Expected Revenue (₹)" value={form.expectedRevenue} onChange={update("expectedRevenue")} />
+        <Section step={4} title="Budget & targets">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <Field label="Budget (₹)">
+              <input type="number" min="0" className="field" value={form.budget} onChange={update("budget")} />
+            </Field>
+            <Field label="Expected leads">
+              <input type="number" min="0" className="field" value={form.expectedLeadsTarget} onChange={update("expectedLeadsTarget")} />
+            </Field>
+            <Field label="Expected qualified leads">
+              <input type="number" min="0" className="field" value={form.expectedQualifiedLeads} onChange={update("expectedQualifiedLeads")} />
+            </Field>
+            <Field label="Expected site visits">
+              <input type="number" min="0" className="field" value={form.expectedSiteVisits} onChange={update("expectedSiteVisits")} />
+            </Field>
+            <Field label="Expected bookings">
+              <input type="number" min="0" className="field" value={form.expectedBookings} onChange={update("expectedBookings")} />
+            </Field>
+            <Field label="Expected revenue (₹)">
+              <input type="number" min="0" className="field" value={form.expectedRevenue} onChange={update("expectedRevenue")} />
+            </Field>
           </div>
-          <input className="w-full border rounded px-3 py-2" placeholder="Campaign Owner (optional)" value={form.campaignOwner} onChange={update("campaignOwner")} />
+          <Field label="Campaign owner (optional)">
+            <input className="field" value={form.campaignOwner} onChange={update("campaignOwner")} />
+          </Field>
         </Section>
 
-        {type === "child" && (
-          activeChannel ? (
-            <Section title={activeChannel.sectionTitle}>
-              <div className="grid grid-cols-2 gap-3">
+        {type === "child" &&
+          (activeChannel ? (
+            <Section step={5} title={activeChannel.sectionTitle}>
+              <div className="grid sm:grid-cols-2 gap-4">
                 {activeChannel.fields.map((field) => (
-                  <label key={field.name} className="text-sm">
-                    {field.label}
+                  <Field key={field.name} label={field.label}>
                     {field.type === "select" ? (
-                      <select
-                        className="w-full border rounded px-3 py-2 mt-1"
-                        value={attribution[field.name]}
-                        onChange={updateAttribution(field.name)}
-                      >
+                      <select className="field" value={attribution[field.name]} onChange={updateAttribution(field.name)}>
                         <option value="">—</option>
                         {field.options.map((opt) => (
                           <option key={opt} value={opt}>
@@ -301,42 +288,80 @@ export default function CampaignForm() {
                     ) : (
                       <input
                         type={field.type === "date" ? "date" : "text"}
-                        className="w-full border rounded px-3 py-2 mt-1"
+                        className="field"
                         placeholder={field.placeholder}
                         value={attribution[field.name]}
                         onChange={updateAttribution(field.name)}
                       />
                     )}
-                  </label>
+                  </Field>
                 ))}
               </div>
             </Section>
           ) : (
-            <Section title="Attribution & Tracking">
+            <Section step={5} title="Attribution & tracking">
               <p className="text-xs text-neutral">Select a Channel above to configure attribution for this campaign.</p>
             </Section>
-          )
-        )}
+          ))}
 
-        <button
-          type="submit"
-          disabled={submitting || (type === "child" && !presetParentId && parents.length === 0)}
-          className="bg-primary text-white rounded px-4 py-2 disabled:opacity-50"
-        >
-          {submitting ? "Creating..." : "Create Campaign"}
-        </button>
+        {error && <InlineError>{error}</InlineError>}
+
+        <div className="sticky bottom-4 z-10 glass rounded-2xl shadow-lift px-4 py-3 flex items-center justify-between gap-3">
+          <p className="text-xs text-neutral hidden sm:block">
+            {type === "child" ? "Child campaigns are submitted for approval before going live." : "You can add child campaigns once the parent exists."}
+          </p>
+          <div className="flex gap-2 ml-auto">
+            <button type="button" onClick={() => navigate(-1)} className="btn-secondary">
+              Cancel
+            </button>
+            <button type="submit" disabled={submitting || (type === "child" && !presetParentId && parents.length === 0)} className="btn-primary btn-shine">
+              {submitting ? "Creating…" : "Create campaign"}
+            </button>
+          </div>
+        </div>
       </form>
-
-      {error && <p className="text-danger mt-4 text-sm">{error}</p>}
     </div>
   );
 }
 
-function Section({ title, children }) {
+function Section({ step, title, children }) {
   return (
-    <fieldset className="border rounded p-4 space-y-3">
-      <legend className="text-sm font-semibold text-neutral px-1">{title}</legend>
+    <fieldset className="card p-5 sm:p-6 space-y-4">
+      <legend className="sr-only">{title}</legend>
+      <p className="flex items-center gap-2.5 text-[15px] font-semibold text-gray-900" aria-hidden="true">
+        <span className="w-6 h-6 rounded-full bg-primary/10 text-primary text-xs font-semibold flex items-center justify-center tabular-nums">{step}</span>
+        {title}
+      </p>
       {children}
     </fieldset>
+  );
+}
+
+function Field({ label, children }) {
+  return (
+    <label className="block">
+      <span className="field-label">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function TypeCard({ active, onClick, icon: Icon, title, desc }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={active}
+      onClick={onClick}
+      className={`text-left card p-4 flex items-start gap-3 transition-all ${active ? "!border-primary/50 ring-4 ring-primary/10" : "hover:border-gray-300"}`}
+    >
+      <span className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${active ? "bg-gradient-to-br from-primary to-info text-white" : "bg-gray-100 text-gray-500"}`}>
+        <Icon size={18} />
+      </span>
+      <span>
+        <span className="block text-sm font-semibold text-gray-900">{title}</span>
+        <span className="block text-xs text-neutral mt-0.5">{desc}</span>
+      </span>
+    </button>
   );
 }

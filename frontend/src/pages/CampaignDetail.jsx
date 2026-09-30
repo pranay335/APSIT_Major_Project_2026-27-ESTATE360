@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import { getCampaign } from "../api/campaigns";
 import ChildCampaignDetail from "./ChildCampaignDetail";
 import ParentCampaignDetail from "./ParentCampaignDetail";
+import { DetailPageSkeleton, ErrorState } from "../components/ui/States";
 
 // Dispatches to the Parent or Child Campaign Detail page based on the
 // campaign's actual hierarchy (campaign.type), not on naming conventions —
@@ -27,8 +28,14 @@ export default function CampaignDetail() {
     };
   }, [campaignId]);
 
-  if (error) return <p className="text-danger p-6">{error}</p>;
-  if (!type) return <p className="text-neutral p-6">Loading...</p>;
+  if (error) {
+    return (
+      <div className="page">
+        <ErrorState title="Unable to load this campaign" description="It may have been removed, or the API is unavailable." />
+      </div>
+    );
+  }
+  if (!type) return <DetailPageSkeleton />;
 
   return type === "parent" ? <ParentCampaignDetail /> : <ChildCampaignDetail />;
 }

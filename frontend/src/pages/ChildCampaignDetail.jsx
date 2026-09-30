@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { Activity, ArrowLeftRight, ArrowRight, BarChart3, CalendarCheck, CheckCircle2, ChevronRight, Clock, CreditCard, Eye, Filter, Globe, Handshake, IndianRupee, Info, LayoutGrid, Link2, MapPin, Megaphone, MessageSquare, MoreHorizontal, Send, ShieldCheck, Shuffle, Target, TrendingUp, UserRound, Users, XCircle } from "lucide-react";
+import Tabs from "../components/ui/Tabs";
+import { DetailPageSkeleton as CampaignDetailSkeleton, ErrorState, InlineError } from "../components/ui/States";
 import {
   approveCampaign,
   getCampaign,
@@ -47,21 +50,21 @@ const NON_GOVERNED_ACTIONS = {
 };
 
 const CHANNEL_ICON = {
-  digital: { icon: "📣", bg: "bg-gradient-to-br from-purple-400 via-pink-500 to-orange-400" },
-  portal: { icon: "🌐", bg: "bg-emerald-500" },
-  offline: { icon: "📍", bg: "bg-amber-500" },
-  referral: { icon: "🤝", bg: "bg-purple-500" },
+  digital: { icon: Megaphone, bg: "bg-gradient-to-br from-primary to-info" },
+  portal: { icon: Globe, bg: "bg-gradient-to-br from-emerald-500 to-teal-500" },
+  offline: { icon: MapPin, bg: "bg-gradient-to-br from-amber-500 to-orange-500" },
+  referral: { icon: Handshake, bg: "bg-gradient-to-br from-violet-500 to-fuchsia-500" },
 };
 
 const DEFAULT_ACTOR = "Marketing Admin"; // no auth/RBAC exists yet — placeholder actor, never a fabricated named person
 
 const TABS = [
-  { id: "overview", label: "Overview", icon: "▦" },
-  { id: "performance", label: "Performance", icon: "📈" },
-  { id: "leads", label: "Leads", icon: "👤" },
-  { id: "attribution", label: "Attribution", icon: "🔀" },
-  { id: "timeline", label: "Timeline", icon: "🕐" },
-  { id: "governance", label: "Governance", icon: "🛡" },
+  { id: "overview", label: "Overview", icon: LayoutGrid },
+  { id: "performance", label: "Performance", icon: TrendingUp },
+  { id: "leads", label: "Leads", icon: UserRound },
+  { id: "attribution", label: "Attribution", icon: Shuffle },
+  { id: "timeline", label: "Timeline", icon: Clock },
+  { id: "governance", label: "Governance", icon: ShieldCheck },
 ];
 
 // Child Campaign Detail — the operational view of a single channel/campaign.
@@ -146,147 +149,134 @@ export default function ChildCampaignDetail() {
     }
   }
 
-  if (error && !campaign) return <p className="text-danger p-6">{error}</p>;
-  if (!campaign || !performance) return <p className="text-neutral p-6">Loading...</p>;
+  if (error && !campaign) {
+    return (
+      <div className="page">
+        <ErrorState title="Unable to load this campaign" description="It may have been removed, or the API is unavailable." />
+      </div>
+    );
+  }
+  if (!campaign || !performance) return <CampaignDetailSkeleton />;
 
   const isChild = campaign.type === "child";
   const iconStyle = CHANNEL_ICON[campaign.source_type] ?? CHANNEL_ICON.digital;
+  const HeaderIcon = iconStyle.icon;
   const actions = NON_GOVERNED_ACTIONS[campaign.status] ?? [];
 
   return (
-    <div className="max-w-5xl mx-auto px-6 py-6">
-      <div className="flex items-center justify-between mb-4">
-        <Link to="/campaigns" className="text-sm text-primary">
-          ← Back to Campaigns
+    <div className="page">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-neutral mb-4">
+        <Link to="/campaigns" className="hover:text-gray-900 transition-colors">
+          Campaigns
         </Link>
-        {isChild && campaign.status === "draft" && (
-          <button
-            disabled={busy}
-            onClick={() => runAction(() => submitCampaignForApproval(campaignId, DEFAULT_ACTOR))}
-            className="flex items-center gap-1.5 bg-primary text-white text-sm font-medium rounded-lg px-4 py-2 hover:bg-primary/90 disabled:opacity-50"
-          >
-            <span>➤</span> Submit for Approval
-          </button>
+        {parentCampaign && (
+          <>
+            <ChevronRight size={12} className="text-gray-400" />
+            <Link to={`/campaigns/${parentCampaign.id}`} className="hover:text-gray-900 transition-colors truncate">
+              {parentCampaign.name}
+            </Link>
+          </>
         )}
-        {isChild && campaign.status === "pending_approval" && (
-          <div className="flex items-center gap-2">
-            <button
-              disabled={busy}
-              onClick={() => runAction(() => approveCampaign(campaignId, DEFAULT_ACTOR, "Approved"))}
-              className="text-sm px-4 py-2 rounded-lg bg-success text-white hover:bg-success/90 disabled:opacity-50"
-            >
-              Approve
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => setShowRejectBox((v) => !v)}
-              className="text-sm px-4 py-2 rounded-lg border border-danger text-danger hover:bg-danger/5 disabled:opacity-50"
-            >
-              Reject
-            </button>
-          </div>
-        )}
-      </div>
-
-      {showRejectBox && (
-        <div className="flex gap-2 mb-4">
-          <input
-            className="flex-1 border rounded-lg px-3 py-2 text-sm"
-            placeholder="Reason for rejection"
-            value={rejectReason}
-            onChange={(e) => setRejectReason(e.target.value)}
-          />
-          <button
-            disabled={busy}
-            onClick={() => runAction(() => rejectCampaign(campaignId, DEFAULT_ACTOR, rejectReason || null)).then(() => setShowRejectBox(false))}
-            className="text-sm px-4 py-2 bg-danger text-white rounded-lg disabled:opacity-50"
-          >
-            Confirm Reject
-          </button>
-        </div>
-      )}
+        <ChevronRight size={12} className="text-gray-400" />
+        <span className="text-gray-700 truncate">{campaign.name}</span>
+      </nav>
 
       {/* Compact header — detailed governance metadata lives in the
           Governance tab, not here (spec: reduce header height). */}
-      <div className="border border-gray-200 rounded-xl p-5 bg-white mb-4">
-        <div className="flex items-start justify-between">
-          <div className="flex items-start gap-3">
-            <span className={`w-12 h-12 rounded-xl flex items-center justify-center text-xl text-white shrink-0 ${iconStyle.bg}`}>
-              {iconStyle.icon}
+      <div className="relative card overflow-hidden p-5 sm:p-6 mb-5">
+        <div className="absolute -top-20 -right-10 w-64 h-64 rounded-full bg-gradient-to-br from-primary/15 to-info/10 blur-3xl" aria-hidden="true" />
+        <div className="relative flex flex-col md:flex-row md:items-start justify-between gap-4">
+          <div className="flex items-start gap-4 min-w-0">
+            <span className={`w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-lift ${iconStyle.bg}`}>
+              <HeaderIcon size={22} strokeWidth={1.8} />
             </span>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-lg font-semibold text-gray-900">{campaign.name}</h1>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-gray-900">{campaign.name}</h1>
                 <CampaignStatusBadge status={campaign.status} />
                 <CampaignHealthBadge health={health} />
               </div>
-              <p className="text-xs text-neutral mt-0.5">
-                Child Campaign · {campaign.source_type}
-                {campaign.end_date
-                  ? ` · ${formatLongDate(campaign.start_date)} – ${formatLongDate(campaign.end_date)}`
-                  : ` · Started ${formatLongDate(campaign.start_date)}`}
+              <p className="text-sm text-neutral mt-1 flex flex-wrap items-center gap-x-2">
+                <span>Child campaign</span>
+                <span className="text-gray-300">·</span>
+                <span className="capitalize">{campaign.source_type}</span>
+                <span className="text-gray-300">·</span>
+                <span className="flex items-center gap-1">
+                  <CalendarCheck size={13} />
+                  {campaign.end_date
+                    ? `${formatLongDate(campaign.start_date)} – ${formatLongDate(campaign.end_date)}`
+                    : `Started ${formatLongDate(campaign.start_date)}`}
+                </span>
               </p>
-              {parentCampaign && (
-                <p className="text-xs text-neutral mt-0.5">
-                  <Link to={`/campaigns/${parentCampaign.id}`} className="text-primary hover:underline">
-                    {parentCampaign.name}
-                  </Link>
-                  <span className="mx-1">→</span>
-                  <span className="text-gray-700">{campaign.name}</span>
-                </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {isChild && campaign.status === "draft" && (
+              <button disabled={busy} onClick={() => runAction(() => submitCampaignForApproval(campaignId, DEFAULT_ACTOR))} className="btn-primary">
+                <Send size={14} /> Submit for approval
+              </button>
+            )}
+            {isChild && campaign.status === "pending_approval" && (
+              <>
+                <button disabled={busy} onClick={() => runAction(() => approveCampaign(campaignId, DEFAULT_ACTOR, "Approved"))} className="btn bg-success text-white hover:bg-success/90">
+                  <CheckCircle2 size={14} /> Approve
+                </button>
+                <button disabled={busy} onClick={() => setShowRejectBox((v) => !v)} className="btn-secondary hover:!border-danger/40 hover:!text-danger">
+                  <XCircle size={14} /> Reject
+                </button>
+              </>
+            )}
+            <div className="relative">
+              <button onClick={() => setMenuOpen((v) => !v)} className="icon-btn" aria-label="Campaign status actions" aria-haspopup="menu" aria-expanded={menuOpen}>
+                <MoreHorizontal size={18} />
+              </button>
+              {menuOpen && (
+                <div role="menu" className="absolute right-0 mt-1 w-44 card shadow-lift p-1 z-20">
+                  {actions.map((a) => (
+                    <button
+                      key={a.to}
+                      role="menuitem"
+                      disabled={busy}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        runAction(() => setCampaignStatus(campaignId, a.to));
+                      }}
+                      className="w-full text-left px-3 h-9 rounded-lg text-sm text-gray-700 hover:bg-gray-100 disabled:opacity-50"
+                    >
+                      {a.label}
+                    </button>
+                  ))}
+                  {actions.length === 0 && <p className="px-3 py-2 text-xs text-neutral">No actions available</p>}
+                </div>
               )}
             </div>
           </div>
-          <div className="relative">
-            <button
-              onClick={() => setMenuOpen((v) => !v)}
-              className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center text-neutral"
-            >
-              ⋮
-            </button>
-            {menuOpen && (
-              <div className="absolute right-0 mt-1 w-40 bg-white border rounded-lg shadow-lg py-1 z-10">
-                {actions.map((a) => (
-                  <button
-                    key={a.to}
-                    disabled={busy}
-                    onClick={() => {
-                      setMenuOpen(false);
-                      runAction(() => setCampaignStatus(campaignId, a.to));
-                    }}
-                    className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 disabled:opacity-50"
-                  >
-                    {a.label}
-                  </button>
-                ))}
-                {actions.length === 0 && <p className="px-3 py-2 text-xs text-neutral">No actions available</p>}
-              </div>
-            )}
-          </div>
         </div>
-        {error && <p className="text-danger text-sm mt-3">{error}</p>}
+        {showRejectBox && (
+          <div className="relative flex flex-col sm:flex-row gap-2 mt-4 pt-4 border-t border-gray-100">
+            <input className="field flex-1" placeholder="Reason for rejection" aria-label="Reason for rejection" value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} />
+            <button
+              disabled={busy}
+              onClick={() => runAction(() => rejectCampaign(campaignId, DEFAULT_ACTOR, rejectReason || null)).then(() => setShowRejectBox(false))}
+              className="btn bg-danger text-white hover:bg-danger/90 h-10"
+            >
+              Confirm reject
+            </button>
+          </div>
+        )}
+        {error && (
+          <div className="relative mt-4">
+            <InlineError>{error}</InlineError>
+          </div>
+        )}
       </div>
 
-      {/* Tabs */}
-      <div className="flex items-center gap-1 border-b border-gray-200 mb-5">
-        {TABS.map((t) => (
-          <button
-            key={t.id}
-            onClick={() => setTab(t.id)}
-            className={`flex items-center gap-1.5 text-sm px-3 py-2.5 border-b-2 -mb-px ${
-              tab === t.id ? "border-primary text-primary font-medium" : "border-transparent text-neutral hover:text-gray-700"
-            }`}
-          >
-            <span className="text-xs">{t.icon}</span>
-            {t.label}
-          </button>
-        ))}
-      </div>
+      <Tabs tabs={TABS} value={tab} onChange={setTab} ariaLabel="Campaign sections" />
 
       {tab === "overview" && (
         <div className="space-y-4">
-          <Card title="Campaign Information" icon="ℹ">
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3">
+          <Card title="Campaign Information" icon={Info}>
+            <div className="grid sm:grid-cols-2 gap-x-6 gap-y-3">
               <InfoRow label="Parent Campaign" value={parentCampaign?.name} />
               <InfoRow label="Project" value={campaign.project_name} />
               <InfoRow label="Channel" value={campaign.channel} />
@@ -299,17 +289,17 @@ export default function ChildCampaignDetail() {
           </Card>
 
           {campaign.description && (
-            <Card title="Campaign Objective" icon="🎯">
+            <Card title="Campaign Objective" icon={Target}>
               <p className="text-sm text-gray-700">{campaign.description}</p>
             </Card>
           )}
 
-          <Card title="Campaign Health" icon="◉">
+          <Card title="Campaign Health" icon={Activity}>
             <CampaignHealthSummary health={health} targetProgress={targetProgress} />
           </Card>
 
-          <Card title="Targets & Progress" icon="◎">
-            <div className="grid grid-cols-3 gap-3">
+          <Card title="Targets & Progress" icon={Target}>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               <ProgressMetric metric={targetProgress?.leads} />
               <ProgressMetric metric={targetProgress?.qualified} />
               <ProgressMetric metric={targetProgress?.site_visits} />
@@ -318,26 +308,26 @@ export default function ChildCampaignDetail() {
             </div>
           </Card>
 
-          <Card title="Data Quality & Insights" icon="🛡">
+          <Card title="Data Quality & Insights" icon={ShieldCheck}>
             <div className="space-y-4">
               <div>
                 <p className="text-xs font-medium text-neutral mb-2">Data Quality</p>
                 <DataQualityAlert health={funnelHealth} performance={performance} />
               </div>
               <div>
-                <p className="text-xs font-medium text-neutral mb-2">NEXUS Insights</p>
+                <p className="text-xs font-medium text-neutral mb-2">Estate360 Intelligence</p>
                 <IntelligenceCard intelligence={intelligence} />
               </div>
             </div>
           </Card>
 
-          <div className="grid grid-cols-2 gap-4">
-            <Card title="Recent Leads" icon="👤">
+          <div className="grid md:grid-cols-2 gap-4">
+            <Card title="Recent Leads" icon={UserRound}>
               <RecentLeads leads={leads} onViewAll={() => setTab("leads")} />
             </Card>
-            <Card title="Recent Activity" icon="🕐">
+            <Card title="Recent Activity" icon={Clock}>
               <RecentActivity timeline={timeline} />
-              <button onClick={() => setTab("timeline")} className="inline-block mt-3 text-primary text-sm font-medium">
+              <button onClick={() => setTab("timeline")} className="btn-ghost btn-sm mt-3 -ml-3 !text-primary">
                 View Timeline →
               </button>
             </Card>
@@ -347,42 +337,42 @@ export default function ChildCampaignDetail() {
 
       {tab === "performance" && (
         <div className="space-y-4">
-          <Card title="Performance KPIs" icon="📊">
-            <div className="grid grid-cols-4 gap-3">
-              <KpiStat icon="💳" label="Budget" value={formatCurrency(performance.budget)} />
-              <KpiStat icon="⇄" label="Actual Spend" value={formatCurrency(performance.actual_spend)} />
-              <KpiStat icon="👥" label="Leads" value={formatNumber(performance.leads_generated)} />
-              <KpiStat icon="👤" label="Qualified" value={formatNumber(performance.qualified_leads)} />
-              <KpiStat icon="👁" label="Site Visits" value={formatNumber(performance.site_visits)} />
-              <KpiStat icon="📅" label="Bookings" value={formatNumber(performance.bookings)} />
-              <KpiStat icon="₹" label="Revenue" value={formatCurrency(performance.revenue)} />
-              <KpiStat icon="📈" label="ROI" value={formatPercent(performance.roi)} />
+          <Card title="Performance KPIs" icon={BarChart3}>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <KpiStat icon={CreditCard} label="Budget" value={formatCurrency(performance.budget)} />
+              <KpiStat icon={ArrowLeftRight} label="Actual Spend" value={formatCurrency(performance.actual_spend)} />
+              <KpiStat icon={Users} label="Leads" value={formatNumber(performance.leads_generated)} />
+              <KpiStat icon={UserRound} label="Qualified" value={formatNumber(performance.qualified_leads)} />
+              <KpiStat icon={Eye} label="Site Visits" value={formatNumber(performance.site_visits)} />
+              <KpiStat icon={CalendarCheck} label="Bookings" value={formatNumber(performance.bookings)} />
+              <KpiStat icon={IndianRupee} label="Revenue" value={formatCurrency(performance.revenue)} />
+              <KpiStat icon={TrendingUp} label="ROI" value={formatPercent(performance.roi)} />
             </div>
-            <div className="grid grid-cols-4 gap-3 mt-3">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-3">
               <KpiStat label="Cost / Lead" value={formatCurrency(performance.cost_per_lead)} />
               <KpiStat label="Cost / Qualified Lead" value={formatCurrency(performance.cost_per_qualified_lead)} />
               <KpiStat label="Cost / Site Visit" value={formatCurrency(performance.cost_per_site_visit)} />
               <KpiStat label="Cost / Booking" value={formatCurrency(performance.cost_per_booking)} />
             </div>
           </Card>
-          <Card title="Conversion Funnel" icon="▽">
+          <Card title="Conversion Funnel" icon={Filter}>
             <ConversionFunnel funnel={funnel} />
           </Card>
         </div>
       )}
 
       {tab === "leads" && (
-        <Card title={`Leads (${leads.length})`} icon="👤">
+        <Card title={`Leads (${leads.length})`} icon={UserRound}>
           <LeadsTable leads={leads} />
         </Card>
       )}
 
       {tab === "attribution" && (
         <div className="space-y-4">
-          <Card title="Lead Acquisition" icon="📈">
+          <Card title="Lead Acquisition" icon={TrendingUp}>
             <LeadAcquisitionBreakdown breakdown={acquisition} />
           </Card>
-          <Card title="First-Touch & Latest-Touch Distribution" icon="🔀">
+          <Card title="First-Touch & Latest-Touch Distribution" icon={Shuffle}>
             <AttributionJourney attribution={attribution} />
           </Card>
           <UtmAttributionCard campaign={campaign} />
@@ -390,7 +380,7 @@ export default function ChildCampaignDetail() {
       )}
 
       {tab === "timeline" && (
-        <Card title="Campaign Timeline & Activity" icon="🕐">
+        <Card title="Campaign Timeline & Activity" icon={Clock}>
           <CampaignTimelineView timeline={timeline} />
         </Card>
       )}
@@ -419,9 +409,9 @@ function LeadsTable({ leads }) {
   }
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm border-collapse">
+      <table className="table-e">
         <thead>
-          <tr className="text-left border-b text-neutral">
+          <tr>
             <th className="py-2 px-3">Lead</th>
             <th className="py-2 px-3">Stage</th>
             <th className="py-2 px-3">Score</th>
@@ -433,7 +423,7 @@ function LeadsTable({ leads }) {
         </thead>
         <tbody>
           {leads.map((lead) => (
-            <tr key={lead.lead_id} className="border-b last:border-b-0 hover:bg-gray-50">
+            <tr key={lead.lead_id}>
               <td className="py-2 px-3">
                 <Link to={`/leads/${lead.lead_id}`} className="text-primary font-medium">
                   {lead.name}
@@ -467,8 +457,8 @@ function UtmAttributionCard({ campaign }) {
   const populated = UTM_FIELDS.filter((f) => campaign[f.key]);
   if (populated.length === 0) return null;
   return (
-    <Card title="UTM Attribution" icon="🔗">
-      <div className="grid grid-cols-2 gap-x-6 gap-y-3">
+    <Card title="UTM Attribution" icon={Link2}>
+      <div className="grid sm:grid-cols-2 gap-x-6 gap-y-3">
         {populated.map((f) => (
           <InfoRow key={f.key} label={f.label} value={campaign[f.key]} />
         ))}
@@ -495,7 +485,7 @@ const HEALTH_EXPLANATION = {
 };
 
 function CampaignHealthSummary({ health, targetProgress }) {
-  if (!health) return <p className="text-sm text-neutral">Loading...</p>;
+  if (!health) return <div className="skeleton h-5 w-28" aria-label="Loading health" />;
   const leadsMetric = targetProgress?.leads;
   const achievementPct =
     leadsMetric && leadsMetric.target != null ? leadsMetric.progress_pct : null;
@@ -528,7 +518,7 @@ function RecentLeads({ leads, onViewAll }) {
           </li>
         ))}
       </ul>
-      <button onClick={onViewAll} className="inline-block mt-3 text-primary text-sm font-medium">
+      <button onClick={onViewAll} className="btn-ghost btn-sm mt-3 -ml-3 !text-primary">
         View all {leads.length} lead{leads.length === 1 ? "" : "s"} →
       </button>
     </div>
@@ -573,26 +563,26 @@ function ApprovalHistory({ timeline }) {
 function GovernanceTab({ campaign, isChild, busy, showRejectBox, rejectReason, setRejectReason, setShowRejectBox, runAction, campaignId, timeline }) {
   return (
     <div className="space-y-4">
-      <Card title="Approval Status" icon="🛡">
-        <div className="grid grid-cols-2 gap-4">
-          <GovRow icon="👤" iconBg="bg-blue-50 text-blue-600" label="Submitted By" value={campaign.submitted_by} sub={formatLongDateTime(campaign.submitted_at)} />
-          <GovRow icon="✓" iconBg="bg-success/10 text-success" label="Approved By" value={campaign.approved_by} sub={formatLongDateTime(campaign.approved_at)} />
-          <GovRow icon="✕" iconBg="bg-danger/10 text-danger" label="Rejected By" value={campaign.rejected_by} sub={formatLongDateTime(campaign.rejected_at)} />
-          <GovRow icon="💬" iconBg="bg-purple-50 text-purple-600" label="Approval Comment" value={campaign.approval_comment} />
+      <Card title="Approval Status" icon={ShieldCheck}>
+        <div className="grid md:grid-cols-2 gap-4">
+          <GovRow icon={UserRound} iconBg="bg-blue-50 text-blue-600" label="Submitted By" value={campaign.submitted_by} sub={formatLongDateTime(campaign.submitted_at)} />
+          <GovRow icon={CheckCircle2} iconBg="bg-success/10 text-success" label="Approved By" value={campaign.approved_by} sub={formatLongDateTime(campaign.approved_at)} />
+          <GovRow icon={XCircle} iconBg="bg-danger/10 text-danger" label="Rejected By" value={campaign.rejected_by} sub={formatLongDateTime(campaign.rejected_at)} />
+          <GovRow icon={MessageSquare} iconBg="bg-purple-50 text-purple-600" label="Approval Comment" value={campaign.approval_comment} />
         </div>
       </Card>
 
-      <Card title="Approval History" icon="🕐">
+      <Card title="Approval History" icon={Clock}>
         <ApprovalHistory timeline={timeline} />
       </Card>
 
       {isChild && (
-        <Card title="Governance Actions" icon="➤">
+        <Card title="Governance Actions" icon={Send}>
           {campaign.status === "draft" && (
             <button
               disabled={busy}
               onClick={() => runAction(() => submitCampaignForApproval(campaignId, DEFAULT_ACTOR))}
-              className="bg-primary text-white text-sm font-medium rounded-lg px-4 py-2 hover:bg-primary/90 disabled:opacity-50"
+              className="btn-primary"
             >
               Submit for Approval
             </button>
@@ -603,14 +593,14 @@ function GovernanceTab({ campaign, isChild, busy, showRejectBox, rejectReason, s
                 <button
                   disabled={busy}
                   onClick={() => runAction(() => approveCampaign(campaignId, DEFAULT_ACTOR, "Approved"))}
-                  className="text-sm px-4 py-2 rounded-lg bg-success text-white hover:bg-success/90 disabled:opacity-50"
+                  className="btn bg-success text-white hover:bg-success/90"
                 >
                   Approve
                 </button>
                 <button
                   disabled={busy}
                   onClick={() => setShowRejectBox((v) => !v)}
-                  className="text-sm px-4 py-2 rounded-lg border border-danger text-danger hover:bg-danger/5 disabled:opacity-50"
+                  className="btn-secondary hover:!border-danger/40 hover:!text-danger"
                 >
                   Reject
                 </button>
@@ -618,7 +608,7 @@ function GovernanceTab({ campaign, isChild, busy, showRejectBox, rejectReason, s
               {showRejectBox && (
                 <div className="flex gap-2">
                   <input
-                    className="flex-1 border rounded-lg px-3 py-2 text-sm"
+                    className="field flex-1"
                     placeholder="Reason for rejection"
                     value={rejectReason}
                     onChange={(e) => setRejectReason(e.target.value)}
@@ -626,7 +616,7 @@ function GovernanceTab({ campaign, isChild, busy, showRejectBox, rejectReason, s
                   <button
                     disabled={busy}
                     onClick={() => runAction(() => rejectCampaign(campaignId, DEFAULT_ACTOR, rejectReason || null)).then(() => setShowRejectBox(false))}
-                    className="text-sm px-4 py-2 bg-danger text-white rounded-lg disabled:opacity-50"
+                    className="btn bg-danger text-white hover:bg-danger/90"
                   >
                     Confirm Reject
                   </button>
@@ -638,58 +628,17 @@ function GovernanceTab({ campaign, isChild, busy, showRejectBox, rejectReason, s
             <button
               disabled={busy}
               onClick={() => runAction(() => setCampaignStatus(campaignId, "draft"))}
-              className="text-sm px-4 py-2 rounded-lg border text-neutral hover:bg-gray-50 disabled:opacity-50"
+              className="btn-secondary"
             >
               Resubmit (Move to Draft)
             </button>
           )}
-          {campaign.status === "approved" && <p className="text-sm text-success">✓ Approved</p>}
+          {campaign.status === "approved" && <p className="pill-success">Approved</p>}
           {!["draft", "pending_approval", "rejected", "approved"].includes(campaign.status) && (
             <p className="text-sm text-neutral">No governance actions available for this status.</p>
           )}
         </Card>
       )}
-    </div>
-  );
-}
-
-function Card({ title, icon, children }) {
-  return (
-    <section className="border border-gray-200 rounded-xl p-5 bg-white">
-      <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-900 mb-4">
-        <span className="text-primary text-xs">{icon}</span>
-        {title}
-      </h2>
-      {children}
-    </section>
-  );
-}
-
-function KpiStat({ icon, label, value }) {
-  return (
-    <div className="flex items-center gap-2.5 border border-gray-100 rounded-lg px-3 py-2.5">
-      {icon && (
-        <span className="w-8 h-8 rounded-md bg-gray-50 flex items-center justify-center text-sm shrink-0">
-          {icon}
-        </span>
-      )}
-      <div className="min-w-0">
-        <p className="text-neutral text-[11px] leading-tight truncate">{label}</p>
-        <p className="font-semibold text-sm leading-tight">{value}</p>
-      </div>
-    </div>
-  );
-}
-
-function GovRow({ icon, iconBg, label, value, sub }) {
-  return (
-    <div className="flex items-center gap-2.5">
-      <span className={`w-8 h-8 rounded-full flex items-center justify-center text-xs shrink-0 ${iconBg}`}>{icon}</span>
-      <div>
-        <p className="text-neutral text-[11px]">{label}</p>
-        <p className="text-sm">{value || "Not available"}</p>
-        {sub && sub !== "—" && <p className="text-[11px] text-neutral">{sub}</p>}
-      </div>
     </div>
   );
 }
@@ -702,4 +651,51 @@ function formatLongDate(isoDate) {
 function formatLongDateTime(isoDate) {
   if (!isoDate) return "—";
   return new Date(isoDate).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function Card({ title, icon: Icon, children }) {
+  return (
+    <section className="card p-5">
+      <h2 className="flex items-center gap-2.5 text-[15px] font-semibold text-gray-900 mb-4">
+        {Icon && (
+          <span className="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center shrink-0">
+            <Icon size={16} strokeWidth={1.9} />
+          </span>
+        )}
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+function KpiStat({ icon: Icon, label, value }) {
+  return (
+    <div className="flex items-center gap-2.5 rounded-xl border border-gray-100 bg-gray-50/50 px-3 py-2.5 transition-colors hover:border-gray-200 hover:bg-surface">
+      {Icon && (
+        <span className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center shrink-0">
+          <Icon size={15} strokeWidth={1.9} />
+        </span>
+      )}
+      <div className="min-w-0">
+        <p className="text-neutral text-[11px] leading-tight truncate">{label}</p>
+        <p className="font-semibold text-sm leading-tight text-gray-900 tabular-nums mt-0.5">{value}</p>
+      </div>
+    </div>
+  );
+}
+
+function GovRow({ icon: Icon, iconBg, label, value, sub }) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-gray-100 p-3">
+      <span className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${iconBg}`}>
+        <Icon size={15} />
+      </span>
+      <div className="min-w-0">
+        <p className="text-neutral text-[11px]">{label}</p>
+        <p className="text-sm text-gray-900 truncate">{value || "Not available"}</p>
+        {sub && sub !== "—" && <p className="text-[11px] text-neutral">{sub}</p>}
+      </div>
+    </div>
+  );
 }

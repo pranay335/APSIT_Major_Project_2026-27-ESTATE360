@@ -1,288 +1,522 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
+import {
+  Users,
+  UserCheck,
+  MapPin,
+  KeyRound,
+  Filter,
+  TrendingDown,
+  Flame,
+  ShieldCheck,
+  Download,
+  Megaphone,
+  Activity,
+  ArrowRight,
+  Inbox,
+} from "lucide-react";
+import { listLeads } from "../api/leads";
+import { listSiteVisits } from "../api/siteVisits";
+import { listBookings } from "../api/bookings";
+import { listCampaigns } from "../api/campaigns";
+import { getAuditLog, getGovernanceSummary } from "../api/governance";
+import PageHeader from "../components/ui/PageHeader";
+import SectionCard from "../components/ui/SectionCard";
+import SegmentedControl from "../components/ui/SegmentedControl";
+import { useToast } from "../components/ui/Toast";
+import { ErrorState, KpiSkeletonGrid, Skeleton } from "../components/ui/States";
+import MetricCard from "../components/dashboard/MetricCard";
+import FunnelChart from "../components/dashboard/FunnelChart";
+import DropoffList from "../components/dashboard/DropoffCard";
+import { StatusDot, StatusRing } from "../components/dashboard/GovernanceHealth";
+import Avatar from "../components/ui/Avatar";
 import StatusBadge from "../components/StatusBadge";
-import AnimatedNumber from "../components/AnimatedNumber";
+import DecisionBadge from "../components/DecisionBadge";
+import { stagger } from "../components/animations/motion";
+import { downloadCsv, formatCurrencyCompact, formatRelativeTime } from "../utils/format";
 
-const fadeUp = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0 },
-};
+// Admin Overview — every number here is derived from the live API
+// (leads, site visits, bookings, campaigns, governance). Nothing is mocked.
 
-const staggerContainer = {
-  hidden: {},
-  show: { transition: { staggerChildren: 0.06 } },
-};
-
-// Standalone page. Does NOT touch App.jsx or any teammate's files besides
-// this one route registration. All data is mock — replace each section's
-// `mock*` constant with a real API call when the backend endpoint is ready.
-const mockKPIs = {
-  totalLeads: 1284,
-  qualifiedLeads: 412,
-  siteVisits: 156,
-  bookings: 38,
-};
-
-const mockFunnelStages = [
-  { label: "Leads", count: 1284 },
-  { label: "Qualified", count: 412 },
-  { label: "Site Visits", count: 156 },
-  { label: "Bookings", count: 38 },
+const DAY = 86_400_000;
+const RANGES = [
+  { value: "1", label: "Today" },
+  { value: "7", label: "7D" },
+  { value: "30", label: "30D" },
+  { value: "90", label: "90D" },
+  { value: "all", label: "All" },
 ];
 
-const mockChurnRisk = [
-  { name: "Rohit Sharma", stage: "SiteVisitScheduled", daysStale: 12, risk: "High" },
-  { name: "Anjali Mehta", stage: "Connected", daysStale: 9, risk: "High" },
-  { name: "Vikram Rao", stage: "Qualified", daysStale: 6, risk: "Medium" },
-  { name: "Sneha Iyer", stage: "AttemptedContact", daysStale: 4, risk: "Medium" },
-  { name: "Karan Malhotra", stage: "New", daysStale: 3, risk: "Low" },
-];
+// Stages at or beyond Qualified (Lost is excluded — it's an exit).
+const QUALIFIED_PLUS = new Set(["Qualified", "SiteVisitScheduled", "SiteVisitDone", "Negotiation", "Booked", "Registered"]);
+const CLOSED = new Set(["Booked", "Registered", "Lost"]);
 
-const mockDropout = [
-  { stage: "Leads → Qualified", dropoutPct: 68 },
-  { stage: "Qualified → Site Visit", dropoutPct: 62 },
-  { stage: "Site Visit → Booking", dropoutPct: 76 },
-];
+function rangeBounds(range, datasets) {
+  const now = Date.now();
+  if (range === "all") {
+    const times = datasets.flat().map((d) => new Date(d.created_at).getTime()).filter(Number.isFinite);
+    const start = times.length ? Math.min(...times) : now - 30 * DAY;
+    return { from: start, to: now, prevFrom: null };
+  }
+  if (range === "1") {
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    return { from: midnight.getTime(), to: now, prevFrom: midnight.getTime() - DAY };
+  }
+  const span = Number(range) * DAY;
+  return { from: now - span, to: now, prevFrom: now - 2 * span };
+}
 
-const mockCampaigns = [
-  { name: "Instagram Ads", leads: 420, bookings: 14, roi: 3.2 },
-  { name: "99acres", leads: 310, bookings: 9, roi: 2.1 },
-  { name: "MagicBricks", leads: 275, bookings: 8, roi: 1.9 },
-  { name: "Google Search", leads: 190, bookings: 5, roi: 1.4 },
-  { name: "Referral Program", leads: 89, bookings: 2, roi: 0.8 },
-];
+const inWindow = (items, from, to) => items.filter((d) => {
+  const t = new Date(d.created_at).getTime();
+  return t >= from && t <= to;
+});
 
-const mockGovernance = {
-  status: "Online",
-  safeMode: false,
-  approvalsPending: 7,
-  hardRulesBlockedToday: 3,
-};
+function change(cur, prev) {
+  if (prev == null || prev === 0) return null;
+  return (cur - prev) / prev;
+}
 
-const mockActivity = [
-  { time: "2 min ago", text: "Lead 'Priya Nair' moved to Qualified" },
-  { time: "14 min ago", text: "Site visit scheduled for 'Arjun Kapoor'" },
-  { time: "38 min ago", text: "Governance blocked outbound call outside TRAI hours" },
-  { time: "1 hr ago", text: "Campaign 'Instagram Ads' budget updated" },
-  { time: "2 hr ago", text: "Booking confirmed for 'Meera Pillai'" },
-];
+function series(items, from, to, bins = 12) {
+  const out = new Array(bins).fill(0);
+  const span = Math.max(to - from, 1);
+  items.forEach((d) => {
+    const t = new Date(d.created_at).getTime();
+    if (t < from || t > to) return;
+    out[Math.min(bins - 1, Math.floor(((t - from) / span) * bins))] += 1;
+  });
+  return out;
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
+}
 
 export default function Overview() {
+  const { notify } = useToast();
+  const [range, setRange] = useState("all");
+  const [data, setData] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFailed(false);
+    Promise.allSettled([listLeads(), listSiteVisits(), listBookings(), listCampaigns({}), getGovernanceSummary(), getAuditLog()]).then(
+      ([leads, visits, bookings, campaigns, summary, audit]) => {
+        if (cancelled) return;
+        const val = (r) => (r.status === "fulfilled" ? r.value : null);
+        if (!val(leads) && !val(visits) && !val(bookings)) {
+          setFailed(true);
+          return;
+        }
+        setData({
+          leads: val(leads) ?? [],
+          visits: val(visits) ?? [],
+          bookings: val(bookings) ?? [],
+          campaigns: val(campaigns) ?? [],
+          summary: val(summary),
+          audit: val(audit) ?? [],
+          governanceReachable: summary.status === "fulfilled",
+        });
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  const m = useMemo(() => {
+    if (!data) return null;
+    const { leads, visits, bookings } = data;
+    const { from, to, prevFrom } = rangeBounds(range, [leads, visits, bookings]);
+    const cur = {
+      leads: inWindow(leads, from, to),
+      visits: inWindow(visits, from, to),
+      bookings: inWindow(bookings, from, to),
+    };
+    cur.qualified = cur.leads.filter((l) => QUALIFIED_PLUS.has(l.customer_state?.stage));
+    let prev = null;
+    if (prevFrom != null) {
+      const pl = inWindow(leads, prevFrom, from - 1);
+      prev = {
+        leads: pl.length,
+        qualified: pl.filter((l) => QUALIFIED_PLUS.has(l.customer_state?.stage)).length,
+        visits: inWindow(visits, prevFrom, from - 1).length,
+        bookings: inWindow(bookings, prevFrom, from - 1).length,
+      };
+    }
+
+    const funnel = [
+      { label: "Leads", count: cur.leads.length },
+      { label: "Qualified", count: cur.qualified.length },
+      { label: "Site Visits", count: cur.visits.length },
+      { label: "Bookings", count: cur.bookings.length },
+    ];
+    const dropoff = funnel.slice(1).map((s, i) => {
+      const p = funnel[i];
+      return {
+        key: s.label,
+        label: `${p.label} → ${s.label}`,
+        dropPct: p.count > 0 ? Math.max(0, (1 - s.count / p.count) * 100) : null,
+        lost: p.count > 0 ? Math.max(0, p.count - s.count) : null,
+      };
+    });
+
+    // Churn risk is about current state, not the selected window.
+    const now = Date.now();
+    const risk = leads
+      .filter((l) => !CLOSED.has(l.customer_state?.stage))
+      .map((l) => {
+        const last = l.customer_state?.last_interaction_at ?? l.updated_at ?? l.created_at;
+        const stale = Math.floor((now - new Date(last).getTime()) / DAY);
+        return { lead: l, last, stale, risk: stale >= 7 ? "High" : stale >= 3 ? "Medium" : "Low" };
+      })
+      .sort((a, b) => b.stale - a.stale)
+      .slice(0, 6);
+
+    // Campaign performance from real lead/booking attribution.
+    const leadCampaign = new Map(leads.map((l) => [l.id, l.campaign_id]));
+    const campaignStats = new Map();
+    cur.leads.forEach((l) => {
+      const s = campaignStats.get(l.campaign_id) ?? { leads: 0, qualified: 0, bookings: 0 };
+      s.leads += 1;
+      if (QUALIFIED_PLUS.has(l.customer_state?.stage)) s.qualified += 1;
+      campaignStats.set(l.campaign_id, s);
+    });
+    cur.bookings.forEach((b) => {
+      const cid = leadCampaign.get(b.lead_id);
+      if (!cid) return;
+      const s = campaignStats.get(cid) ?? { leads: 0, qualified: 0, bookings: 0 };
+      s.bookings += 1;
+      campaignStats.set(cid, s);
+    });
+    const campaigns = data.campaigns
+      .map((c) => ({ ...c, stats: campaignStats.get(c.id) ?? { leads: 0, qualified: 0, bookings: 0 } }))
+      .filter((c) => c.stats.leads > 0 || c.stats.bookings > 0)
+      .sort((a, b) => b.stats.leads - a.stats.leads)
+      .slice(0, 5);
+
+    const periodLabel = range === "all" ? "all time" : range === "1" ? "vs yesterday" : `vs previous ${range} days`;
+
+    return {
+      kpis: [
+        { key: "leads", icon: Users, label: "Total Leads", value: cur.leads.length, change: change(cur.leads.length, prev?.leads), series: series(cur.leads, from, to), tone: "primary" },
+        { key: "qualified", icon: UserCheck, label: "Qualified Leads", value: cur.qualified.length, change: change(cur.qualified.length, prev?.qualified), series: series(cur.qualified, from, to), tone: "success" },
+        { key: "visits", icon: MapPin, label: "Site Visits", value: cur.visits.length, change: change(cur.visits.length, prev?.visits), series: series(cur.visits, from, to), tone: "violet" },
+        { key: "bookings", icon: KeyRound, label: "Bookings", value: cur.bookings.length, change: change(cur.bookings.length, prev?.bookings), series: series(cur.bookings, from, to), tone: "warning" },
+      ],
+      periodLabel,
+      funnel,
+      dropoff,
+      risk,
+      campaigns,
+    };
+  }, [data, range]);
+
+  const handleExport = useCallback(() => {
+    if (!m) return;
+    const rows = [
+      ["Estate360 overview export", new Date().toLocaleString()],
+      ["Range", RANGES.find((r) => r.value === range)?.label],
+      [],
+      ["Metric", "Value", "Change"],
+      ...m.kpis.map((k) => [k.label, k.value, k.change != null ? `${(k.change * 100).toFixed(1)}%` : ""]),
+      [],
+      ["Churn risk — lead", "Stage", "Last activity", "Stale days", "Risk"],
+      ...m.risk.map((r) => [r.lead.name, r.lead.customer_state?.stage, new Date(r.last).toLocaleString(), r.stale, r.risk]),
+    ];
+    downloadCsv(`estate360-overview-${new Date().toISOString().slice(0, 10)}.csv`, rows);
+    notify("Overview exported as CSV");
+  }, [m, range, notify]);
+
   return (
-    <motion.div
-      variants={staggerContainer}
-      initial="hidden"
-      animate="show"
-      className="max-w-6xl mx-auto px-6 py-8 space-y-6"
-    >
-      <motion.div variants={fadeUp} className="flex items-start justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-gray-900">Admin Overview</h1>
-          <p className="text-sm text-neutral mt-1">A real-time snapshot of leads, campaigns, and governance health.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-success/10 text-success">
-            <motion.span
-              className="w-1.5 h-1.5 rounded-full bg-success"
-              animate={{ opacity: [1, 0.4, 1] }}
-              transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-            />
-            Governance {mockGovernance.status}
-          </span>
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full bg-blue-50 text-primary">
-            {mockGovernance.approvalsPending} Approvals Pending
-          </span>
-        </div>
-      </motion.div>
+    <div className="page">
+      <PageHeader
+        eyebrow={`${greeting()}, Admin.`}
+        title="Overview"
+        description="Real-time snapshot of pipeline performance and governance health."
+        actions={
+          <>
+            <SegmentedControl options={RANGES} value={range} onChange={setRange} ariaLabel="Date range" size="sm" />
+            <button onClick={handleExport} disabled={!m} className="btn-secondary btn-sm h-9">
+              <Download size={14} /> Export
+            </button>
+          </>
+        }
+      />
 
-      <motion.div variants={staggerContainer} className="grid grid-cols-4 gap-4">
-        <KPICard icon="👥" label="Total Leads" value={mockKPIs.totalLeads} gradient="from-blue-500 to-primary" />
-        <KPICard icon="✓" label="Qualified Leads" value={mockKPIs.qualifiedLeads} gradient="from-emerald-500 to-success" />
-        <KPICard icon="🏠" label="Site Visits" value={mockKPIs.siteVisits} gradient="from-purple-500 to-info" />
-        <KPICard icon="📅" label="Bookings" value={mockKPIs.bookings} gradient="from-amber-500 to-warning" />
-      </motion.div>
+      {failed && (
+        <ErrorState description="Unable to load pipeline data. Check that the Estate360 API is running." onRetry={() => setReloadKey((k) => k + 1)} />
+      )}
 
-      <div className="grid grid-cols-2 gap-4">
-        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
-          <SectionHeader icon="📊" title="Lead Funnel" />
-          <div className="space-y-3 mt-4">
-            {mockFunnelStages.map((stage, i) => {
-              const prev = i > 0 ? mockFunnelStages[i - 1].count : stage.count;
-              const pct = Math.round((stage.count / mockFunnelStages[0].count) * 100);
-              return (
-                <div key={stage.label}>
-                  <div className="flex items-center justify-between text-sm mb-1">
-                    <span className="text-gray-700">{stage.label}</span>
-                    <span className="font-medium text-gray-900">{stage.count.toLocaleString()}</span>
-                  </div>
-                  <div className="w-full bg-gray-100 rounded-full h-2">
-                    <div className="bg-primary h-2 rounded-full" style={{ width: `${pct}%` }} />
-                  </div>
+      {!failed && !m && <OverviewSkeleton />}
+
+      {m && (
+        <motion.div key={range} variants={stagger(0.05)} initial="hidden" animate="show" className="space-y-5">
+          <motion.div variants={stagger(0.06)} className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+            {m.kpis.map(({ key, ...k }) => (
+              <MetricCard key={key} {...k} context={k.change != null ? m.periodLabel : range === "all" ? "All time" : "No prior-period data"} />
+            ))}
+          </motion.div>
+
+          <div className="grid lg:grid-cols-2 gap-5">
+            <SectionCard icon={Filter} title="Lead Funnel" subtitle="Stage counts and conversion between stages">
+              <FunnelChart stages={m.funnel} />
+            </SectionCard>
+            <SectionCard icon={TrendingDown} title="Stage Dropout Analysis" subtitle="Share that did not reach the next stage">
+              <DropoffList steps={m.dropoff} />
+            </SectionCard>
+          </div>
+
+          <div className="grid xl:grid-cols-3 gap-5">
+            <SectionCard
+              icon={Flame}
+              title="Churn Risk"
+              subtitle="Open leads ranked by days since last activity"
+              className="xl:col-span-2"
+              bodyClassName="pt-3"
+              actions={
+                <Link to="/leads" className="btn-ghost btn-sm">
+                  All leads <ArrowRight size={13} />
+                </Link>
+              }
+            >
+              <RiskTable rows={m.risk} />
+            </SectionCard>
+            <GovernancePanel summary={data.summary} reachable={data.governanceReachable} />
+          </div>
+
+          <div className="grid xl:grid-cols-3 gap-5">
+            <SectionCard icon={Megaphone} title="Campaign Performance" subtitle="Top campaigns by leads in this period" className="xl:col-span-2" bodyClassName="pt-3">
+              <CampaignTable rows={m.campaigns} />
+            </SectionCard>
+            <SectionCard
+              icon={Activity}
+              title="Recent Governance Decisions"
+              subtitle="Latest entries from the audit log"
+              actions={
+                <Link to="/governance/audit-log" className="btn-ghost btn-sm" aria-label="Open audit log">
+                  <ArrowRight size={13} />
+                </Link>
+              }
+            >
+              <ActivityFeed entries={data.audit} />
+            </SectionCard>
+          </div>
+        </motion.div>
+      )}
+    </div>
+  );
+}
+
+function RiskPill({ risk }) {
+  const cls = { High: "pill-danger", Medium: "pill-warning", Low: "pill-success" }[risk];
+  return <span className={cls}>{risk}</span>;
+}
+
+function RiskTable({ rows }) {
+  if (rows.length === 0) {
+    return <EmptyInline icon={UserCheck} text="No open leads at risk — every active lead has recent activity." />;
+  }
+  return (
+    <div className="table-wrap">
+      <table className="table-e">
+        <thead>
+          <tr>
+            <th>Lead</th>
+            <th>Stage</th>
+            <th>Last activity</th>
+            <th className="!text-right">Stale days</th>
+            <th>Risk</th>
+            <th className="sr-only">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ lead, last, stale, risk }) => (
+            <tr key={lead.id} className="group">
+              <td>
+                <div className="flex items-center gap-2.5 min-w-[140px]">
+                  <Avatar name={lead.name} />
+                  <span className="font-medium text-gray-900 truncate">{lead.name}</span>
                 </div>
-              );
-            })}
-          </div>
-        </motion.section>
-
-        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
-          <SectionHeader icon="⚠" title="Stage Dropout Analysis" />
-          <div className="space-y-3 mt-4">
-            {mockDropout.map((d) => (
-              <div key={d.stage} className="flex items-center justify-between text-sm">
-                <span className="text-gray-700">{d.stage}</span>
-                <span className="font-medium text-warning">{d.dropoutPct}% drop-off</span>
-              </div>
-            ))}
-          </div>
-        </motion.section>
-      </div>
-
-      <div className="grid grid-cols-3 gap-4">
-        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white col-span-2 hover:shadow-md transition-shadow">
-          <SectionHeader icon="🔥" title="Churn Risk" />
-          <table className="w-full text-sm mt-4 border-collapse">
-            <thead>
-              <tr className="text-left text-neutral border-b border-gray-100">
-                <th className="py-2 font-medium">Lead</th>
-                <th className="py-2 font-medium">Stage</th>
-                <th className="py-2 font-medium">Stale (days)</th>
-                <th className="py-2 font-medium">Risk</th>
-              </tr>
-            </thead>
-            <tbody>
-              {mockChurnRisk.map((lead) => (
-                <tr key={lead.name} className="border-b border-gray-50 last:border-b-0">
-                  <td className="py-2.5 text-gray-900">{lead.name}</td>
-                  <td className="py-2.5">
-                    <StatusBadge stage={lead.stage} />
-                  </td>
-                  <td className="py-2.5 text-neutral">{lead.daysStale}</td>
-                  <td className="py-2.5">
-                    <RiskBadge risk={lead.risk} />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </motion.section>
-
-        <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
-          <SectionHeader icon="🛡" title="Governance Engine Health" />
-          <div className="space-y-3 mt-4 text-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-neutral">Status</span>
-              <span className="font-medium text-success">{mockGovernance.status}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-neutral">Safe Mode</span>
-              <span className="font-medium text-gray-900">{mockGovernance.safeMode ? "Active" : "Inactive"}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-neutral">Approvals Pending</span>
-              <span className="font-medium text-gray-900">{mockGovernance.approvalsPending}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-neutral">Hard Rules Blocked Today</span>
-              <span className="font-medium text-danger">{mockGovernance.hardRulesBlockedToday}</span>
-            </div>
-          </div>
-        </motion.section>
-      </div>
-
-      <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
-        <SectionHeader icon="📣" title="Campaign Performance" />
-        <table className="w-full text-sm mt-4 border-collapse">
-          <thead>
-            <tr className="text-left text-neutral border-b border-gray-100">
-              <th className="py-2 font-medium">Campaign</th>
-              <th className="py-2 font-medium">Leads</th>
-              <th className="py-2 font-medium">Bookings</th>
-              <th className="py-2 font-medium">ROI</th>
+              </td>
+              <td>
+                <StatusBadge stage={lead.customer_state?.stage} />
+              </td>
+              <td className="text-neutral whitespace-nowrap">{formatRelativeTime(last)}</td>
+              <td className="text-right tabular-nums text-gray-900">{stale}</td>
+              <td>
+                <RiskPill risk={risk} />
+              </td>
+              <td className="text-right">
+                <Link to={`/leads/${lead.id}`} className="btn-ghost btn-sm opacity-70 group-hover:opacity-100 whitespace-nowrap">
+                  View lead <ArrowRight size={12} />
+                </Link>
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {mockCampaigns.map((c) => (
-              <tr key={c.name} className="border-b border-gray-50 last:border-b-0">
-                <td className="py-2.5 text-gray-900 font-medium">{c.name}</td>
-                <td className="py-2.5 text-neutral">{c.leads.toLocaleString()}</td>
-                <td className="py-2.5 text-neutral">{c.bookings}</td>
-                <td className="py-2.5">
-                  <ROIBadge roi={c.roi} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </motion.section>
-
-      <motion.section variants={fadeUp} className="border border-gray-200 rounded-xl p-5 bg-white hover:shadow-md transition-shadow">
-        <SectionHeader icon="🕐" title="Live Activity Feed" />
-        <ul className="space-y-3 mt-4">
-          {mockActivity.map((a, i) => (
-            <li key={i} className="flex items-start gap-3 text-sm">
-              <ActivityDot />
-              <div>
-                <p className="text-gray-900">{a.text}</p>
-                <p className="text-xs text-neutral mt-0.5">{a.time}</p>
-              </div>
-            </li>
           ))}
-        </ul>
-      </motion.section>
-    </motion.div>
+        </tbody>
+      </table>
+    </div>
   );
 }
 
-function KPICard({ icon, label, value, gradient }) {
+function GovernancePanel({ summary, reachable }) {
+  const status = reachable ? "online" : "offline";
+  const total = summary?.total_entries ?? 0;
+  const allowedRate = total > 0 ? summary.allowed_count / total : null;
+  const stats = [
+    { label: "Evaluations logged", value: summary?.total_entries },
+    { label: "Blocked actions", value: summary?.blocked_count, tone: "text-danger" },
+    { label: "Approvals pending", value: summary?.pending_human_approval_count, tone: "text-warning" },
+    { label: "Escalated", value: summary?.escalated_count },
+  ];
   return (
-    <motion.div
-      variants={fadeUp}
-      whileHover={{ y: -2 }}
-      className="border border-gray-200 rounded-xl p-4 bg-white flex items-center gap-3 hover:shadow-md transition-shadow"
+    <motion.section
+      variants={{ hidden: { opacity: 0, y: 12 }, show: { opacity: 1, y: 0 } }}
+      className="relative card overflow-hidden p-5"
     >
-      <span className={`w-10 h-10 rounded-lg bg-gradient-to-br ${gradient} text-white flex items-center justify-center text-lg shrink-0 shadow-sm`}>
-        {icon}
-      </span>
-      <div>
-        <p className="text-xs text-neutral">{label}</p>
-        <p className="text-xl font-semibold text-gray-900">
-          <AnimatedNumber value={value} />
-        </p>
+      <div className="absolute -top-20 -right-20 w-56 h-56 rounded-full bg-gradient-to-br from-primary/20 to-info/20 blur-3xl" aria-hidden="true" />
+      <div className="relative flex items-start justify-between">
+        <div className="flex items-center gap-3">
+          <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-primary to-info text-white flex items-center justify-center">
+            <ShieldCheck size={16} />
+          </span>
+          <div>
+            <h2 className="text-[15px] font-semibold text-gray-900">Governance Engine</h2>
+            <p className={`flex items-center gap-1.5 text-xs font-medium ${reachable ? "text-success" : "text-danger"}`}>
+              <StatusDot status={status} size={7} /> {reachable ? "Online" : "Offline"}
+            </p>
+          </div>
+        </div>
+        <Link to="/governance" className="btn-ghost btn-sm" aria-label="Open governance center">
+          <ArrowRight size={13} />
+        </Link>
       </div>
-    </motion.div>
+
+      <div className="relative mt-5 flex items-center gap-5">
+        <StatusRing
+          value={allowedRate}
+          status={status}
+          size={112}
+          stroke={9}
+          label={allowedRate != null ? `${Math.round(allowedRate * 100)}%` : "—"}
+          sublabel="allowed"
+        />
+        <dl className="flex-1 space-y-2.5 text-sm min-w-0">
+          {stats.map((s) => (
+            <div key={s.label} className="flex items-center justify-between gap-2">
+              <dt className="text-neutral truncate">{s.label}</dt>
+              <dd className={`font-semibold tabular-nums ${s.tone ?? "text-gray-900"}`}>{s.value != null ? s.value.toLocaleString() : "—"}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </motion.section>
   );
 }
 
-function RiskBadge({ risk }) {
-  const styles = {
-    High: "bg-danger/10 text-danger",
-    Medium: "bg-warning/10 text-warning",
-    Low: "bg-success/10 text-success",
-  };
+function CampaignTable({ rows }) {
+  if (rows.length === 0) return <EmptyInline icon={Megaphone} text="No campaign has produced leads in this period." />;
   return (
-    <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${styles[risk] ?? "bg-gray-100 text-gray-700"}`}>
-      {risk}
-    </span>
+    <div className="table-wrap">
+      <table className="table-e">
+        <thead>
+          <tr>
+            <th>Campaign</th>
+            <th className="!text-right">Leads</th>
+            <th className="!text-right">Qualified</th>
+            <th className="!text-right">Bookings</th>
+            <th className="!text-right">Spend</th>
+            <th className="!text-right">Cost / lead</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c) => (
+            <tr key={c.id}>
+              <td>
+                <Link to={`/campaigns/${c.id}`} className="font-medium text-gray-900 hover:text-primary transition-colors">
+                  {c.name}
+                </Link>
+                <p className="text-xs text-neutral">{c.channel ?? c.source_type}</p>
+              </td>
+              <td className="text-right tabular-nums">{c.stats.leads.toLocaleString()}</td>
+              <td className="text-right tabular-nums">{c.stats.qualified.toLocaleString()}</td>
+              <td className="text-right tabular-nums">{c.stats.bookings.toLocaleString()}</td>
+              <td className="text-right tabular-nums text-neutral">{formatCurrencyCompact(c.actual_spend)}</td>
+              <td className="text-right tabular-nums text-neutral">
+                {c.actual_spend != null && c.stats.leads > 0 ? formatCurrencyCompact(c.actual_spend / c.stats.leads) : "—"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
-function ROIBadge({ roi }) {
-  const positive = roi >= 1.5;
+function ActivityFeed({ entries }) {
+  const latest = [...entries].sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp)).slice(0, 6);
+  if (latest.length === 0) return <EmptyInline icon={Inbox} text="No governance decisions logged yet." />;
   return (
-    <span className={`text-xs font-medium ${positive ? "text-success" : "text-warning"}`}>
-      {roi.toFixed(1)}x
-    </span>
+    <ol className="relative space-y-4 before:absolute before:left-[5px] before:top-2 before:bottom-2 before:w-px before:bg-gray-200">
+      {latest.map((e) => (
+        <li key={e.id} className="relative pl-6">
+          <span
+            className={`absolute left-0 top-1.5 w-[11px] h-[11px] rounded-full border-2 border-surface ${
+              e.decision === "Allowed" ? "bg-success" : e.decision === "Blocked" ? "bg-danger" : "bg-warning"
+            }`}
+          />
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm text-gray-900 font-medium truncate">{e.action_type.replace(/_/g, " ")}</p>
+            <DecisionBadge decision={e.decision} />
+          </div>
+          <p className="text-xs text-neutral mt-0.5">
+            {e.proposed_by} · {formatRelativeTime(e.timestamp)}
+          </p>
+        </li>
+      ))}
+    </ol>
   );
 }
 
-function ActivityDot() {
-  return <span className="w-2 h-2 rounded-full bg-primary mt-1.5 shrink-0" />;
+function EmptyInline({ icon: Icon, text }) {
+  return (
+    <div className="flex flex-col items-center text-center py-8 px-4">
+      <span className="w-10 h-10 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center mb-3">
+        <Icon size={18} />
+      </span>
+      <p className="text-sm text-neutral max-w-xs">{text}</p>
+    </div>
+  );
 }
 
-function SectionHeader({ icon, title }) {
+function OverviewSkeleton() {
   return (
-    <h2 className="flex items-center gap-2 text-sm font-semibold text-gray-900">
-      <span className="text-primary text-xs">{icon}</span>
-      {title}
-    </h2>
+    <div className="space-y-5">
+      <KpiSkeletonGrid />
+      <div className="grid lg:grid-cols-2 gap-5">
+        {[0, 1].map((i) => (
+          <div key={i} className="card p-5 space-y-4">
+            <Skeleton className="h-4 w-36" />
+            {[0, 1, 2, 3].map((j) => (
+              <div key={j} className="space-y-2">
+                <Skeleton className="h-3 w-24" />
+                <Skeleton className="h-2.5 w-full rounded-full" />
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="card p-5 space-y-3">
+        <Skeleton className="h-4 w-28" />
+        {[0, 1, 2, 3, 4].map((j) => (
+          <Skeleton key={j} className="h-9 w-full" />
+        ))}
+      </div>
+    </div>
   );
 }

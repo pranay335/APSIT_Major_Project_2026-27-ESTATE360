@@ -1,22 +1,36 @@
 import { useEffect, useRef, useState } from "react";
-import { animate } from "framer-motion";
+import { animate, useInView, useReducedMotion } from "framer-motion";
 
-// Count-up animation for KPI numbers. Purely presentational — animates
-// FROM the previous rendered value TO the new one, so a live data refresh
-// re-animates too, not just the first mount.
-export default function AnimatedNumber({ value, formatter = (n) => Math.round(n).toLocaleString() }) {
-  const [display, setDisplay] = useState(value);
-  const prevValue = useRef(value);
+// Count-up for KPI numbers, driven by the real value passed in. Counts
+// 0 → value the first time it scrolls into view, then animates FROM the
+// previous value TO the new one on data refresh. Reduced-motion users get
+// the final number immediately.
+export default function AnimatedNumber({ value, formatter = (n) => Math.round(n).toLocaleString(), duration = 0.9 }) {
+  const reduceMotion = useReducedMotion();
+  const ref = useRef(null);
+  const inView = useInView(ref, { once: true, margin: "-40px" });
+  const [display, setDisplay] = useState(reduceMotion ? value : 0);
+  const prevValue = useRef(reduceMotion ? value : 0);
 
   useEffect(() => {
+    if (!inView) return;
+    if (reduceMotion) {
+      setDisplay(value);
+      prevValue.current = value;
+      return;
+    }
     const controls = animate(prevValue.current, value, {
-      duration: 0.6,
-      ease: "easeOut",
+      duration,
+      ease: [0.16, 1, 0.3, 1],
       onUpdate: (v) => setDisplay(v),
     });
     prevValue.current = value;
     return () => controls.stop();
-  }, [value]);
+  }, [value, inView, reduceMotion, duration]);
 
-  return <>{formatter(display)}</>;
+  return (
+    <span ref={ref} className="tabular-nums">
+      {formatter(display)}
+    </span>
+  );
 }

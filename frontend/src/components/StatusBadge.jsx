@@ -1,38 +1,26 @@
-// Status Badge component — UIUX_Design_V1.md §3.4. One color-coded style
-// with a small stage icon, label text changes per customerState.stage.
-const STAGE_STYLES = {
-  New: "bg-gray-100 text-gray-700",
-  AttemptedContact: "bg-gray-100 text-gray-700",
-  Connected: "bg-blue-100 text-blue-700",
-  Qualified: "bg-blue-100 text-blue-700",
-  SiteVisitScheduled: "bg-purple-100 text-purple-700",
-  SiteVisitDone: "bg-purple-100 text-purple-700",
-  Negotiation: "bg-warning/10 text-warning",
-  Booked: "bg-success/10 text-success",
-  Registered: "bg-success/10 text-success",
-  Lost: "bg-danger/10 text-danger",
-};
+import { humanizeStage } from "../utils/format";
 
-const STAGE_ICONS = {
-  New: "○",
-  AttemptedContact: "📞",
-  Connected: "🔗",
-  Qualified: "🎯",
-  SiteVisitScheduled: "📅",
-  SiteVisitDone: "✓",
-  Negotiation: "⚠",
-  Booked: "📋",
-  Registered: "👤",
-  Lost: "✕",
+// Status Badge component — UIUX_Design_V1.md §3.4. One pill style with a
+// colored dot; color groups the pipeline phase (early → visit → closing).
+const STAGE_STYLES = {
+  New: ["bg-gray-100 text-gray-700", "bg-gray-400"],
+  AttemptedContact: ["bg-gray-100 text-gray-700", "bg-gray-500"],
+  Connected: ["bg-primary/10 text-primary", "bg-primary"],
+  Qualified: ["bg-primary/10 text-primary", "bg-primary"],
+  SiteVisitScheduled: ["bg-info/10 text-info", "bg-info"],
+  SiteVisitDone: ["bg-info/10 text-info", "bg-info"],
+  Negotiation: ["bg-warning/10 text-warning", "bg-warning"],
+  Booked: ["bg-success/10 text-success", "bg-success"],
+  Registered: ["bg-success/10 text-success", "bg-success"],
+  Lost: ["bg-danger/10 text-danger", "bg-danger"],
 };
 
 export default function StatusBadge({ stage }) {
-  const style = STAGE_STYLES[stage] ?? "bg-gray-100 text-gray-700";
-  const icon = STAGE_ICONS[stage];
+  const [style, dot] = STAGE_STYLES[stage] ?? ["bg-gray-100 text-gray-700", "bg-gray-400"];
   return (
-    <span className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded ${style}`}>
-      {icon && <span className="text-[10px]">{icon}</span>}
-      {stage}
+    <span className={`pill ${style}`}>
+      <span className={`w-1.5 h-1.5 rounded-full ${dot}`} />
+      {humanizeStage(stage)}
     </span>
   );
 }
