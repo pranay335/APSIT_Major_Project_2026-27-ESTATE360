@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     # LLM providers
     estate360_anthropic_api_key: str = ""
     estate360_openai_api_key: str = ""
+    estate360_groq_api_key: str = ""
 
     # Voice AI
     estate360_deepgram_api_key: str = ""
