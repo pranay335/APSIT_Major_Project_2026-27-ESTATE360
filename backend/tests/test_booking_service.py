@@ -54,8 +54,9 @@ async def _make_deal_at_negotiation(db):
     lead = await create_lead(db, LeadCreate(name="Ravi Sharma", phone=phone, campaign_id=child.id, channel="webform"))
     deal = await get_or_create_deal(db, lead.id)
     await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_SCHEDULED))
-    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_DONE))
-    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.NEGOTIATION))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_COMPLETED))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_SENT))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_APPROVED))
 
     project = await create_project(db, PropertyProjectCreate(name="Estate360 Heights", location="Thane West", rera_registration_number="P51700012345"))
     unit = await create_unit(db, PropertyUnitCreate(project_id=project.id, unit_number="A-101", carpet_area=650, configuration=Configuration.TWO_BHK, base_price=7500000))

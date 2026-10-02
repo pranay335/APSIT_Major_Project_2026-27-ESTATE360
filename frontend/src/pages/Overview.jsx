@@ -35,6 +35,7 @@ import StatusBadge from "../components/StatusBadge";
 import DecisionBadge from "../components/DecisionBadge";
 import { stagger } from "../components/animations/motion";
 import { downloadCsv, formatCurrencyCompact, formatRelativeTime } from "../utils/format";
+import { CLOSED_STAGES, QUALIFIED_OR_BEYOND } from "../config/leadStages";
 
 // Admin Overview — every number here is derived from the live API
 // (leads, site visits, bookings, campaigns, governance). Nothing is mocked.
@@ -49,8 +50,8 @@ const RANGES = [
 ];
 
 // Stages at or beyond Qualified (Lost is excluded — it's an exit).
-const QUALIFIED_PLUS = new Set(["Qualified", "SiteVisitScheduled", "SiteVisitDone", "Negotiation", "Booked", "Registered"]);
-const CLOSED = new Set(["Booked", "Registered", "Lost"]);
+const QUALIFIED_PLUS = QUALIFIED_OR_BEYOND;
+const CLOSED = CLOSED_STAGES;
 
 function rangeBounds(range, datasets) {
   const now = Date.now();

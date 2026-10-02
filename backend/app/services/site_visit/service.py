@@ -131,7 +131,7 @@ async def mark_attendance(db: AsyncIOMotorDatabase, visit_id: str, attended: boo
         # stage alone rather than erroring on a redundant call.
         try:
             await update_deal_stage(
-                db, str(doc["deal_id"]), DealStageUpdate(stage=LeadStage.SITE_VISIT_DONE, actor="system")
+                db, str(doc["deal_id"]), DealStageUpdate(stage=LeadStage.SITE_VISIT_COMPLETED, actor="system")
             )
         except InvalidDealStageTransitionError:
             pass

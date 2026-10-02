@@ -74,10 +74,10 @@ async def test_qualification_run_recomputes_win_probability_on_stage_advance(db)
     lead = await create_lead(db, LeadCreate(name="Ravi Sharma", phone="9876543210", campaign_id=campaign_id, channel="webform"))
     await update_consent(db, lead.id, ConsentUpdate(channel=ConsentChannelName.CALL, granted=True))
 
-    await run_qualification_agent(db, lead.id, now=WITHIN_HOURS)  # New -> AttemptedContact
+    await run_qualification_agent(db, lead.id, now=WITHIN_HOURS)  # New -> ContactAttempted
 
     updated = await get_lead(db, lead.id)
-    assert updated["win_probability"] == 8  # STAGE_WIN_PROBABILITY[AttemptedContact]
+    assert updated["win_probability"] == 8  # STAGE_WIN_PROBABILITY[ContactAttempted]
 
 
 async def test_site_visit_feedback_adjusts_lead_win_probability(db):
@@ -90,7 +90,7 @@ async def test_site_visit_feedback_adjusts_lead_win_probability(db):
     await log_feedback(db, visit.id, VisitFeedback(sentiment="positive", interest_level="high"))
 
     updated = await get_lead(db, lead.id)
-    # SiteVisitDone base (45) + high-interest adjustment (+15)
+    # SiteVisitCompleted base (45) + high-interest adjustment (+15)
     assert updated["win_probability"] == 60
 
 

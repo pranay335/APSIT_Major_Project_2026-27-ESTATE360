@@ -39,6 +39,11 @@ class QuotationApprove(BaseModel):
     approver_id: str
 
 
+class QuotationAccept(BaseModel):
+    """POST /quotations/{id}/accept — the buyer approved the quotation we sent."""
+    actor: str = "Manual"
+
+
 class QuotationOut(BaseModel):
     id: str
     deal_id: str

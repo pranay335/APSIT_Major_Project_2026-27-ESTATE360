@@ -27,12 +27,10 @@ import Avatar from "../components/ui/Avatar";
 import { useToast } from "../components/ui/Toast";
 import { EmptyState, ErrorState, TableSkeleton } from "../components/ui/States";
 import { downloadCsv, formatRelativeTime, humanizeStage } from "../utils/format";
+import { ALL_STAGES, CLOSED_STAGES } from "../config/leadStages";
 
-const STAGES = [
-  "New", "AttemptedContact", "Connected", "Qualified", "SiteVisitScheduled",
-  "SiteVisitDone", "Negotiation", "Booked", "Registered", "Lost",
-];
-const CLOSED = new Set(["Booked", "Registered", "Lost"]);
+const STAGES = ALL_STAGES;
+const CLOSED = CLOSED_STAGES;
 const PAGE_SIZE = 14;
 const DAY = 86_400_000;
 

@@ -40,6 +40,14 @@ async def test_full_campaign_governed_lifecycle_via_api(client):
     bad = await client.post(f"/api/v1/campaigns/{child_id}/status", json={"status": "active"})
     assert bad.status_code == 400
 
+    # A child can't enter approval until its parent has been approved.
+    blocked = await client.post(f"/api/v1/campaigns/{child_id}/submit-for-approval", json={"actor": "Rahul"})
+    assert blocked.status_code == 400
+    assert blocked.json()["detail"]["error"]["code"] == "parent_not_approved"
+
+    assert (await client.post(f"/api/v1/campaigns/{parent_id}/submit-for-approval", json={"actor": "Rahul"})).status_code == 200
+    assert (await client.post(f"/api/v1/campaigns/{parent_id}/approve", json={"actor": "Manager", "comment": "go"})).status_code == 200
+
     submit = await client.post(f"/api/v1/campaigns/{child_id}/submit-for-approval", json={"actor": "Rahul"})
     assert submit.status_code == 200
     assert submit.json()["status"] == "pending_approval"

@@ -63,7 +63,7 @@ async def test_site_visit_lifecycle_via_api(client):
     assert attendance_resp.json()["attended"] is True
 
     deal_after = await client.get(f"/api/v1/deals/{deal_id}")
-    assert deal_after.json()["stage"] == "SiteVisitDone"
+    assert deal_after.json()["stage"] == "SiteVisitCompleted"
 
     feedback_resp = await client.patch(f"/api/v1/site-visits/{visit_id}/feedback", json={
         "feedback": {"sentiment": "positive", "interest_level": "high", "objections_raised": []},

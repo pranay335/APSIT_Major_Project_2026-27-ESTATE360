@@ -14,9 +14,11 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.agent_runtime.matching import find_matching_units
 from app.services.agent_runtime.schemas import CallOutcome, CallRecord, MatchedUnit, NBAAction
+from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.deal.service import get_or_create_deal
 from app.services.governance.schemas import ActionType, Decision, GovernanceCheckRequest
 from app.services.governance.service import evaluate
+from app.services.lead.lifecycle import set_lead_stage
 from app.services.lead.schemas import LeadStage
 from app.services.lead.service import LeadNotFoundError, get_lead, recompute_scores
 
@@ -24,15 +26,19 @@ from app.services.lead.service import LeadNotFoundError, get_lead, recompute_sco
 # past Qualified (site visit scheduled/done, negotiation, booked,
 # registered, lost) is not re-qualified by this agent — that belongs to
 # Site Visit / Follow-Up / Quotation agents, none of which exist yet.
-_QUALIFIABLE_STAGES = {LeadStage.NEW, LeadStage.ATTEMPTED_CONTACT, LeadStage.CONNECTED}
+_QUALIFIABLE_STAGES = {
+    LeadStage.NEW, LeadStage.CONTACT_ATTEMPTED, LeadStage.CONTACTED, LeadStage.NURTURING,
+}
 
 # Deterministic per-call stage progression — a placeholder for the real
 # LLM-driven qualification dialogue (Agent_Architecture_V1.md §3.2), which
 # needs a configured LLM + voice pipeline (Sprint 6) to actually exist.
+# A Nurturing lead that gets a call goes back to Contacted (re-engaged).
 _NEXT_STAGE = {
-    LeadStage.NEW: LeadStage.ATTEMPTED_CONTACT,
-    LeadStage.ATTEMPTED_CONTACT: LeadStage.CONNECTED,
-    LeadStage.CONNECTED: LeadStage.QUALIFIED,
+    LeadStage.NEW: LeadStage.CONTACT_ATTEMPTED,
+    LeadStage.CONTACT_ATTEMPTED: LeadStage.CONTACTED,
+    LeadStage.CONTACTED: LeadStage.QUALIFIED,
+    LeadStage.NURTURING: LeadStage.CONTACTED,
 }
 
 
@@ -102,15 +108,8 @@ async def run_qualification_agent(
         disclosure_confirmed = True
         next_stage = _NEXT_STAGE.get(LeadStage(lead_doc["customer_state"]["stage"]))
         if next_stage:
-            await db.leads.update_one(
-                {"_id": ObjectId(lead_id)},
-                {
-                    "$set": {
-                        "customer_state.stage": next_stage.value,
-                        "customer_state.last_interaction_at": ended_at,
-                        "updated_at": ended_at,
-                    }
-                },
+            await set_lead_stage(
+                db, lead_id, next_stage, reason="Qualification call completed", actor="QualificationAgent", now=ended_at
             )
 
     # PROPERTY_MATCH_CALL — Agent_Architecture_V1.md §3.2: invoked
@@ -161,6 +160,30 @@ async def get_matches_for_lead(db: AsyncIOMotorDatabase, lead_id: str) -> list[M
     if not lead_doc:
         raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
     return await find_matching_units(db, lead_doc)
+
+
+async def attach_matched_units(db: AsyncIOMotorDatabase, lead_id: str) -> bool:
+    """When preferences are captured or changed after a Deal already exists,
+    attach the inventory that now fits as the Deal's units of interest (only
+    if it has none yet — a unit already chosen is never overwritten). Needed
+    to raise a quotation or booking. No stage change: matching real
+    inventory isn't a lifecycle stage. Returns True if units were attached."""
+    lead_doc = await get_lead(db, lead_id)
+    if not lead_doc:
+        return False
+    deal = await db.deals.find_one(
+        {"lead_id": ObjectId(lead_id), "stage": {"$nin": [s.value for s in TERMINAL_DEAL_STAGES]}}
+    )
+    if not deal or deal.get("units_of_interest"):
+        return False
+    matches = await find_matching_units(db, lead_doc)
+    if not matches:
+        return False
+    await db.deals.update_one(
+        {"_id": deal["_id"]},
+        {"$set": {"units_of_interest": [m.unit_id for m in matches], "updated_at": datetime.now(timezone.utc)}},
+    )
+    return True
 
 
 async def list_call_records(db: AsyncIOMotorDatabase, lead_id: str) -> list[CallRecord]:

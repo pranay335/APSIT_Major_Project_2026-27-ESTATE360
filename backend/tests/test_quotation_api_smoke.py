@@ -39,7 +39,7 @@ async def _make_deal_and_unit_at_site_visit_done(client) -> tuple[str, str, str]
     deal_id = (await client.get("/api/v1/deals", params={"lead_id": lead_id})).json()[0]["id"]
 
     await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitScheduled"})
-    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitDone"})
+    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitCompleted"})
 
     project_resp = await client.post("/api/v1/property-projects", json={
         "name": "Estate360 Heights", "location": "Thane West", "rera_registration_number": "P51700012345",
@@ -63,7 +63,7 @@ async def test_quotation_lifecycle_via_api(client):
     assert quotation["human_approval_required"] is False
 
     deal_after = await client.get(f"/api/v1/deals/{deal_id}")
-    assert deal_after.json()["stage"] == "Negotiation"
+    assert deal_after.json()["stage"] == "QuotationSent"
 
     dispatch_resp = await client.post(f"/api/v1/quotations/{quotation['id']}/dispatch")
     assert dispatch_resp.status_code == 200
@@ -71,6 +71,12 @@ async def test_quotation_lifecycle_via_api(client):
 
     list_resp = await client.get("/api/v1/quotations", params={"deal_id": deal_id})
     assert len(list_resp.json()) == 1
+
+    # The buyer approving the sent quotation moves the deal to Quotation Approved.
+    accept_resp = await client.post(f"/api/v1/quotations/{quotation['id']}/accept", json={})
+    assert accept_resp.status_code == 200
+    assert accept_resp.json()["status"] == "Accepted"
+    assert (await client.get(f"/api/v1/deals/{deal_id}")).json()["stage"] == "QuotationApproved"
 
 
 async def test_high_discount_quotation_blocks_dispatch_until_approved_via_api(client):
@@ -86,6 +92,11 @@ async def test_high_discount_quotation_blocks_dispatch_until_approved_via_api(cl
     blocked = await client.post(f"/api/v1/quotations/{quotation['id']}/dispatch")
     assert blocked.status_code == 423
     assert blocked.json()["detail"]["error"]["code"] == "governance_blocked"
+
+    # A quotation that hasn't been sent can't be approved by the buyer.
+    not_sent = await client.post(f"/api/v1/quotations/{quotation['id']}/accept", json={})
+    assert not_sent.status_code == 400
+    assert not_sent.json()["detail"]["error"]["code"] == "not_sent"
 
     approve_resp = await client.post(f"/api/v1/quotations/{quotation['id']}/approve", json={"approver_id": "Manager"})
     assert approve_resp.status_code == 200

@@ -5,8 +5,20 @@ from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
-from app.services.agent_runtime.service import run_qualification_agent
-from app.services.lead.schemas import ConsentUpdate, LeadOut, LeadCreate, PreferencesUpdate, PreLeadCreate, PreLeadOut
+from app.services.agent_runtime.service import attach_matched_units, run_qualification_agent
+from app.services.deal.service import DealStageBlockedByGovernanceError, InvalidDealStageTransitionError
+from app.services.lead.lifecycle import list_stage_events
+from app.services.lead.schemas import (
+    ConsentUpdate,
+    LeadCreate,
+    LeadOut,
+    PreferencesUpdate,
+    PreLeadCreate,
+    PreLeadOut,
+    StageChange,
+    StageEventOut,
+)
+from app.services.lead.stage_actions import InvalidStageTransitionError, change_lead_stage
 from app.services.lead.service import (
     InvalidCampaignError,
     LeadNotFoundError,
@@ -82,9 +94,40 @@ async def patch_consent(lead_id: str, payload: ConsentUpdate, db: AsyncIOMotorDa
 @router.patch("/{lead_id}/preferences", response_model=LeadOut)
 async def patch_preferences(lead_id: str, payload: PreferencesUpdate, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:
-        return await update_preferences(db, lead_id, payload)
+        lead = await update_preferences(db, lead_id, payload)
     except LeadNotFoundError as e:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+    # Newly captured preferences may now fit real inventory — attach it to
+    # the lead's open deal so a quotation or booking can reference a unit.
+    await attach_matched_units(db, lead_id)
+    return lead
+
+
+@router.post("/{lead_id}/stage", response_model=LeadOut)
+async def post_lead_stage(lead_id: str, payload: StageChange, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Manual lifecycle move (e.g. to Nurturing or Lost). A lead with an open
+    Deal moves through the Deal so the two never disagree."""
+    try:
+        return to_out(await change_lead_stage(db, lead_id, payload.stage, actor=payload.actor))
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+    except (InvalidStageTransitionError, InvalidDealStageTransitionError) as e:
+        raise HTTPException(status_code=400, detail={"error": {"code": "invalid_transition", "message": str(e)}})
+    except DealStageBlockedByGovernanceError as e:
+        raise HTTPException(status_code=423, detail={"error": {"code": "governance_blocked", "message": str(e)}})
+
+
+@router.get("/{lead_id}/stage-history", response_model=list[StageEventOut])
+async def get_stage_history(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    if not await get_lead(db, lead_id):
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "Lead not found"}})
+    return [
+        StageEventOut(
+            id=str(e["_id"]), lead_id=str(e["lead_id"]), from_stage=e["from_stage"], to_stage=e["to_stage"],
+            reason=e["reason"], actor=e["actor"], at=e["at"],
+        )
+        for e in await list_stage_events(db, lead_id)
+    ]
 
 
 @router.get("/{lead_id}/pre-leads", response_model=list[PreLeadOut])

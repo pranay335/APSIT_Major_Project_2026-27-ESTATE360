@@ -15,6 +15,7 @@ from app.services.deal.schemas import ALLOWED_DEAL_STAGE_TRANSITIONS, TERMINAL_D
 from app.services.governance.schemas import ActionType, Decision, GovernanceCheckRequest
 from app.services.governance.service import evaluate
 from app.services.knowledge.schemas import AvailabilityStatus
+from app.services.lead.lifecycle import set_lead_stage
 from app.services.lead.schemas import LeadStage
 from app.services.lead.scoring import compute_win_probability
 from app.services.lead.service import recompute_scores
@@ -41,7 +42,7 @@ async def get_or_create_deal(
 ) -> DealOut:
     """Idempotent only with respect to an OPEN Deal — Database_Design_V1.md's
     relationship diagram models Lead:Deal as 1-to-many ("Lead 1───* Deal"),
-    so a Lead whose only Deal is Lost or Registered gets a genuinely new
+    so a Lead whose only Deal is Lost or Won gets a genuinely new
     one here (re-engagement, or a repeat buyer), rather than resurrecting
     a closed Deal forever."""
     existing = await db.deals.find_one(
@@ -123,11 +124,13 @@ async def update_deal_stage(db: AsyncIOMotorDatabase, deal_id: str, payload: Dea
             f"Cannot transition Deal from {current_stage.value!r} to {target_stage.value!r}"
         )
 
-    # FR-GOV-008 — a >₹1Cr deal moving into Negotiation is governance-gated.
+    # FR-GOV-008 — a >₹1Cr deal reaching the commercial stage (a quotation
+    # going out to the buyer) is governance-gated and needs manager review.
     # This is real wiring of an already-tested rule
     # (governance/rules.py:check_high_value_deal) that had no live caller
-    # until now.
-    if target_stage == LeadStage.NEGOTIATION and doc.get("deal_value"):
+    # until now. Later stages (Quotation Approved, Booked) aren't re-gated.
+    enters_commercial_stage = target_stage == LeadStage.QUOTATION_SENT
+    if enters_commercial_stage and doc.get("deal_value"):
         decision = await evaluate(
             db,
             GovernanceCheckRequest(
@@ -156,10 +159,10 @@ async def update_deal_stage(db: AsyncIOMotorDatabase, deal_id: str, payload: Dea
     # from Qualified onward" — a Deal stage change IS a Lead stage change,
     # not a separately-tracked pipeline. Without this, a Lead's own badge
     # (Lead List/Detail) would freeze at "Qualified" forever even once the
-    # Deal reaches Booked/Registered.
-    await db.leads.update_one(
-        {"_id": doc["lead_id"]},
-        {"$set": {"customer_state.stage": target_stage.value, "customer_state.last_interaction_at": now, "updated_at": now}},
+    # Deal reaches Booked/Won.
+    await set_lead_stage(
+        db, doc["lead_id"], target_stage,
+        reason=f"Deal moved {current_stage.value} → {target_stage.value}", actor=payload.actor, now=now,
     )
     await recompute_scores(db, str(doc["lead_id"]))
 

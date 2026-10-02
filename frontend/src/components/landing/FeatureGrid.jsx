@@ -10,7 +10,7 @@ const FEATURES = [
   { icon: Users, title: "Lead Pipeline", desc: "Automatic deduplication, per-channel consent, and a deterministic Lead Score & Win Probability.", Viz: FunnelViz },
   { icon: ShieldCheck, title: "Governance Engine", desc: "DNC, calling-hours, consent, DLT, discount-threshold, and high-value-deal rules — enforced, not optional.", Viz: ShieldViz },
   { icon: Building2, title: "Property Matching", desc: "Structured attribute matching against real inventory — configuration, budget, and location fit.", Viz: PropertyViz },
-  { icon: Handshake, title: "Deal Pipeline", desc: "Qualified → Site Visit → Negotiation → Booked → Registered, every stage transition governed and audited.", Viz: TimelineViz },
+  { icon: Handshake, title: "Deal Pipeline", desc: "Qualified → Site Visit → Quotation Sent → Quotation Approved → Booked → Won, every stage transition governed and audited.", Viz: TimelineViz },
   { icon: FileCheck2, title: "Quotations & Booking", desc: "Versioned quotations with discount approval workflows, real payment schedules, and a mandatory human dispatch gate.", Viz: DocumentViz },
 ];
 

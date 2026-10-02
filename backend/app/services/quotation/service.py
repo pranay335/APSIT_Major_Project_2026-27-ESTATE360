@@ -43,6 +43,22 @@ class QuotationDispatchBlockedError(ValueError):
     pattern used for Deal stage changes and Site Visit bookings."""
 
 
+class QuotationNotSentError(ValueError):
+    """Raised when the buyer's approval is recorded for a Quotation that
+    hasn't actually been sent to them."""
+
+
+async def _move_deal(db: AsyncIOMotorDatabase, deal_id: str, stage: LeadStage, actor: str) -> None:
+    """Move the Deal to `stage` as a side effect of a quotation event.
+    Best-effort: a deal that's already there, has moved on, or is held back by
+    the high-value governance gate must not stop the quotation action itself
+    from succeeding."""
+    try:
+        await update_deal_stage(db, deal_id, DealStageUpdate(stage=stage, actor=actor))
+    except (InvalidDealStageTransitionError, DealStageBlockedByGovernanceError):
+        pass
+
+
 async def create_quotation(db: AsyncIOMotorDatabase, payload: QuotationCreate) -> QuotationOut:
     if not await get_lead(db, payload.lead_id):
         raise LeadNotFoundError(f"Lead {payload.lead_id!r} does not exist")
@@ -100,16 +116,12 @@ async def create_quotation(db: AsyncIOMotorDatabase, payload: QuotationCreate) -
     result = await db.quotations.insert_one(doc)
     doc["_id"] = result.inserted_id
 
-    # A quotation being drafted — approved or not — is the start of
-    # Negotiation. Best-effort: a redundant re-quote, or a Deal separately
-    # blocked by the high-value gate, must not stop the Quotation itself
-    # from being created and returned.
-    try:
-        await update_deal_stage(
-            db, payload.deal_id, DealStageUpdate(stage=LeadStage.NEGOTIATION, actor=payload.proposed_by)
-        )
-    except (InvalidDealStageTransitionError, DealStageBlockedByGovernanceError):
-        pass
+    # The Deal reaches "Quotation Sent" when a quotation actually goes out —
+    # immediately here if no manager approval is needed; otherwise later, when
+    # the discount is approved (approve_quotation) — never for a draft that's
+    # still waiting on a manager.
+    if not human_approval_required:
+        await _move_deal(db, payload.deal_id, LeadStage.QUOTATION_SENT, payload.proposed_by)
 
     return _to_out(doc)
 
@@ -164,6 +176,9 @@ async def approve_quotation(db: AsyncIOMotorDatabase, quotation_id: str, approve
         approval_decision=f"Discount {doc['discount_pct']}% approved for Quotation {quotation_id}",
     )
 
+    # Approval clears it to go out, and it was sent just above.
+    await _move_deal(db, str(doc["deal_id"]), LeadStage.QUOTATION_SENT, approver_id)
+
     updated = await db.quotations.find_one({"_id": doc["_id"]})
     return _to_out(updated)
 
@@ -187,6 +202,32 @@ async def dispatch_quotation(db: AsyncIOMotorDatabase, quotation_id: str) -> Quo
     await db.quotations.update_one(
         {"_id": doc["_id"]}, {"$set": {"status": QuotationStatus.SENT.value, "sent_at": now, "updated_at": now}}
     )
+    await _move_deal(db, str(doc["deal_id"]), LeadStage.QUOTATION_SENT, "system")
+    updated = await db.quotations.find_one({"_id": doc["_id"]})
+    return _to_out(updated)
+
+
+async def accept_quotation(db: AsyncIOMotorDatabase, quotation_id: str, actor: str = "Manual") -> QuotationOut:
+    """The buyer approved the quotation we sent. Marks it Accepted and moves
+    the Deal to Quotation Approved — the step that unlocks booking. Only a
+    quotation that has actually been sent can be approved; approving twice is
+    harmless."""
+    doc = await db.quotations.find_one({"_id": ObjectId(quotation_id)})
+    if not doc:
+        raise QuotationNotFoundError(f"Quotation {quotation_id!r} does not exist")
+    if doc["status"] == QuotationStatus.ACCEPTED.value:
+        return _to_out(doc)
+    if doc["status"] != QuotationStatus.SENT.value:
+        raise QuotationNotSentError(
+            f"Quotation {quotation_id!r} is {doc['status']} — it must be sent to the buyer before they can approve it"
+        )
+
+    now = datetime.now(timezone.utc)
+    await db.quotations.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {"status": QuotationStatus.ACCEPTED.value, "buyer_response": "approved", "updated_at": now}},
+    )
+    await _move_deal(db, str(doc["deal_id"]), LeadStage.QUOTATION_APPROVED, actor)
     updated = await db.quotations.find_one({"_id": doc["_id"]})
     return _to_out(updated)
 

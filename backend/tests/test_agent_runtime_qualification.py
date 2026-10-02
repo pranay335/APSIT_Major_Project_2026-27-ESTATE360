@@ -6,6 +6,7 @@ injected `now` for deterministic calling-hours checks).
 from datetime import date, datetime, timezone
 
 import pytest
+from bson import ObjectId
 from mongomock_motor import AsyncMongoMockClient
 
 from app.services.agent_runtime.schemas import CallOutcome, NBAAction
@@ -62,7 +63,7 @@ def test_decide_next_best_action_is_qualify_for_a_new_lead():
 
 
 def test_decide_next_best_action_is_no_action_for_a_booked_lead():
-    """Booked/Registered/Lost leads are past qualification — this slice has
+    """Booked/Won/Lost leads are past qualification — this slice has
     no agent that acts on them, so it must say so honestly rather than
     re-qualifying a closed deal."""
     lead_doc = {"customer_state": {"stage": LeadStage.BOOKED.value}}
@@ -97,7 +98,7 @@ async def test_qualification_completes_and_advances_stage_when_consented(db):
     assert record.mocked is True
 
     lead_doc = await get_lead(db, lead_id)
-    assert lead_doc["customer_state"]["stage"] == LeadStage.ATTEMPTED_CONTACT.value
+    assert lead_doc["customer_state"]["stage"] == LeadStage.CONTACT_ATTEMPTED.value
 
 
 async def test_qualification_blocked_for_dnc_listed_number_even_with_consent(db):
@@ -170,7 +171,7 @@ async def test_blocked_call_never_attaches_matched_units(db):
 
 async def test_reaching_qualified_stage_auto_creates_a_deal_seeded_with_matched_units(db):
     """"Created when a Lead reaches Qualified" (Database_Design_V1.md
-    §4.4) — three completed calls (New -> AttemptedContact -> Connected ->
+    §4.4) — three completed calls (New -> ContactAttempted -> Contacted ->
     Qualified) must produce exactly one Deal, seeded with whatever the
     Property Matching Agent shortlisted on the qualifying call."""
     lead_id = await _make_lead(db)
@@ -183,13 +184,13 @@ async def test_reaching_qualified_stage_auto_creates_a_deal_seeded_with_matched_
 
     assert await get_deal_for_lead(db, lead_id) is None
 
-    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # New -> AttemptedContact
+    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # New -> ContactAttempted
     assert await get_deal_for_lead(db, lead_id) is None
 
-    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # AttemptedContact -> Connected
+    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # ContactAttempted -> Contacted
     assert await get_deal_for_lead(db, lead_id) is None
 
-    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # Connected -> Qualified
+    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)  # Contacted -> Qualified
 
     deal = await get_deal_for_lead(db, lead_id)
     assert deal is not None
@@ -198,3 +199,27 @@ async def test_reaching_qualified_stage_auto_creates_a_deal_seeded_with_matched_
 
     lead_doc = await get_lead(db, lead_id)
     assert lead_doc["customer_state"]["stage"] == LeadStage.QUALIFIED.value
+
+
+async def test_qualified_lead_with_no_matching_inventory_has_no_units_of_interest(db):
+    lead_id = await _make_lead(db)
+    await update_consent(db, lead_id, ConsentUpdate(channel=ConsentChannelName.CALL, granted=True))
+    await update_preferences(db, lead_id, PreferencesUpdate(budget_max=1000000, configuration_preference=Configuration.THREE_BHK))
+
+    for _ in range(3):
+        await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)
+
+    lead_doc = await get_lead(db, lead_id)
+    assert lead_doc["customer_state"]["stage"] == LeadStage.QUALIFIED.value
+    deal = await get_deal_for_lead(db, lead_id)
+    assert deal.stage == LeadStage.QUALIFIED and deal.units_of_interest == []
+
+
+async def test_stage_changes_by_the_agent_are_recorded_in_the_history(db):
+    lead_id = await _make_lead(db)
+    await update_consent(db, lead_id, ConsentUpdate(channel=ConsentChannelName.CALL, granted=True))
+    await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)
+
+    events = await db.lead_stage_events.find({"lead_id": ObjectId(lead_id)}).to_list(length=None)
+    assert [(e["from_stage"], e["to_stage"]) for e in events] == [("New", "ContactAttempted")]
+    assert events[0]["actor"] == "QualificationAgent"

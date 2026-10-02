@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Activity, ArrowLeftRight, ArrowRight, BarChart3, CalendarCheck, CheckCircle2, ChevronRight, Clock, CreditCard, Eye, Filter, Globe, Handshake, IndianRupee, Info, LayoutGrid, Link2, MapPin, Megaphone, MessageSquare, MoreHorizontal, Send, ShieldCheck, Shuffle, Target, TrendingUp, UserRound, Users, XCircle } from "lucide-react";
 import Tabs from "../components/ui/Tabs";
+import SpendEditor from "../components/campaign/SpendEditor";
 import { DetailPageSkeleton as CampaignDetailSkeleton, ErrorState, InlineError } from "../components/ui/States";
 import {
   approveCampaign,
@@ -159,6 +160,9 @@ export default function ChildCampaignDetail() {
   if (!campaign || !performance) return <CampaignDetailSkeleton />;
 
   const isChild = campaign.type === "child";
+  // A child can only enter approval once its parent has been approved
+  // (enforced by the backend too — this just explains it up front).
+  const parentApproved = !isChild || !!parentCampaign?.approved_by;
   const iconStyle = CHANNEL_ICON[campaign.source_type] ?? CHANNEL_ICON.digital;
   const HeaderIcon = iconStyle.icon;
   const actions = NON_GOVERNED_ACTIONS[campaign.status] ?? [];
@@ -183,8 +187,13 @@ export default function ChildCampaignDetail() {
 
       {/* Compact header — detailed governance metadata lives in the
           Governance tab, not here (spec: reduce header height). */}
-      <div className="relative card overflow-hidden p-5 sm:p-6 mb-5">
-        <div className="absolute -top-20 -right-10 w-64 h-64 rounded-full bg-gradient-to-br from-primary/15 to-info/10 blur-3xl" aria-hidden="true" />
+      <div className="relative card p-5 sm:p-6 mb-5">
+        {/* Clipped to the card's own radius so the glow doesn't bleed past the
+            corner — a sibling of this wrapper, not overflow-hidden on the
+            card itself, so the status dropdown below isn't clipped too. */}
+        <div className="absolute inset-0 rounded-2xl overflow-hidden pointer-events-none" aria-hidden="true">
+          <div className="absolute -top-20 -right-10 w-64 h-64 rounded-full bg-gradient-to-br from-primary/15 to-info/10 blur-3xl" />
+        </div>
         <div className="relative flex flex-col md:flex-row md:items-start justify-between gap-4">
           <div className="flex items-start gap-4 min-w-0">
             <span className={`w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-lift ${iconStyle.bg}`}>
@@ -212,7 +221,12 @@ export default function ChildCampaignDetail() {
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {isChild && campaign.status === "draft" && (
-              <button disabled={busy} onClick={() => runAction(() => submitCampaignForApproval(campaignId, DEFAULT_ACTOR))} className="btn-primary">
+              <button
+                disabled={busy || !parentApproved}
+                onClick={() => runAction(() => submitCampaignForApproval(campaignId, DEFAULT_ACTOR))}
+                className="btn-primary"
+                title={parentApproved ? undefined : "The parent campaign must be approved first"}
+              >
                 <Send size={14} /> Submit for approval
               </button>
             )}
@@ -263,6 +277,24 @@ export default function ChildCampaignDetail() {
               Confirm reject
             </button>
           </div>
+        )}
+        {isChild && campaign.status === "draft" && parentCampaign && !parentApproved && (
+          <p className="relative mt-4 flex items-start gap-2 text-sm text-warning rounded-xl bg-warning/[0.06] border border-warning/20 px-3 py-2.5">
+            <Info size={15} className="shrink-0 mt-0.5" />
+            <span>
+              This campaign can't be submitted for approval yet — its parent,{" "}
+              <Link to={`/campaigns/${parentCampaign.id}`} className="font-medium underline">
+                {parentCampaign.name}
+              </Link>
+              , must be approved first.
+            </span>
+          </p>
+        )}
+        {campaign.status === "archived" && (
+          <p className="relative mt-4 flex items-start gap-2 text-sm text-neutral rounded-xl bg-gray-100 border border-gray-200 px-3 py-2.5">
+            <Info size={15} className="shrink-0 mt-0.5" />
+            <span>This campaign is archived. It is archived automatically when its parent campaign is rejected.</span>
+          </p>
         )}
         {error && (
           <div className="relative mt-4">
@@ -337,6 +369,7 @@ export default function ChildCampaignDetail() {
 
       {tab === "performance" && (
         <div className="space-y-4">
+          <SpendEditor campaignId={campaignId} budget={campaign.budget} actualSpend={campaign.actual_spend} onSaved={load} />
           <Card title="Performance KPIs" icon={BarChart3}>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <KpiStat icon={CreditCard} label="Budget" value={formatCurrency(performance.budget)} />
@@ -389,6 +422,7 @@ export default function ChildCampaignDetail() {
         <GovernanceTab
           campaign={campaign}
           isChild={isChild}
+          parentApproved={parentApproved}
           busy={busy}
           showRejectBox={showRejectBox}
           rejectReason={rejectReason}
@@ -560,7 +594,7 @@ function ApprovalHistory({ timeline }) {
   );
 }
 
-function GovernanceTab({ campaign, isChild, busy, showRejectBox, rejectReason, setRejectReason, setShowRejectBox, runAction, campaignId, timeline }) {
+function GovernanceTab({ campaign, isChild, parentApproved, busy, showRejectBox, rejectReason, setRejectReason, setShowRejectBox, runAction, campaignId, timeline }) {
   return (
     <div className="space-y-4">
       <Card title="Approval Status" icon={ShieldCheck}>
@@ -579,13 +613,16 @@ function GovernanceTab({ campaign, isChild, busy, showRejectBox, rejectReason, s
       {isChild && (
         <Card title="Governance Actions" icon={Send}>
           {campaign.status === "draft" && (
-            <button
-              disabled={busy}
-              onClick={() => runAction(() => submitCampaignForApproval(campaignId, DEFAULT_ACTOR))}
-              className="btn-primary"
-            >
-              Submit for Approval
-            </button>
+            <div>
+              <button
+                disabled={busy || !parentApproved}
+                onClick={() => runAction(() => submitCampaignForApproval(campaignId, DEFAULT_ACTOR))}
+                className="btn-primary"
+              >
+                Submit for Approval
+              </button>
+              {!parentApproved && <p className="text-xs text-warning mt-2">Available once the parent campaign is approved.</p>}
+            </div>
           )}
           {campaign.status === "pending_approval" && (
             <div className="space-y-3">

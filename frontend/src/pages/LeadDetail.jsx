@@ -29,14 +29,15 @@ import {
   Save,
   Play,
   ChevronRight,
+  Info,
 } from "lucide-react";
-import { getLead, getPreLeads, updateConsent, updatePreferences } from "../api/leads";
+import { changeLeadStage, getLead, getPreLeads, updateConsent, updatePreferences } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, runQualificationAgent } from "../api/agentRuntime";
-import { listDeals, updateDealStage, updateDealValue } from "../api/deals";
+import { listDeals, updateDealValue } from "../api/deals";
 import { bookSiteVisit, listSiteVisits, markAttendance } from "../api/siteVisits";
-import { approveQuotation, createQuotation, dispatchQuotation, listQuotations } from "../api/quotations";
+import { acceptQuotation, approveQuotation, createQuotation, dispatchQuotation, listQuotations } from "../api/quotations";
 import { confirmDispatch, createBooking, getPaymentSchedule, listBookings, recordPayment } from "../api/bookings";
 import { formatCurrency, formatRelativeTime, humanizeStage } from "../utils/format";
 import StatusBadge from "../components/StatusBadge";
@@ -47,39 +48,22 @@ import ConfirmDialog from "../components/ui/ConfirmDialog";
 import { ErrorState, InlineError, Skeleton } from "../components/ui/States";
 import { StatusRing } from "../components/dashboard/GovernanceHealth";
 import { EASE } from "../components/animations/motion";
+import { BOOKABLE_STAGES, MANUAL_MOVES, MOVE_LABELS, QUALIFIABLE_STAGES, QUOTABLE_STAGES, STAGE_PATH } from "../config/leadStages";
 
-const QUALIFIABLE_STAGES = new Set(["New", "AttemptedContact", "Connected"]);
 const CONFIGURATIONS = ["1BHK", "2BHK", "3BHK", "Villa", "Studio"];
 const PAYMENT_PLAN_TYPES = ["DownPayment", "CLP", "Flexi"];
 
-// Mirrors backend/app/services/deal/schemas.py:ALLOWED_DEAL_STAGE_TRANSITIONS
-// — the frontend only ever offers a transition the backend will actually
-// accept; the backend remains the source of truth and re-validates.
-// SiteVisitScheduled/SiteVisitDone/Negotiation/Booked are deliberately
-// absent as targets here — each only ever happens through its real flow
-// below (booking, attendance, creating a Quotation, creating a Booking),
-// never a generic "Move to" click on a stage nothing backs yet.
-const ALLOWED_DEAL_STAGE_TRANSITIONS = {
-  Qualified: ["Lost"],
-  SiteVisitScheduled: ["Lost"],
-  SiteVisitDone: ["Lost"],
-  Negotiation: ["Lost"],
-  Booked: ["Registered", "Lost"],
-  Registered: [],
-  Lost: [],
-};
-
-const QUOTABLE_STAGES = new Set(["SiteVisitDone", "Negotiation"]);
-const BOOKABLE_STAGES = new Set(["Negotiation"]);
+// Stage lists and the manual moves offered on this page come from the shared
+// lifecycle definition (config/leadStages.js). The backend remains the source
+// of truth and re-validates every move; the UI only ever offers moves that
+// don't have a real flow of their own (booking a visit, attendance, creating
+// a quotation or booking, a qualification call).
 
 const CALL_OUTCOME_LABELS = {
   mock_qualification_completed: "Qualification Completed (mocked)",
   blocked_by_governance: "Blocked by Governance",
   escalated_by_governance: "Escalated by Governance",
 };
-
-// The linear pipeline a lead moves through (Lost is an exit, shown apart).
-const STAGE_PATH = ["New", "AttemptedContact", "Connected", "Qualified", "SiteVisitScheduled", "SiteVisitDone", "Negotiation", "Booked", "Registered"];
 
 // Property Matching's fit score: configuration 2 + budget 2 + location 1
 // (backend/app/services/agent_runtime/matching.py) — shown as % of 5.
@@ -92,6 +76,7 @@ const MAX_MATCH_SCORE = 5;
 const CHANNEL_ICON = {
   portal: { icon: Globe, cls: "bg-success/10 text-success" },
   webform: { icon: FileText, cls: "bg-primary/10 text-primary" },
+  instant_form: { icon: Sparkles, cls: "bg-info/10 text-info" },
   call: { icon: Phone, cls: "bg-info/10 text-info" },
   whatsapp: { icon: MessageCircle, cls: "bg-success/10 text-success" },
   walkin: { icon: Footprints, cls: "bg-warning/10 text-warning" },
@@ -236,6 +221,7 @@ export default function LeadDetail() {
     try {
       await approveQuotation(quotationId, "Manager");
       reloadQuotations();
+      reloadDeal();
     } catch (err) {
       setQuoteError(err.response?.data?.error?.message ?? "Failed to approve quotation");
     } finally {
@@ -249,6 +235,7 @@ export default function LeadDetail() {
     try {
       await dispatchQuotation(quotationId);
       reloadQuotations();
+      reloadDeal();
     } catch (err) {
       setQuoteError(err.response?.data?.error?.message ?? "Failed to dispatch quotation");
     } finally {
@@ -256,12 +243,32 @@ export default function LeadDetail() {
     }
   }
 
+  // The buyer approved the quotation we sent — the deal moves to Quotation
+  // Approved, which unlocks booking.
+  async function handleAcceptQuotation(quotationId) {
+    setQuoteSaving(true);
+    setQuoteError(null);
+    try {
+      await acceptQuotation(quotationId);
+      reloadQuotations();
+      reloadDeal();
+    } catch (err) {
+      setQuoteError(err.response?.data?.error?.message ?? "Failed to record the buyer's approval");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
+  // A deal change is a lead stage change ("Deal.stage mirrors the lead's"),
+  // so the lead is refreshed alongside it — otherwise the stage shown in the
+  // header would lag behind what just happened.
   function reloadDeal() {
     listDeals({ leadId }).then((deals) => {
       const d = deals[0] ?? null;
       setDeal(d);
       setDealValueInput(d?.deal_value ?? "");
     }).catch(() => {});
+    getLead(leadId).then(setLead).catch(() => {});
   }
 
   function reloadSiteVisit() {
@@ -314,12 +321,15 @@ export default function LeadDetail() {
     }
   }
 
+  // Manual lifecycle move. The backend routes it through the open deal when
+  // there is one, so the deal and the lead can't disagree.
   async function handleAdvanceDealStage(stage) {
     setDealSaving(true);
     setDealError(null);
     try {
-      const updated = await updateDealStage(deal.id, { stage, actor: "Manual" });
-      setDeal(updated);
+      setLead(await changeLeadStage(leadId, stage));
+      reloadDeal();
+      reloadMatches();
     } catch (err) {
       setDealError(err.response?.data?.error?.message ?? "Failed to update deal stage");
     } finally {
@@ -462,7 +472,6 @@ export default function LeadDetail() {
   if (!lead) return <LeadDetailSkeleton />;
 
   const stage = lead.customer_state.stage;
-  const transitions = deal ? ALLOWED_DEAL_STAGE_TRANSITIONS[deal.stage] ?? [] : [];
 
   return (
     <div className="page">
@@ -522,6 +531,14 @@ export default function LeadDetail() {
           </div>
         </div>
         <StageStepper stage={stage} />
+        <StageActions
+          stage={stage}
+          resumeTo={deal?.stage === "Nurturing" ? "Qualified" : "Contacted"}
+          busy={dealSaving}
+          error={dealError}
+          onMove={handleAdvanceDealStage}
+          onAskLost={() => setPendingTransition("Lost")}
+        />
       </motion.section>
 
       <div className="grid lg:grid-cols-3 gap-5 items-start">
@@ -557,7 +574,7 @@ export default function LeadDetail() {
               </div>
               <p className="text-xs text-neutral mb-4 flex items-start gap-1.5">
                 <ShieldCheck size={13} className="text-primary shrink-0 mt-px" />
-                Moving into Negotiation on a deal over ₹1 Cr is Governance-gated (FR-GOV-008) — the same rule already enforced for campaigns and calls.
+                Sending a quotation on a deal over ₹1 Cr is Governance-gated (FR-GOV-008) — the deal waits at Site Visit Completed for manager review.
               </p>
 
               {dealError && <div className="mb-3"><InlineError>{dealError}</InlineError></div>}
@@ -644,8 +661,13 @@ export default function LeadDetail() {
                             </span>
                             <span className="pill-neutral">{q.status}</span>
                           </div>
-                          {((q.human_approval_required && !q.approved) || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
+                          {((q.human_approval_required && !q.approved) || q.status === "Sent" || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
                             <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                              {q.status === "Sent" && (
+                                <button onClick={() => handleAcceptQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                  <Check size={13} /> Mark approved by buyer
+                                </button>
+                              )}
                               {q.human_approval_required && !q.approved && (
                                 <button onClick={() => handleApproveQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
                                   <ShieldCheck size={13} /> Approve discount
@@ -779,20 +801,6 @@ export default function LeadDetail() {
               )}
 
               {bookingError && <div className="mb-3"><InlineError>{bookingError}</InlineError></div>}
-
-              <div className="flex flex-wrap items-center gap-2 pt-4 border-t border-gray-100">
-                {transitions.map((nextStage) => (
-                  <button
-                    key={nextStage}
-                    onClick={() => (nextStage === "Lost" ? setPendingTransition(nextStage) : handleAdvanceDealStage(nextStage))}
-                    disabled={dealSaving}
-                    className={nextStage === "Lost" ? "btn-secondary btn-sm hover:!text-danger hover:!border-danger/40" : "btn-primary btn-sm"}
-                  >
-                    Move to {humanizeStage(nextStage)}
-                  </button>
-                ))}
-                {transitions.length === 0 && <span className="text-xs text-neutral">This Deal is closed — no further transitions.</span>}
-              </div>
             </Panel>
           )}
 
@@ -1016,8 +1024,8 @@ export default function LeadDetail() {
         open={!!pendingTransition}
         tone="danger"
         icon={AlertTriangle}
-        title="Mark this deal as Lost?"
-        description="The deal will be closed and no further stage transitions will be possible. This is recorded in the audit trail."
+        title="Mark this lead as Lost?"
+        description="The lead (and its deal, if any) will be closed and no further stage changes will be possible. This is recorded in the stage history."
         confirmLabel="Mark as Lost"
         busy={dealSaving}
         onCancel={() => setPendingTransition(null)}
@@ -1058,14 +1066,61 @@ function SubSection({ title, icon: Icon, children }) {
   );
 }
 
+// Manual lifecycle moves (Nurturing, Lost, Mark as won…).
+// Everything else advances on its own from real events — a call, a match, a
+// visit, a quotation, a booking.
+function StageActions({ stage, resumeTo, busy, error, onMove, onAskLost }) {
+  const moves = MANUAL_MOVES[stage] ?? [];
+  const resume = stage === "Nurturing" ? resumeTo : null;
+  if (moves.length === 0 && !resume) return null;
+  return (
+    <div className="border-t border-gray-100 px-5 sm:px-6 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-neutral mr-1">Actions</span>
+        {resume && (
+          <button onClick={() => onMove(resume)} disabled={busy} className="btn-primary btn-sm">
+            Resume follow-up
+          </button>
+        )}
+        {moves.map((target) => (
+          <button
+            key={target}
+            onClick={() => (target === "Lost" ? onAskLost() : onMove(target))}
+            disabled={busy}
+            className={
+              target === "Lost"
+                ? "btn-secondary btn-sm hover:!text-danger hover:!border-danger/40"
+                : target === "Won"
+                  ? "btn-primary btn-sm"
+                  : "btn-secondary btn-sm"
+            }
+          >
+            {MOVE_LABELS[target] ?? `Move to ${humanizeStage(target)}`}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <div className="mt-2">
+          <InlineError>{error}</InlineError>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function StageStepper({ stage }) {
   const lost = stage === "Lost";
+  const nurturing = stage === "Nurturing";
   const idx = STAGE_PATH.indexOf(stage);
   return (
     <div className="relative border-t border-gray-100 bg-gray-50/50 px-5 sm:px-6 py-4 overflow-x-auto">
       {lost ? (
         <p className="flex items-center gap-2 text-sm text-danger">
           <AlertTriangle size={15} /> This lead is marked Lost — it has exited the pipeline.
+        </p>
+      ) : nurturing ? (
+        <p className="flex items-center gap-2 text-sm text-neutral">
+          <Info size={15} className="text-primary shrink-0" /> This lead is being nurtured — not ready right now. Resume follow-up when they re-engage.
         </p>
       ) : (
         <ol className="flex items-center min-w-[640px]" aria-label="Pipeline progress">

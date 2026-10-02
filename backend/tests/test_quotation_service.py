@@ -39,7 +39,7 @@ _phone_counter = 0
 
 async def _make_deal_at_site_visit_done(db):
     """Quotations are meaningful once a visit has happened — advances a
-    fresh Deal from Qualified through SiteVisitDone."""
+    fresh Deal from Qualified through SiteVisitCompleted."""
     global _phone_counter
     _phone_counter += 1
     phone = f"91765432{_phone_counter:02d}"
@@ -55,7 +55,7 @@ async def _make_deal_at_site_visit_done(db):
     lead = await create_lead(db, LeadCreate(name="Ravi Sharma", phone=phone, campaign_id=child.id, channel="webform"))
     deal = await get_or_create_deal(db, lead.id)
     await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_SCHEDULED))
-    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_DONE))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_COMPLETED))
 
     project = await create_project(db, PropertyProjectCreate(name="Estate360 Heights", location="Thane West", rera_registration_number="P51700012345"))
     unit = await create_unit(db, PropertyUnitCreate(project_id=project.id, unit_number="A-101", carpet_area=650, configuration=Configuration.TWO_BHK, base_price=7500000))
@@ -79,7 +79,7 @@ async def test_zero_discount_quotation_is_auto_dispatched_and_advances_deal(db):
     assert quotation.version == 1
 
     deal = await get_deal(db, deal_id)
-    assert deal.stage == LeadStage.NEGOTIATION
+    assert deal.stage == LeadStage.QUOTATION_SENT
 
 
 async def test_discount_within_threshold_is_not_escalated(db):

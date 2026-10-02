@@ -6,6 +6,8 @@ import { listCampaigns } from "../api/campaigns";
 import ParentCampaignCard, { SOURCE_TYPE_META } from "../components/ParentCampaignCard";
 import { CAMPAIGN_STATUS_LABELS } from "../components/CampaignStatusBadge";
 import PageHeader from "../components/ui/PageHeader";
+import SegmentedControl from "../components/ui/SegmentedControl";
+import OptimizationPanel from "../components/campaign/OptimizationPanel";
 import { EmptyState, ErrorState, Skeleton } from "../components/ui/States";
 import AnimatedNumber from "../components/AnimatedNumber";
 import { fadeUp, stagger } from "../components/animations/motion";
@@ -29,6 +31,7 @@ export default function CampaignList() {
   const [sourceFilter, setSourceFilter] = useState("");
   const [search, setSearch] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [view, setView] = useState("campaigns"); // "campaigns" | "optimization"
 
   useEffect(() => {
     let cancelled = false;
@@ -84,12 +87,28 @@ export default function CampaignList() {
         title="Campaigns"
         description="Track acquisition performance across every channel."
         actions={
-          <Link to="/campaigns/new" className="btn-primary btn-shine">
-            <Plus size={16} /> Create campaign
-          </Link>
+          <>
+            <SegmentedControl
+              options={[
+                { value: "campaigns", label: "Campaigns" },
+                { value: "optimization", label: "Optimization" },
+              ]}
+              value={view}
+              onChange={setView}
+              ariaLabel="Campaigns view"
+              size="sm"
+            />
+            <Link to="/campaigns/new" className="btn-primary btn-shine">
+              <Plus size={16} /> Create campaign
+            </Link>
+          </>
         }
       />
 
+      {view === "optimization" ? (
+        <OptimizationPanel />
+      ) : (
+        <>
       {!error && (
         <motion.div variants={stagger(0.05)} initial="hidden" animate="show" className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mb-6">
           <StatTile icon={Layers} label="Parent campaigns" value={stats.parents} loading={loading} />
@@ -182,6 +201,8 @@ export default function CampaignList() {
             </motion.div>
           ))}
         </motion.div>
+      )}
+        </>
       )}
     </div>
   );

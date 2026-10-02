@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { FileText, ShieldCheck, Send, CheckCircle2, Clock3, CalendarDays, Building2, UserRound, BadgePercent } from "lucide-react";
-import { approveQuotation, dispatchQuotation, listQuotations } from "../api/quotations";
+import { acceptQuotation, approveQuotation, dispatchQuotation, listQuotations } from "../api/quotations";
 import { getLead } from "../api/leads";
 import { listUnits } from "../api/properties";
 import PageHeader from "../components/ui/PageHeader";
@@ -82,6 +82,21 @@ export default function QuotationList() {
     }
   }
 
+  async function handleAccept(quotationId) {
+    setActioningId(quotationId);
+    setActionError(null);
+    try {
+      const updated = await acceptQuotation(quotationId);
+      setQuotations((qs) => qs.map((q) => (q.id === quotationId ? updated : q)));
+      notify("Quotation approved by the buyer");
+    } catch (err) {
+      setActionError(err.response?.data?.error?.message ?? "Failed to record the buyer's approval");
+    } finally {
+      setActioningId(null);
+      setConfirm(null);
+    }
+  }
+
   async function handleDispatch(quotationId) {
     setActioningId(quotationId);
     setActionError(null);
@@ -153,6 +168,7 @@ export default function QuotationList() {
               busy={actioningId === q.id}
               onApprove={() => setConfirm({ kind: "approve", q })}
               onDispatch={() => setConfirm({ kind: "dispatch", q })}
+              onAccept={() => setConfirm({ kind: "accept", q })}
             />
           ))}
         </div>
@@ -160,27 +176,42 @@ export default function QuotationList() {
 
       <ConfirmDialog
         open={!!confirm}
-        icon={confirm?.kind === "approve" ? ShieldCheck : Send}
-        title={confirm?.kind === "approve" ? "Approve this quotation?" : "Dispatch this quotation?"}
+        icon={confirm?.kind === "approve" ? ShieldCheck : confirm?.kind === "accept" ? CheckCircle2 : Send}
+        title={
+          confirm?.kind === "approve"
+            ? "Approve this quotation?"
+            : confirm?.kind === "accept"
+              ? "Mark as approved by the buyer?"
+              : "Dispatch this quotation?"
+        }
         description={
           confirm?.kind === "approve"
             ? `The ${confirm.q.discount_pct}% discount exceeds the auto-approval threshold. Approving records a manager sign-off in the audit trail.`
-            : confirm
-              ? `This sends v${confirm.q.version} (${formatCurrency(confirm.q.total_amount)}) to ${leadNames[confirm.q.lead_id] ?? "the buyer"}.`
-              : ""
+            : confirm?.kind === "accept"
+              ? `Records that ${leadNames[confirm.q.lead_id] ?? "the buyer"} approved v${confirm.q.version} (${formatCurrency(confirm.q.total_amount)}). The deal moves to Quotation Approved, which unlocks booking.`
+              : confirm
+                ? `This sends v${confirm.q.version} (${formatCurrency(confirm.q.total_amount)}) to ${leadNames[confirm.q.lead_id] ?? "the buyer"}.`
+                : ""
         }
-        confirmLabel={confirm?.kind === "approve" ? "Approve" : "Dispatch"}
+        confirmLabel={confirm?.kind === "approve" ? "Approve" : confirm?.kind === "accept" ? "Mark approved" : "Dispatch"}
         busy={!!actioningId}
         onCancel={() => setConfirm(null)}
-        onConfirm={() => (confirm.kind === "approve" ? handleApprove(confirm.q.id) : handleDispatch(confirm.q.id))}
+        onConfirm={() =>
+          confirm.kind === "approve"
+            ? handleApprove(confirm.q.id)
+            : confirm.kind === "accept"
+              ? handleAccept(confirm.q.id)
+              : handleDispatch(confirm.q.id)
+        }
       />
     </div>
   );
 }
 
-function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch }) {
+function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch, onAccept }) {
   const needsApproval = q.human_approval_required && !q.approved;
   const canDispatch = q.status === "Draft" && (!q.human_approval_required || q.approved);
+  const canAccept = q.status === "Sent";
   return (
     <motion.article
       initial={{ opacity: 0, y: 12 }}
@@ -249,8 +280,13 @@ function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch }
         </span>
       </div>
 
-      {(needsApproval || canDispatch) && (
+      {(needsApproval || canDispatch || canAccept) && (
         <div className="mt-4 flex gap-2">
+          {canAccept && (
+            <button onClick={onAccept} disabled={busy} className="btn-primary btn-sm flex-1">
+              <CheckCircle2 size={13} /> Mark approved by buyer
+            </button>
+          )}
           {needsApproval && (
             <button onClick={onApprove} disabled={busy} className="btn-primary btn-sm flex-1">
               <ShieldCheck size={13} /> Approve

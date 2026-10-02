@@ -50,7 +50,9 @@ async def test_qualified_exceeding_leads_flagged(db):
 
 async def test_budget_exceeded_flagged_but_not_treated_as_error(db):
     child = await _make_child(db, budget=1000)
-    await update_campaign(db, child.id, CampaignUpdate(actual_spend=1500))
+    # update_campaign now refuses spend above budget, so overspend can only
+    # exist as legacy/imported data — write it directly to simulate that.
+    await db.campaigns.update_one({"_id": ObjectId(child.id)}, {"$set": {"actual_spend": 1500}})
     health = await get_funnel_health(db, child.id)
     assert health.budget_exceeded is True
     # Overspend alone does not make the funnel "unhealthy" (spec: may be legitimate).

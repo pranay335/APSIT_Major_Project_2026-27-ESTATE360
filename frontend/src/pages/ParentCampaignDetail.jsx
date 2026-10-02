@@ -192,8 +192,13 @@ export default function ParentCampaignDetail() {
 
       {/* Compact header — detailed governance metadata lives in the
           Governance tab, not here. */}
-      <div className="relative card overflow-hidden p-5 sm:p-6 mb-5">
-        <div className="absolute -top-20 -right-10 w-64 h-64 rounded-full bg-gradient-to-br from-primary/15 to-info/10 blur-3xl" aria-hidden="true" />
+      <div className="relative card p-5 sm:p-6 mb-5">
+        {/* Clipped to the card's own radius so the glow doesn't bleed past the
+            corner — a sibling of this wrapper, not overflow-hidden on the
+            card itself, so the status dropdown below isn't clipped too. */}
+        <div className="absolute inset-0 rounded-2xl overflow-hidden pointer-events-none" aria-hidden="true">
+          <div className="absolute -top-20 -right-10 w-64 h-64 rounded-full bg-gradient-to-br from-primary/15 to-info/10 blur-3xl" />
+        </div>
         <div className="relative flex flex-col md:flex-row md:items-start justify-between gap-4">
           <div className="flex items-start gap-4 min-w-0">
             <span className={`w-12 h-12 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-lift ${iconStyle.bg}`}>
@@ -720,20 +725,25 @@ function GovernanceTab({ campaign, busy, showRejectBox, rejectReason, setRejectR
               </button>
             </div>
             {showRejectBox && (
-              <div className="flex gap-2">
-                <input
-                  className="field flex-1"
-                  placeholder="Reason for rejection"
-                  value={rejectReason}
-                  onChange={(e) => setRejectReason(e.target.value)}
-                />
-                <button
-                  disabled={busy}
-                  onClick={() => runAction(() => rejectCampaign(campaignId, DEFAULT_ACTOR, rejectReason || null)).then(() => setShowRejectBox(false))}
-                  className="btn bg-danger text-white hover:bg-danger/90"
-                >
-                  Confirm Reject
-                </button>
+              <div className="space-y-2">
+                <div className="flex gap-2">
+                  <input
+                    className="field flex-1"
+                    placeholder="Reason for rejection"
+                    value={rejectReason}
+                    onChange={(e) => setRejectReason(e.target.value)}
+                  />
+                  <button
+                    disabled={busy}
+                    onClick={() => runAction(() => rejectCampaign(campaignId, DEFAULT_ACTOR, rejectReason || null)).then(() => setShowRejectBox(false))}
+                    className="btn bg-danger text-white hover:bg-danger/90"
+                  >
+                    Confirm Reject
+                  </button>
+                </div>
+                <p className="text-xs text-warning">
+                  Rejecting this parent campaign automatically archives all of its child campaigns, and archived campaigns can't be reopened.
+                </p>
               </div>
             )}
           </div>

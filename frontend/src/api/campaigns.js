@@ -102,3 +102,10 @@ export async function getCampaignChannels(campaignId) {
   const { data } = await apiClient.get(`/campaigns/${campaignId}/channels`);
   return data;
 }
+
+// Campaign Optimization Agent — deterministic performance analysis and
+// budget-reallocation recommendations across every child campaign.
+export async function getCampaignOptimization() {
+  const { data } = await apiClient.get("/campaigns/optimization");
+  return data;
+}

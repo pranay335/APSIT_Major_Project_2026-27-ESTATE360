@@ -22,9 +22,12 @@ from app.services.campaign.schemas import (
     TargetProgress,
     UtmMappingResult,
 )
+from app.services.campaign.optimization import OptimizationReport, build_optimization_report
 from app.services.campaign.service import (
     ApprovalRequiredError,
     InvalidStatusTransitionError,
+    ParentNotApprovedError,
+    SpendExceedsBudgetError,
     approve_campaign,
     create_campaign,
     get_acquisition_breakdown,
@@ -90,6 +93,15 @@ async def get_utm_mapping(
     return await map_utm(db, utm_campaign=utm_campaign, utm_source=utm_source)
 
 
+@router.get("/optimization", response_model=OptimizationReport)
+async def get_campaign_optimization(db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Campaign Optimization Agent — deterministic analysis of every child
+    campaign's real performance, with an explained recommendation for where
+    an underperformer's unspent budget could move. Declared before
+    /{campaign_id} so "optimization" isn't parsed as a campaign id."""
+    return await build_optimization_report(db)
+
+
 @router.get("/{campaign_id}", response_model=CampaignOut)
 async def get_campaign_by_id(campaign_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
     doc = await get_campaign(db, campaign_id)
@@ -102,7 +114,12 @@ async def get_campaign_by_id(campaign_id: str, db: AsyncIOMotorDatabase = Depend
 async def patch_campaign(campaign_id: str, payload: CampaignUpdate, db: AsyncIOMotorDatabase = Depends(get_db)):
     if not await get_campaign(db, campaign_id):
         raise _not_found()
-    doc = await update_campaign(db, campaign_id, payload)
+    try:
+        doc = await update_campaign(db, campaign_id, payload)
+    except SpendExceedsBudgetError as e:
+        raise HTTPException(status_code=400, detail={"error": {"code": "spend_exceeds_budget", "message": str(e)}})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail={"error": {"code": "invalid_campaign_update", "message": str(e)}})
     return to_out(doc)
 
 
@@ -110,6 +127,8 @@ async def patch_campaign(campaign_id: str, payload: CampaignUpdate, db: AsyncIOM
 async def post_campaign_status(campaign_id: str, payload: CampaignStatusUpdate, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:
         doc = await transition_status(db, campaign_id, payload.status)
+    except ParentNotApprovedError as e:
+        raise HTTPException(status_code=400, detail={"error": {"code": "parent_not_approved", "message": str(e)}})
     except InvalidStatusTransitionError as e:
         raise HTTPException(status_code=400, detail={"error": {"code": "invalid_status_transition", "message": str(e)}})
     except ApprovalRequiredError as e:
@@ -125,6 +144,8 @@ async def post_campaign_status(campaign_id: str, payload: CampaignStatusUpdate, 
 async def post_submit_for_approval(campaign_id: str, payload: CampaignApprovalAction, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:
         doc = await submit_for_approval(db, campaign_id, actor=payload.actor)
+    except ParentNotApprovedError as e:
+        raise HTTPException(status_code=400, detail={"error": {"code": "parent_not_approved", "message": str(e)}})
     except InvalidStatusTransitionError as e:
         raise HTTPException(status_code=400, detail={"error": {"code": "invalid_status_transition", "message": str(e)}})
     except ValueError:

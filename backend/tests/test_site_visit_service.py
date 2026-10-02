@@ -113,7 +113,7 @@ async def test_marking_attended_advances_deal_to_site_visit_done(db):
 
     assert updated.attended is True
     deal = await get_deal(db, deal_id)
-    assert deal.stage == LeadStage.SITE_VISIT_DONE
+    assert deal.stage == LeadStage.SITE_VISIT_COMPLETED
 
 
 async def test_marking_not_attended_does_not_advance_deal_or_fabricate_follow_up(db):

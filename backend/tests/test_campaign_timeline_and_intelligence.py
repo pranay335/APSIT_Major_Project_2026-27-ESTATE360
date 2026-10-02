@@ -41,6 +41,9 @@ async def test_timeline_grows_as_campaign_progresses(db):
     child = await create_campaign(
         db, CampaignCreate(type=CampaignType.CHILD, parent_id=parent.id, name="Instagram Ads", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
     )
+    # A child can only enter approval once its parent has been approved.
+    await submit_for_approval(db, parent.id, actor="Rahul")
+    await approve_campaign(db, parent.id, actor="Manager", comment="ok")
     await submit_for_approval(db, child.id, actor="Rahul")
     await approve_campaign(db, child.id, actor="Manager", comment="ok")
     await transition_status(db, child.id, CampaignStatus.ACTIVE)

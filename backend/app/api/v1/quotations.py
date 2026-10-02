@@ -6,11 +6,13 @@ from app.db.mongo import get_db
 from app.services.deal.service import DealNotFoundError
 from app.services.knowledge.service import UnitNotFoundError
 from app.services.lead.service import LeadNotFoundError
-from app.services.quotation.schemas import QuotationApprove, QuotationCreate, QuotationOut
+from app.services.quotation.schemas import QuotationAccept, QuotationApprove, QuotationCreate, QuotationOut
 from app.services.quotation.service import (
     QuotationDispatchBlockedError,
     QuotationNotFoundError,
     QuotationNotPendingApprovalError,
+    QuotationNotSentError,
+    accept_quotation,
     approve_quotation,
     create_quotation,
     dispatch_quotation,
@@ -50,6 +52,17 @@ async def post_approve(quotation_id: str, payload: QuotationApprove, db: AsyncIO
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except QuotationNotPendingApprovalError as e:
         raise HTTPException(status_code=400, detail={"error": {"code": "not_pending_approval", "message": str(e)}})
+
+
+@router.post("/{quotation_id}/accept", response_model=QuotationOut)
+async def post_accept(quotation_id: str, payload: QuotationAccept, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The buyer approved the quotation — moves the deal to Quotation Approved."""
+    try:
+        return await accept_quotation(db, quotation_id, payload.actor)
+    except QuotationNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+    except QuotationNotSentError as e:
+        raise HTTPException(status_code=400, detail={"error": {"code": "not_sent", "message": str(e)}})
 
 
 @router.post("/{quotation_id}/dispatch", response_model=QuotationOut)

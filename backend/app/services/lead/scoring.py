@@ -13,14 +13,16 @@ from app.services.lead.schemas import LeadStage
 # zeroed out once Lost.
 STAGE_WIN_PROBABILITY: dict[LeadStage, int] = {
     LeadStage.NEW: 5,
-    LeadStage.ATTEMPTED_CONTACT: 8,
-    LeadStage.CONNECTED: 15,
+    LeadStage.CONTACT_ATTEMPTED: 8,
+    LeadStage.CONTACTED: 15,
     LeadStage.QUALIFIED: 25,
     LeadStage.SITE_VISIT_SCHEDULED: 35,
-    LeadStage.SITE_VISIT_DONE: 45,
-    LeadStage.NEGOTIATION: 60,
+    LeadStage.SITE_VISIT_COMPLETED: 45,
+    LeadStage.QUOTATION_SENT: 62,
+    LeadStage.QUOTATION_APPROVED: 78,
     LeadStage.BOOKED: 90,
-    LeadStage.REGISTERED: 100,
+    LeadStage.WON: 100,
+    LeadStage.NURTURING: 10,
     LeadStage.LOST: 0,
 }
 
@@ -42,14 +44,16 @@ def compute_win_probability(stage: LeadStage, feedback_interest_level: str | Non
 # on top of that, each capped so no single factor can dominate.
 _STAGE_SCORE_POINTS: dict[LeadStage, int] = {
     LeadStage.NEW: 5,
-    LeadStage.ATTEMPTED_CONTACT: 15,
-    LeadStage.CONNECTED: 30,
+    LeadStage.CONTACT_ATTEMPTED: 15,
+    LeadStage.CONTACTED: 30,
     LeadStage.QUALIFIED: 45,
     LeadStage.SITE_VISIT_SCHEDULED: 55,
-    LeadStage.SITE_VISIT_DONE: 65,
-    LeadStage.NEGOTIATION: 80,
+    LeadStage.SITE_VISIT_COMPLETED: 65,
+    LeadStage.QUOTATION_SENT: 80,
+    LeadStage.QUOTATION_APPROVED: 88,
     LeadStage.BOOKED: 95,
-    LeadStage.REGISTERED: 100,
+    LeadStage.WON: 100,
+    LeadStage.NURTURING: 20,
     LeadStage.LOST: 0,
 }
 _MAX_TOUCHPOINT_BONUS = 15

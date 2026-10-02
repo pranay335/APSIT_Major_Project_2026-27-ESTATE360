@@ -78,7 +78,7 @@ async def test_a_lead_gets_a_fresh_deal_after_the_first_one_is_lost(db):
 async def test_a_lead_gets_a_fresh_deal_after_the_first_one_is_registered(db):
     lead_id = await _make_lead(db)
     first = await get_or_create_deal(db, lead_id)
-    for stage in (LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_DONE, LeadStage.NEGOTIATION, LeadStage.BOOKED, LeadStage.REGISTERED):
+    for stage in (LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT, LeadStage.QUOTATION_APPROVED, LeadStage.BOOKED, LeadStage.WON):
         await update_deal_stage(db, first.id, DealStageUpdate(stage=stage))
 
     second = await get_or_create_deal(db, lead_id)
@@ -130,50 +130,51 @@ async def test_deal_stage_change_mirrors_onto_the_leads_own_stage(db):
     lead_doc = await db.leads.find_one({"_id": ObjectId(lead_id)})
     assert lead_doc["customer_state"]["stage"] == LeadStage.SITE_VISIT_SCHEDULED.value
 
-    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_DONE))
-    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.NEGOTIATION))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_COMPLETED))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_SENT))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_APPROVED))
     await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.BOOKED))
     lead_doc = await db.leads.find_one({"_id": ObjectId(lead_id)})
     assert lead_doc["customer_state"]["stage"] == LeadStage.BOOKED.value
 
 
 async def test_invalid_stage_transition_is_rejected(db):
-    """Cannot skip straight from Qualified to Negotiation — same
+    """Cannot skip straight from Qualified to Quotation Sent — same
     forward-only pipeline discipline as Campaign status transitions."""
     lead_id = await _make_lead(db)
     deal = await get_or_create_deal(db, lead_id)
 
     with pytest.raises(InvalidDealStageTransitionError):
-        await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.NEGOTIATION))
+        await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_SENT))
 
 
-async def test_high_value_deal_moving_to_negotiation_is_governance_blocked(db):
+async def test_high_value_deal_moving_to_quotation_sent_is_governance_blocked(db):
     """FR-GOV-008 — a >₹1Cr deal requires manager review before it may
-    enter Negotiation. Real wiring of the already-tested
+    receive a quotation. Real wiring of the already-tested
     check_high_value_deal rule."""
     lead_id = await _make_lead(db)
     deal = await get_or_create_deal(db, lead_id)
     await update_deal_value(db, deal.id, 1_50_00_000)
     await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_SCHEDULED))
-    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_DONE))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_COMPLETED))
 
     with pytest.raises(DealStageBlockedByGovernanceError):
-        await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.NEGOTIATION))
+        await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_SENT))
 
-    # The stage must NOT have advanced — it's still SiteVisitDone.
+    # The stage must NOT have advanced — it's still SiteVisitCompleted.
     unchanged = await get_deal(db, deal.id)
-    assert unchanged.stage == LeadStage.SITE_VISIT_DONE
+    assert unchanged.stage == LeadStage.SITE_VISIT_COMPLETED
 
 
-async def test_low_value_deal_moves_to_negotiation_without_governance_block(db):
+async def test_low_value_deal_moves_to_quotation_sent_without_governance_block(db):
     lead_id = await _make_lead(db)
     deal = await get_or_create_deal(db, lead_id)
     await update_deal_value(db, deal.id, 50_00_000)
     await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_SCHEDULED))
-    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_DONE))
+    await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.SITE_VISIT_COMPLETED))
 
-    updated = await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.NEGOTIATION))
-    assert updated.stage == LeadStage.NEGOTIATION
+    updated = await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_SENT))
+    assert updated.stage == LeadStage.QUOTATION_SENT
 
 
 async def test_booking_a_deal_marks_its_units_unavailable(db):
@@ -183,7 +184,7 @@ async def test_booking_a_deal_marks_its_units_unavailable(db):
     unit = await create_unit(db, PropertyUnitCreate(project_id=project.id, unit_number="A-101", carpet_area=650, configuration=Configuration.TWO_BHK, base_price=7500000))
 
     deal = await get_or_create_deal(db, lead_id, unit_ids=[unit.id])
-    for stage in (LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_DONE, LeadStage.NEGOTIATION, LeadStage.BOOKED):
+    for stage in (LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT, LeadStage.QUOTATION_APPROVED, LeadStage.BOOKED):
         await update_deal_stage(db, deal.id, DealStageUpdate(stage=stage))
 
     booked_unit = await db.property_units.find_one({"_id": ObjectId(unit.id)})

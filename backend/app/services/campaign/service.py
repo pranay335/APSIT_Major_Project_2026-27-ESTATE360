@@ -43,6 +43,7 @@ from app.services.campaign.schemas import (
     UtmMappingResult,
     _validate_attribution_matches_source_type,
 )
+from app.services.lead.lifecycle import BOOKED_STAGES, QUALIFIED_OR_BEYOND
 from app.services.governance.audit_log import write_entry as write_governance_entry
 from app.services.governance.schemas import ActionType, Decision
 
@@ -57,6 +58,40 @@ class ApprovalRequiredError(ValueError):
     """Raised when an action is only valid in a specific approval state —
     e.g. approving a campaign that isn't Pending Approval (Feature 14: a
     campaign must not activate merely because an API call asked it to)."""
+
+
+class ParentNotApprovedError(ValueError):
+    """Raised when a Child Campaign tries to enter the approval workflow
+    (Draft -> Pending Approval) before its Parent Campaign has itself been
+    approved. A Child's governance status is meaningless while the overall
+    initiative it belongs to hasn't been signed off — the Child must wait."""
+
+
+class SpendExceedsBudgetError(ValueError):
+    """Raised when an edit would leave a campaign's actual spend negative,
+    recorded without any allocated budget, or greater than that budget."""
+
+
+def _status_of(doc: dict) -> CampaignStatus:
+    """Older seeded campaigns have no stored `status`; like `to_out` and the
+    child listing, treat a missing status as Draft instead of crashing."""
+    return CampaignStatus(doc.get("status", CampaignStatus.DRAFT.value))
+
+
+def _validate_spend_within_budget(budget: float | None, spend: float | None) -> None:
+    """Invariant: 0 <= actual_spend <= budget. Checked on every edit that
+    touches either value, so lowering a budget below what has already been
+    spent is rejected the same way as overspending."""
+    if spend is None:
+        return
+    if spend < 0:
+        raise SpendExceedsBudgetError("Actual spend cannot be negative.")
+    if budget is None:
+        raise SpendExceedsBudgetError("No budget is allocated to this campaign, so spend can't be recorded yet.")
+    if spend > budget:
+        raise SpendExceedsBudgetError(
+            f"Actual spend (₹{spend:,.0f}) cannot be greater than the allocated budget (₹{budget:,.0f})."
+        )
 
 
 def _safe_div(numerator: float | None, denominator: float | None) -> float | None:
@@ -76,6 +111,49 @@ def _safe_pct(numerator: float | None, denominator: float | None) -> float | Non
     with the existing frontend contract there)."""
     ratio = _safe_div(numerator, denominator)
     return ratio * 100 if ratio is not None else None
+
+
+async def _assert_parent_approved_for_submission(db: AsyncIOMotorDatabase, doc: dict) -> None:
+    """A Child Campaign cannot enter the approval workflow until its Parent
+    has gone through — and passed — approval first. `approved_by` being set
+    is the unambiguous signal that the Parent was approved at some point;
+    once set it is never cleared by a later status change (the transition map
+    has no path from Approved back to Rejected), so this stays correct even
+    if the Parent has since moved on to Active/Paused/etc. (The one way it is
+    cleared is editing a critical field, which reverts the Parent to Draft —
+    and a Child shouldn't be submitted under a Parent that must be re-approved.)"""
+    if doc["type"] != CampaignType.CHILD.value or not doc.get("parent_id"):
+        return
+    parent = await get_campaign(db, doc["parent_id"])
+    if parent is None or not parent.get("approved_by"):
+        raise ParentNotApprovedError(
+            "This Child Campaign's Parent Campaign has not been approved yet — "
+            "get the Parent approved before submitting this Child for approval."
+        )
+
+
+async def _cascade_archive_children(db: AsyncIOMotorDatabase, parent_id: str, actor: str) -> None:
+    """Business rule: rejecting a Parent Campaign automatically archives
+    every one of its Child Campaigns, whatever each child's current status —
+    a rejected initiative has no live channels underneath it. This bypasses
+    ALLOWED_STATUS_TRANSITIONS (Archived is otherwise only reachable from
+    Paused/Completed) because it's a system-forced cascade, not a requested
+    lifecycle step; Archived stays terminal afterwards."""
+    now = datetime.now(timezone.utc)
+    for child in await get_children(db, parent_id):
+        previous = child.get("status", CampaignStatus.DRAFT.value)
+        if previous == CampaignStatus.ARCHIVED.value:
+            continue
+        await db.campaigns.update_one(
+            {"_id": child["_id"]},
+            {"$set": {"status": CampaignStatus.ARCHIVED.value, "updated_at": now}},
+        )
+        await write_governance_entry(
+            db, action_type=ActionType.CAMPAIGN_STATUS_CHANGE.value, proposed_by=actor,
+            decision=Decision.ALLOWED, rules_checked=[], human_approval_required=False,
+            subject_campaign_id=str(child["_id"]),
+            approval_decision=f"{previous} -> archived (parent campaign rejected)",
+        )
 
 
 async def create_campaign(db: AsyncIOMotorDatabase, payload: CampaignCreate, created_by: str | None = None) -> CampaignOut:
@@ -202,8 +280,14 @@ async def update_campaign(db: AsyncIOMotorDatabase, campaign_id: str, payload: C
     # campaign silently accepting Digital UTM attribution on edit too).
     _validate_attribution_matches_source_type(SourceType(doc["source_type"]), updates)
 
+    if "budget" in updates or "actual_spend" in updates:
+        _validate_spend_within_budget(
+            updates.get("budget", doc.get("budget")),
+            updates.get("actual_spend", doc.get("actual_spend")),
+        )
+
     touches_critical_field = bool(set(updates) & CRITICAL_FIELDS_REQUIRING_REAPPROVAL)
-    current_status = CampaignStatus(doc["status"])
+    current_status = _status_of(doc)
     reapproval_triggered = touches_critical_field and current_status in {
         CampaignStatus.APPROVED, CampaignStatus.SCHEDULED, CampaignStatus.ACTIVE, CampaignStatus.PAUSED,
     }
@@ -238,7 +322,7 @@ async def transition_status(db: AsyncIOMotorDatabase, campaign_id: str, new_stat
     if doc is None:
         raise ValueError(f"Campaign {campaign_id!r} does not exist")
 
-    current = CampaignStatus(doc["status"])
+    current = _status_of(doc)
     if new_status == current:
         return doc
     if new_status not in ALLOWED_STATUS_TRANSITIONS[current]:
@@ -249,6 +333,8 @@ async def transition_status(db: AsyncIOMotorDatabase, campaign_id: str, new_stat
     # by the transition map itself (only Approved allows them) — the map is
     # the actual enforcement point for "no activation without approval"
     # (Feature 14), verified by test_scheduled_also_requires_approval etc.
+    if new_status == CampaignStatus.PENDING_APPROVAL:
+        await _assert_parent_approved_for_submission(db, doc)
 
     now = datetime.now(timezone.utc)
     await db.campaigns.update_one(
@@ -272,9 +358,10 @@ async def submit_for_approval(db: AsyncIOMotorDatabase, campaign_id: str, actor:
     doc = await get_campaign(db, campaign_id)
     if doc is None:
         raise ValueError(f"Campaign {campaign_id!r} does not exist")
-    current = CampaignStatus(doc["status"])
+    current = _status_of(doc)
     if CampaignStatus.PENDING_APPROVAL not in ALLOWED_STATUS_TRANSITIONS[current]:
         raise InvalidStatusTransitionError(f"Cannot submit for approval from status {current.value!r}")
+    await _assert_parent_approved_for_submission(db, doc)
 
     now = datetime.now(timezone.utc)
     await db.campaigns.update_one(
@@ -296,7 +383,7 @@ async def approve_campaign(db: AsyncIOMotorDatabase, campaign_id: str, actor: st
     doc = await get_campaign(db, campaign_id)
     if doc is None:
         raise ValueError(f"Campaign {campaign_id!r} does not exist")
-    if CampaignStatus(doc["status"]) != CampaignStatus.PENDING_APPROVAL:
+    if _status_of(doc) != CampaignStatus.PENDING_APPROVAL:
         raise ApprovalRequiredError("Only a campaign Pending Approval can be approved")
 
     now = datetime.now(timezone.utc)
@@ -322,7 +409,7 @@ async def reject_campaign(db: AsyncIOMotorDatabase, campaign_id: str, actor: str
     doc = await get_campaign(db, campaign_id)
     if doc is None:
         raise ValueError(f"Campaign {campaign_id!r} does not exist")
-    if CampaignStatus(doc["status"]) != CampaignStatus.PENDING_APPROVAL:
+    if _status_of(doc) != CampaignStatus.PENDING_APPROVAL:
         raise ApprovalRequiredError("Only a campaign Pending Approval can be rejected")
 
     now = datetime.now(timezone.utc)
@@ -338,6 +425,8 @@ async def reject_campaign(db: AsyncIOMotorDatabase, campaign_id: str, actor: str
         decision=Decision.BLOCKED, rules_checked=[], human_approval_required=False,
         subject_campaign_id=campaign_id, approver_id=actor, approval_decision=f"Rejected: {comment or 'no reason given'}",
     )
+    if doc["type"] == CampaignType.PARENT.value:
+        await _cascade_archive_children(db, campaign_id, actor)
     return await get_campaign(db, campaign_id)
 
 
@@ -369,21 +458,14 @@ async def get_campaign_performance(db: AsyncIOMotorDatabase, campaign_id: str) -
     leads_generated = await db.leads.count_documents(match_query)
     pre_leads = await db.pre_leads.count_documents(match_query)
 
-    qualified_or_beyond = {
-        "customer_state.stage": {
-            "$in": [
-                "Qualified", "SiteVisitScheduled", "SiteVisitDone",
-                "Negotiation", "Booked", "Registered",
-            ]
-        }
-    }
+    qualified_or_beyond = {"customer_state.stage": {"$in": sorted(QUALIFIED_OR_BEYOND)}}
     qualified_count = await db.leads.count_documents({**match_query, **qualified_or_beyond})
     # Kept as a 0-1 fraction (not *100) — matches the original contract that
     # the existing frontend and tests already multiply by 100 themselves.
     qualification_rate = _safe_div(qualified_count, leads_generated)
 
     booked_count = await db.leads.count_documents(
-        {**match_query, "customer_state.stage": {"$in": ["Booked", "Registered"]}}
+        {**match_query, "customer_state.stage": {"$in": sorted(BOOKED_STAGES)}}
     )
 
     campaign = await get_campaign(db, campaign_id)

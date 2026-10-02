@@ -8,16 +8,46 @@ from app.services.knowledge.schemas import Configuration
 
 
 class LeadStage(str, Enum):
-    NEW = "New"
-    ATTEMPTED_CONTACT = "AttemptedContact"
-    CONNECTED = "Connected"
-    QUALIFIED = "Qualified"
+    """The real-estate sales lifecycle, from a freshly generated lead to a
+    won booking. NURTURING (gone quiet, being followed up) and LOST are side
+    exits from the open stages — see lead/lifecycle.py for the allowed moves."""
+
+    NEW = "New"                                    # generated, not yet contacted
+    CONTACT_ATTEMPTED = "ContactAttempted"         # we tried, no real conversation yet
+    CONTACTED = "Contacted"                        # a real conversation happened
+    QUALIFIED = "Qualified"                        # needs/budget understood — a Deal exists
     SITE_VISIT_SCHEDULED = "SiteVisitScheduled"
-    SITE_VISIT_DONE = "SiteVisitDone"
-    NEGOTIATION = "Negotiation"
-    BOOKED = "Booked"
-    REGISTERED = "Registered"
+    SITE_VISIT_COMPLETED = "SiteVisitCompleted"
+    QUOTATION_SENT = "QuotationSent"               # a priced quotation has gone to the buyer
+    QUOTATION_APPROVED = "QuotationApproved"       # the buyer approved it
+    BOOKED = "Booked"                              # booking made
+    WON = "Won"                                    # sale completed/registered
+    NURTURING = "Nurturing"                        # not ready now — follow-up
     LOST = "Lost"
+
+    @classmethod
+    def _missing_(cls, value):
+        """Records written before the lifecycle redesign carry the old stage
+        names. Reading them as their new equivalents means an un-migrated
+        record can never crash the app (the startup migration then rewrites
+        them to the canonical values)."""
+        legacy = LEGACY_STAGE_NAMES.get(value)
+        return cls(legacy) if legacy else None
+
+
+# old stored value -> current stage value. Also the safe fallback when an old
+# value is read before the startup migration has rewritten it. (The migration
+# itself decides Negotiation/Quotation more precisely, from the deal's real
+# quotations — see lead/lifecycle.py.)
+LEGACY_STAGE_NAMES: dict[str, str] = {
+    "AttemptedContact": "ContactAttempted",
+    "Connected": "Contacted",
+    "SiteVisitDone": "SiteVisitCompleted",
+    "Registered": "Won",
+    "PropertyMatched": "Qualified",
+    "Negotiation": "SiteVisitCompleted",
+    "Quotation": "QuotationSent",
+}
 
 
 class ConsentChannel(BaseModel):
@@ -131,6 +161,26 @@ class Channel(str, Enum):
     WHATSAPP = "whatsapp"
     WALKIN = "walkin"
     CP_REFERRAL = "cp_referral"
+    # Native ad-platform lead forms (Meta/Google "instant forms"), currently
+    # fed by the Google Form -> Apps Script intake bridge.
+    INSTANT_FORM = "instant_form"
+
+
+class StageChange(BaseModel):
+    """POST /leads/{leadId}/stage — a manual lifecycle move (e.g. to
+    Nurturing or Lost). Automatic progression never uses this endpoint."""
+    stage: LeadStage
+    actor: str = "Manual"
+
+
+class StageEventOut(BaseModel):
+    id: str
+    lead_id: str
+    from_stage: LeadStage
+    to_stage: LeadStage
+    reason: str
+    actor: str
+    at: datetime
 
 
 class Disposition(str, Enum):

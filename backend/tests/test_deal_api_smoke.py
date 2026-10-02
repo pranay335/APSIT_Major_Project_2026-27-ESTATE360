@@ -35,7 +35,7 @@ async def _make_qualified_lead(client) -> str:
     lead_id = lead_resp.json()["id"]
 
     await client.patch(f"/api/v1/leads/{lead_id}/consent", json={"channel": "call", "granted": True})
-    for _ in range(3):  # New -> AttemptedContact -> Connected -> Qualified
+    for _ in range(3):  # New -> ContactAttempted -> Contacted -> Qualified
         await client.post(f"/api/v1/agent-runtime/leads/{lead_id}/run-qualification-agent")
     return lead_id
 
@@ -50,8 +50,8 @@ async def test_deal_lifecycle_via_api(client):
     deal_id = deals[0]["id"]
     assert deals[0]["lead_id"] == lead_id
 
-    # An invalid jump (Qualified -> Negotiation) is rejected.
-    bad = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "Negotiation"})
+    # An invalid jump (Qualified -> QuotationSent) is rejected.
+    bad = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "QuotationSent"})
     assert bad.status_code == 400
 
     ok = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitScheduled"})
@@ -71,14 +71,14 @@ async def test_deal_lifecycle_via_api(client):
     assert detail.json()["id"] == deal_id
 
 
-async def test_high_value_deal_negotiation_is_governance_blocked_via_api(client):
+async def test_high_value_deal_quotation_sent_is_governance_blocked_via_api(client):
     lead_id = await _make_qualified_lead(client)
     deal_id = (await client.get("/api/v1/deals", params={"stage": "Qualified"})).json()[0]["id"]
 
     await client.patch(f"/api/v1/deals/{deal_id}/value", json={"deal_value": 150000000})
     await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitScheduled"})
-    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitDone"})
+    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitCompleted"})
 
-    blocked = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "Negotiation"})
+    blocked = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "QuotationSent"})
     assert blocked.status_code == 423
     assert blocked.json()["detail"]["error"]["code"] == "governance_blocked"

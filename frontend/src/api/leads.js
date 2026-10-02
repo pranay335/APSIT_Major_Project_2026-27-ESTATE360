@@ -30,3 +30,15 @@ export async function updatePreferences(leadId, payload) {
   const { data } = await apiClient.patch(`/leads/${leadId}/preferences`, payload);
   return data;
 }
+
+// Manual lifecycle move (e.g. Nurturing, Lost). A lead with an open deal moves
+// through the deal on the backend so the two never disagree.
+export async function changeLeadStage(leadId, stage, actor = "Manual") {
+  const { data } = await apiClient.post(`/leads/${leadId}/stage`, { stage, actor });
+  return data;
+}
+
+export async function getStageHistory(leadId) {
+  const { data } = await apiClient.get(`/leads/${leadId}/stage-history`);
+  return data;
+}

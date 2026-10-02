@@ -25,3 +25,9 @@ export async function dispatchQuotation(quotationId) {
   const { data } = await apiClient.post(`/quotations/${quotationId}/dispatch`);
   return data;
 }
+
+// The buyer approved the quotation we sent — moves the deal to Quotation Approved.
+export async function acceptQuotation(quotationId, actor = "Manual") {
+  const { data } = await apiClient.post(`/quotations/${quotationId}/accept`, { actor });
+  return data;
+}

@@ -38,8 +38,9 @@ async def _make_deal_and_unit_at_negotiation(client) -> tuple[str, str, str]:
         await client.post(f"/api/v1/agent-runtime/leads/{lead_id}/run-qualification-agent")
     deal_id = (await client.get("/api/v1/deals", params={"lead_id": lead_id})).json()[0]["id"]
     await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitScheduled"})
-    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitDone"})
-    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "Negotiation"})
+    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitCompleted"})
+    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "QuotationSent"})
+    await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "QuotationApproved"})
 
     project_resp = await client.post("/api/v1/property-projects", json={
         "name": "Estate360 Heights", "location": "Thane West", "rera_registration_number": "P51700012345",
