@@ -256,12 +256,12 @@ A Google Form stands in for an Instagram/Facebook lead form. Anyone who fills it
 
 ## 7. The full lead-to-booking user flow
 
-This is the core workflow. Walk a single lead through it end to end on its **Lead Detail** page (`/leads/:id`). The page is laid out as: header with **stage stepper, Lead Score and Win Probability** → an **Actions** row → the **Deal** panel → **Preferences & property matches** → **Why this score** → **AI conversation** (with the **Communication timeline**) → the older simulated **Qualification Agent** → **Contact history**, with **Consent**, **Attribution** and **Governance events** on the right.
+This is the core workflow. Walk a single lead through it end to end on its **Lead Detail** page (`/leads/:id`). The page reads top to bottom as: header with the **stage stepper, Lead Score and Win Probability** → an **Actions** row → **Why this score** → **Preferences** → **Matched properties** → **AI conversation & communication timeline** → **Next action** → **Follow-ups** → the **Deal** panel → the older simulated **Qualification Agent** → **Contact history**, with **Consent**, **Attribution** and **Governance events** on the right.
 
 ### Step 1 — Qualify the lead
 
 - **Consent** (right sidebar) — switch Calls / WhatsApp / Email on as appropriate. Outreach is checked against these before anything is sent.
-- **Preferences & property matches** — enter Budget min/max, Configuration (1BHK/2BHK/3BHK/Villa/Studio) and Preferred location, then **Save preferences**. Matching units from real inventory appear below immediately, each with a fit-score ring and the reasons it matched. If the lead already has a deal, the matching units are also attached to it as its **units of interest** (needed to raise a quotation).
+- **Preferences** and **Matched properties** — enter Budget min/max, Configuration (1BHK/2BHK/3BHK/Villa/Studio) and Preferred location, then **Save preferences**. Matching units from real inventory appear below immediately, each with a fit-score ring and the reasons it matched. If the lead already has a deal, the matching units are also attached to it as its **units of interest** (needed to raise a quotation).
 - **AI conversation** — for a lead that's New / Contact Attempted / Contacted / Nurturing, click **Start AI conversation**.
   1. The Governance check runs first (DNC, calling hours 09:00–21:00 IST, call consent). If it refuses, you see exactly which rule failed — switch call consent on, or try within calling hours.
   2. The agent opens with a fixed line saying it is an AI assistant and the conversation may be recorded, then asks one question at a time: configuration, budget, location, timeline.
@@ -274,7 +274,9 @@ This is the core workflow. Walk a single lead through it end to end on its **Lea
 - **Qualification Agent (mock)** — the older simulated button is still there: each run just moves the lead one step (New → Contact Attempted → Contacted → Qualified). It does not hold a conversation.
 - On reaching **Qualified**, a **Deal** is created automatically.
 
-**Why this score.** Under the preferences, this panel lists every point in the **Lead Score** and **Win Probability** with its reason (pipeline stage, touchpoints, consent, preferences shared, conversation intent, site-visit interest). The factors add up exactly to the numbers in the header. Before the lead has been contacted, the page shows *"Not scored yet"* instead.
+**Next action.** Below the conversation, this card tells you what should happen next for this lead and why, chosen by the orchestrator from the lead's stage and facts. It names the owner (a specialist agent or the sales team) and previews the Governance check for anything that contacts the lead (DNC, calling hours, consent) — a failed rule is shown in red and the action won't run. If the action is safe to automate — starting the AI conversation, or attaching matched properties to the deal — click **Run this action**; otherwise **Go to it** jumps to the right panel and a person does the step (quotations, bookings and site visits are never automated). For a Nurturing lead whose follow-up is due, **Run this action** drafts the follow-up — see the next section. If a follow-up isn't due yet, the card says when it will be.
+
+**Why this score.** At the top of the page, this panel lists every point in the **Lead Score** and **Win Probability** with its reason (pipeline stage, touchpoints, consent, preferences shared, conversation intent, site-visit interest). The factors add up exactly to the numbers in the header. Before the lead has been contacted, the page shows *"Not scored yet"* instead.
 
 ### Step 2 — Book a site visit
 
@@ -311,6 +313,19 @@ The **Actions** row (under the stage stepper) offers:
 - **Mark as lost** — closes the lead and its deal (asks you to confirm; this can't be undone).
 
 A lead that is Won or Lost has no further actions.
+
+### Following up a Nurturing lead
+
+A lead in **Nurturing** is parked, not forgotten. The **Follow-ups** panel on its page re-engages it:
+
+1. **Timing.** The panel shows how many of the 3 follow-ups have been sent, which channel the next one will use, and when it's due (first after 2 days, then 5, then 10; sooner if the lead asked for a call back, later if they said they weren't interested).
+2. **Channel.** It uses the lead's preferred channel if they've consented to it, otherwise the first consented of WhatsApp → email → call. **With no consent on any channel it won't follow up at all** — switch a channel on in the Consent card first, and only if the lead agreed to it.
+3. **Draft.** When due, click **Draft follow-up** (or **Draft now (early)** to go before the due date). The AI writes a short, friendly message from what it knows about the lead; it never quotes prices or promises anything, and if it tries to, a plain template is used instead. WhatsApp and email drafts end with an opt-out line.
+4. **Send it yourself.** Nothing is sent from the system. Copy the message, send it through your own WhatsApp/email/phone, then click **I sent this**. The Governance check runs at that moment — if it refuses (for example the lead withdrew consent in the meantime, or a call is outside 09:00–21:00 IST), you'll see why and the draft stays unsent. **Discard** throws a draft away.
+5. **Record the response.** Choose what happened: **Replied — interested** puts the lead back in the pipeline (Contacted, or Qualified if it already has a deal); **No response** and **Not interested** keep it in Nurturing and count toward the 3; **Asked us to stop** switches off that channel and closes the lead (Lost).
+6. After 3 follow-ups without success, the panel suggests marking the lead Lost.
+
+Every follow-up — draft, sent or discarded — stays in the panel's **History**.
 
 ---
 
@@ -414,7 +429,8 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | **Win Probability** | A related deterministic percentage estimating the likelihood to close, built from the stage plus site-visit interest and conversation intent. Also hidden until first contact. |
 | **AI conversation / Conversation Brain** | The text conversation in which the AI assistant qualifies a lead. The AI writes the words; fixed rules do the governance checks and decide the stage. |
 | **Communication timeline** | The list of every conversation with a lead, with its transcript and outcome. |
-| **Orchestrator** | The central agent that, for any lead, picks the single next action and which specialist (or person) should do it. Currently available through the API only. |
+| **Follow-up** | A message (WhatsApp, email) or call script drafted by the agent to re-engage a Nurturing lead. A person sends it and records the result. |
+| **Orchestrator / Next action** | The central agent that, for any lead, picks the single next action and which specialist (or person) should do it. Shown as the *Next action* card on the Lead page. |
 | **Deal** | Created automatically the moment a Lead reaches **Qualified** — one open Deal per Lead. A deal's stage and its lead's stage are always the same. |
 | **Efficiency score** | The Optimization Agent's 0–100 rating of a campaign against the rest of the portfolio. |
 | **Unspent budget** | Allocated budget minus recorded actual spend — the part the Optimization Agent may propose to reallocate. |
@@ -439,6 +455,8 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | Starting the conversation says governance blocked it | Expected for a lead with no **call consent** on file, or outside 09:00–21:00 IST, or on the DNC list. Grant consent in the sidebar and try again within calling hours. |
 | "A conversation is already active" | This lead already has an open conversation — it reappears in the chat box when you reload the page. Finish or **End** it first. |
 | The agent doesn't reply and shows an error | The AI model couldn't be reached (rate limit, wrong or missing API key, or a model name the provider no longer offers). Your message is kept — resend it. The administrator should check the `ESTATE360_GROQ_*` / `ESTATE360_OPENROUTER_*` settings in `backend/.env`. |
+| "Draft follow-up" is missing, or the Follow-ups panel says it can't contact the lead | The lead isn't in Nurturing, it has no consent on any channel, a draft is already waiting, a sent follow-up still needs its response recorded, or all 3 follow-ups are used up. The panel's first line says which. |
+| "I sent this" is refused | Governance blocked it — the lead withdrew consent after the draft was made, or it's a call outside 09:00–21:00 IST. The reason is shown; the draft stays unsent. |
 | A lead shows "Not scored yet" | It hasn't been contacted yet (New or Contact Attempted). Scores appear after the first real conversation. |
 | The agent run says **Blocked by Governance** (older simulated agent) | Same causes as above: no call consent, or outside 09:00–21:00 IST. |
 | Can't create a quotation / booking | The deal needs a **unit of interest** — save the lead's Preferences so Property Matching can attach one. A **booking** also needs the deal at **Quotation Approved**, so mark the quotation as approved by the buyer first. |

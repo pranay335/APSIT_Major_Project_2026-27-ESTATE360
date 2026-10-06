@@ -19,4 +19,5 @@ MOCK_DLT_TEMPLATE_REGISTRY: set[str] = {
     "payment_reminder_t7_v1",
     "payment_reminder_t0_v1",
     "lead_ack_v1",
+    "nurture_followup_v1",
 }

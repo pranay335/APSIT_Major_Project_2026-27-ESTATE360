@@ -16,6 +16,7 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 - [Lead scoring](#lead-scoring)
 - [AI conversation](#ai-conversation-the-conversation-brain)
 - [Multi-agent architecture](#multi-agent-architecture)
+- [Follow-up agent](#follow-up--nurture-agent)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
@@ -32,7 +33,7 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 
 ## What's actually implemented
 
-This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **390 tests across 45 files**.
+This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **426 tests across 46 files**.
 
 | Module | Status |
 |---|---|
@@ -54,9 +55,9 @@ This repo is deliberately honest about scope — nothing below is aspirational; 
 | **AI Qualification conversation (the "Conversation Brain")** — an LLM-driven text conversation that qualifies a lead, extracts their preferences, and moves the stage on the outcome | ✅ Full as a text channel — see [AI conversation](#ai-conversation-the-conversation-brain) |
 | Preference extraction | ✅ Done inside the conversation (configuration, budget, location, timeline) — not yet from a lead's original free-text inquiry |
 | Communication timeline (every conversation, with transcript, outcome and stage change) | ✅ On the Lead page |
-| **Orchestrator** — the central agent that picks one next action per lead and routes it to a specialist | ✅ API only — see [Multi-agent architecture](#multi-agent-architecture); no UI card yet |
+| **Orchestrator** — the central agent that picks one next action per lead and routes it to a specialist | ✅ Shown as the **Next action** card on the Lead page — see [Multi-agent architecture](#multi-agent-architecture) |
 | Voice calls (telephony, speech-to-text, text-to-speech) | ⏳ Being built separately on another branch — the brain is channel-agnostic so it can plug in |
-| Follow-up / Nurture Agent | ❌ Not built — the orchestrator already routes Nurturing leads to it and reports that it's missing |
+| **Follow-up / Nurture Agent** — re-engages Nurturing leads on a cadence, on a consented channel, with an LLM-drafted message | ✅ Drafts only — a person sends it; see [Follow-up agent](#follow-up--nurture-agent) |
 | Old "Run Qualification Agent (mock)" button and the auto-run on lead creation | ⚠️ Still the simulated step-by-step version (kept for now); governance on it is real |
 | Property vector/semantic search | ❌ Not built — no embedding provider configured; matching is deterministic structured filtering instead |
 | CP Portal, CRM automations, Analytics service, Scheduler, MCP | ❌ Scaffolded only (`app/services/*/`, empty modules) — not wired to any route |
@@ -198,8 +199,8 @@ When a conversation ends, the extracted preferences are saved on the lead (feedi
         ┌───────┬───────┼────────┬─────────┬──────────┐
         ▼       ▼       ▼        ▼         ▼          ▼
    Qualify  Property  Site    Quotation  Follow-up  (Scoring
-   (LLM)    Matching  Visit   Agent      Agent       recomputes
-                                         — not built after each
+   (LLM)    Matching  Visit   Agent      (LLM       recomputes
+                                         drafts)    after each
  Campaign Optimization Agent: separate, campaign-level, advisory      interaction)
 ```
 
@@ -210,11 +211,25 @@ When a conversation ends, the extracted preferences are saved on the lead (feedi
 | **Property Matching** | ✅ | Structured-attribute scoring |
 | **Site Visit** | ⚠️ Partial | Rules (booking, attendance, feedback); no reminders yet |
 | **Quotation** | ⚠️ Partial | Rules (versions, discount approval, dispatch gate); no LLM cover note |
-| **Follow-up / Nurture** | ❌ Not built | — |
+| **Follow-up / Nurture** | ✅ Drafts | Code for timing, channel and what may be said; LLM only phrases it, with a template fallback |
 | **Scoring** | ✅ | Deterministic, explainable |
 | **Campaign Optimization** | ✅ | Deterministic median-relative scoring, advisory only |
 
-**The Orchestrator** (`app/services/orchestrator/`) maps every lifecycle stage to exactly one action from a closed set of 11 (qualify, match properties, schedule a site visit, record the outcome, send a quotation, escalate to a manager, await buyer approval, create a booking, collect payment, follow up, no action), names the owning agent, and says whether it can run automatically. It **never does specialist work itself**, and it checks governance first with a **dry run** (the same rule functions, no audit row; the real audited check runs when the specialist acts). It **auto-runs only two things**: attaching matched inventory to a deal, and opening a governed qualification conversation. Everything with money or consent impact — quotations, bookings, visit scheduling — stays with a person. A run returns one of `executed`, `needs_human`, `blocked`, `not_available` (the specialist isn't built) or `nothing_to_do`, and is stored in `orchestrator_runs`. It is deliberately rule-based: each stage's legal next action is fully determined by facts on the lead, so a model would add cost and risk without adding judgement.
+**The Orchestrator** (`app/services/orchestrator/`) maps every lifecycle stage to exactly one action from a closed set of 12 (qualify, match properties, schedule a site visit, record the outcome, send a quotation, escalate to a manager, await buyer approval, create a booking, collect payment, draft a follow-up, review a follow-up draft, no action), names the owning agent, and says whether it can run automatically. It **never does specialist work itself**, and it checks governance first with a **dry run** (the same rule functions, no audit row; the real audited check runs when the specialist acts). It **auto-runs only three things**: attaching matched inventory to a deal, opening a governed qualification conversation, and drafting a follow-up (a draft sends nothing). Everything with money or consent impact — quotations, bookings, visit scheduling — stays with a person. On the Lead page it appears as the **Next action** card, with a **Run this action** button when it can be automated (or **Go to it** for a manual step) and the governance preview. A run returns one of `executed`, `needs_human`, `blocked`, `not_available` (the specialist isn't built — none currently) or `nothing_to_do`, and is stored in `orchestrator_runs`. It is deliberately rule-based: each stage's legal next action is fully determined by facts on the lead, so a model would add cost and risk without adding judgement.
+
+## Follow-up / Nurture agent
+
+Re-engages leads parked in **Nurturing** (`app/services/followup/`). Code decides *when*, *how* and *what may be said*; the LLM only phrases the message. It produces **drafts** — a person sends them.
+
+| Decision | How it's made |
+|---|---|
+| **When** | A fixed cadence from entering Nurturing: follow-ups at +2, +5 and +10 days (measured from the previous one being sent). A lead who asked for a call back is followed up sooner (+1/+4/+9); one who said they were not interested is given space (+7/+14/+21). **At most 3** per Nurturing spell; after that the lead is flagged to consider marking Lost. |
+| **Channel** | The lead's preferred channel if they consented to it, otherwise the first consented of WhatsApp → email → call. **No consent on any channel means no follow-up** — it is blocked, not worked around. |
+| **What it may say** | The LLM writes at most ~55 words from the lead's preferences, campaign and conversation summary. Code rejects any message that mentions money, discounts, offers, deadlines or promises, or contains placeholders, and then uses a plain template instead — so the agent also works with **no LLM at all**. WhatsApp/email drafts always get an opt-out line appended by code. |
+| **Sending** | Nothing is delivered from the system. A person sends the draft and clicks **I sent this**, which runs the real, audited governance check (consent, DLT template, and calling hours for a call) — so a consent revoked after drafting is caught here. |
+| **Outcome** | The person records how the lead responded (see the API table). A positive reply puts the lead back in the pipeline; asking us to stop revokes that channel and closes the lead. |
+
+It is also reachable from the orchestrator: when a Nurturing lead's follow-up is due, the **Next action** card offers **Run this action**, which drafts it.
 
 ## Architecture
 
@@ -274,10 +289,11 @@ APSIT_Major_Project_2026-27/
 │   │   │   ├── llm/            # provider-agnostic LLM client (Groq / OpenRouter)
 │   │   │   ├── conversation/   # AI qualification conversation (schemas, prompts, service)
 │   │   │   ├── orchestrator/   # the central next-action agent
+│   │   │   ├── followup/       # Follow-up / Nurture agent (policy, schemas, service)
 │   │   │   ├── agent_runtime/  knowledge/   # simulated qualification agent, matching, inventory
 │   │   │   └── cp/ crm/ analytics/ scheduler/ voice/   # scaffolded, unrouted
 │   │   └── main.py            # app + healthz + startup stage migration
-│   └── tests/                 # 45 files, 390 tests
+│   └── tests/                 # 46 files, 426 tests
 ├── frontend/
 │   └── src/
 │       ├── api/                # one axios wrapper per backend resource
@@ -377,7 +393,7 @@ cd backend
 pytest
 ```
 
-390 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, the qualification agent, the AI conversation brain (with a scripted fake LLM — no network), explainable scoring, and the orchestrator. Tests run against `mongomock`, so no live MongoDB is required.
+426 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, the qualification agent, the AI conversation brain (with a scripted fake LLM — no network), explainable scoring, the orchestrator, and the follow-up agent. Tests run against `mongomock`, so no live MongoDB is required.
 
 ## API overview
 
@@ -391,6 +407,7 @@ Base URL: `http://localhost:8000/api/v1`. Full interactive docs at `/docs` (Swag
 | Agent Runtime | `/agent-runtime` (simulated qualification agent, property matches) |
 | Conversations | `/conversations` — the AI qualification conversation |
 | Orchestrator | `/orchestrator/leads/{id}/next-action`, `/orchestrator/leads/{id}/run` |
+| Follow-ups | `/follow-ups/leads/{id}/plan`, `/follow-ups/leads/{id}`, `/follow-ups/leads/{id}/draft`, `/follow-ups/{id}/send`, `/follow-ups/{id}/discard`, `/follow-ups/{id}/response` |
 | Deals | `/deals` |
 | Site Visits | `/site-visits` |
 | Quotations | `/quotations` — incl. `/quotations/{id}/accept` (buyer approval) |
@@ -411,6 +428,9 @@ Notable behaviours:
 | `POST /conversations` | Starts a conversation. `423 governance_blocked` (no call consent / outside 09:00–21:00 IST / DNC); `409` if the lead isn't in a qualifiable stage or already has one running |
 | `POST /conversations/{id}/turns` | Send the lead's words, get the agent's reply and an `ended` flag. `503 llm_unavailable` if no provider answers — nothing is saved for that turn |
 | `POST /conversations/{id}/end` | Hang up and finalise with whatever was captured |
+| `POST /follow-ups/leads/{id}/draft` | Drafts the next follow-up. `409` not_nurturing / not_due_yet / draft_pending / follow_ups_exhausted; `423` if no consented channel. `?force=true` skips only the wait |
+| `POST /follow-ups/{id}/send` | A person confirms the draft was sent; runs the audited governance check (`423` if consent was revoked since, or a call is outside 09:00–21:00 IST) |
+| `POST /follow-ups/{id}/response` | Records the lead's reaction: `interested` → back to Contacted (Qualified if it has a deal); `opt_out` → that channel's consent revoked, lead Lost; `not_interested` / `no_response` → stays in Nurturing |
 | `GET /orchestrator/leads/{id}/next-action` | The recommended next action, its owning agent, and a governance dry run (writes nothing) |
 | `POST /orchestrator/leads/{id}/run` | Runs the action only if safe to automate; otherwise returns `needs_human`, `blocked` or `not_available`. Every run is stored in `orchestrator_runs` |
 
@@ -440,10 +460,11 @@ The frontend (`frontend/src`) is a single design system: shared tokens (`src/ind
 - **Auth** is a client-side session flag, not real authentication — do not deploy this as-is.
 - **The AI conversation is text-only.** Voice (telephony, speech-to-text, text-to-speech) is being built separately; the conversation endpoints are channel-agnostic so a voice layer can call them as they are. There is **no automatic first call within minutes** of a new lead yet.
 - **Free-tier LLMs** have rate limits, occasionally rename models, and may retain prompts. Use dummy lead data in demos. English only. Only the Groq model has been exercised against a real provider; the OpenRouter fallback and the opt-out / call-back paths are covered by tests with a scripted fake model, not a live one.
-- **The Orchestrator has no UI yet** (API only), and it is rule-based by design — no LLM chooses the action.
-- **Not built:** the Follow-up / Nurture Agent; reminders and slot proposals for site visits; LLM-drafted messages; extraction of preferences from a lead's original free-text inquiry.
+- **The Orchestrator is rule-based by design** — no LLM chooses the action.
+- **Follow-ups are drafts, not deliveries.** No WhatsApp, email or telephony provider is integrated, so a person sends the message and confirms it. The WhatsApp governance check uses a *mock* DLT template id (`nurture_followup_v1`), as with the other mock registries.
+- **Not built:** reminders and slot proposals for site visits; LLM-drafted quotation notes; extraction of preferences from a lead's original free-text inquiry; automatic scheduling of follow-ups (a person or the orchestrator's Run button triggers a draft — there is no background timer).
 - **Score visibility is stage-based:** scores are hidden at New and Contact Attempted only, so a lead moved to Nurturing by hand without any contact will show a score.
-- **Planned next:** restructure the Lead page around Stage → Score → Win Probability → Preferences → Matched Properties → Communication Timeline → Next Action, with the orchestrator as the Next Action card; then the Follow-up agent.
+- **Planned next:** a background scheduler so due follow-ups and calls are triggered without a click; the voice channel (separate branch).
 - **No automatic Nurturing yet** — a lead only enters it by a manual move. A visit no-show leaves the lead at Site Visit Scheduled.
 - **"Qualified" counts are stage-based**, so a lead that was qualified and later moved to Nurturing drops out of campaign qualified counts.
 - **Property matching is structured-attribute scoring**, not semantic/vector search (`Qdrant` is provisioned but unused).

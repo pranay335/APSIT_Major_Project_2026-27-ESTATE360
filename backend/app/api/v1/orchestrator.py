@@ -8,6 +8,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
 from app.services.lead.service import LeadNotFoundError
+from app.services.llm.client import LLMClient, get_llm
 from app.services.orchestrator.schemas import NextAction, RunResult
 from app.services.orchestrator.service import decide_next_action, run_next_action
 
@@ -27,8 +28,12 @@ async def get_next_action(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_d
 
 
 @router.post("/leads/{lead_id}/run", response_model=RunResult)
-async def post_run(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+async def post_run(
+    lead_id: str,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+    llm: LLMClient | None = Depends(get_llm),
+):
     try:
-        return await run_next_action(db, lead_id)
+        return await run_next_action(db, lead_id, llm=llm)
     except LeadNotFoundError as e:
         raise _not_found(e)

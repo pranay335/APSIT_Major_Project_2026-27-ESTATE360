@@ -61,7 +61,9 @@ function Prefs({ extracted }) {
   );
 }
 
-export default function AIConversationPanel({ leadId, eligible, ineligibleReason, onFinished }) {
+// `reloadKey` is bumped by the page when something outside this panel (the
+// orchestrator) opens a conversation, so it appears here without a refresh.
+export default function AIConversationPanel({ leadId, eligible, ineligibleReason, onFinished, reloadKey = 0 }) {
   const [active, setActive] = useState(null);
   const [past, setPast] = useState([]);
   const [text, setText] = useState("");
@@ -82,7 +84,7 @@ export default function AIConversationPanel({ leadId, eligible, ineligibleReason
 
   useEffect(() => {
     loadPast();
-  }, [leadId]);
+  }, [leadId, reloadKey]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });

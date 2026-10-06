@@ -29,6 +29,7 @@ import {
   Save,
   Play,
   ChevronRight,
+  ArrowRight,
   Info,
 } from "lucide-react";
 import { changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences } from "../api/leads";
@@ -43,6 +44,8 @@ import { formatCurrency, formatRelativeTime, humanizeStage } from "../utils/form
 import StatusBadge from "../components/StatusBadge";
 import AIConversationPanel from "../components/lead/AIConversationPanel";
 import ScoreBreakdownPanel from "../components/lead/ScoreBreakdownPanel";
+import NextActionPanel from "../components/lead/NextActionPanel";
+import FollowUpPanel from "../components/lead/FollowUpPanel";
 import DecisionBadge from "../components/DecisionBadge";
 import PageHeader from "../components/ui/PageHeader";
 import Avatar from "../components/ui/Avatar";
@@ -110,6 +113,8 @@ export default function LeadDetail() {
   const [callRecords, setCallRecords] = useState([]);
   const [consentUpdating, setConsentUpdating] = useState(null);
   const [agentRunning, setAgentRunning] = useState(false);
+  const [aiReloadKey, setAiReloadKey] = useState(0);
+  const [followUpKey, setFollowUpKey] = useState(0);
   const [agentError, setAgentError] = useState(null);
   const [matches, setMatches] = useState([]);
   const [prefsForm, setPrefsForm] = useState({ budgetMin: "", budgetMax: "", configuration: "", location: "" });
@@ -383,6 +388,19 @@ export default function LeadDetail() {
     }
   }
 
+  async function handleNextActionRan(res) {
+    setLead(await getLead(leadId));
+    reloadAuditLog();
+    reloadMatches();
+    reloadDeal();
+    setFollowUpKey((k) => k + 1);
+    if (res.conversation_id) {
+      // The orchestrator opened a conversation — show it and take the person to it.
+      setAiReloadKey((k) => k + 1);
+      document.getElementById("ai-conversation")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
   async function handleConversationFinished() {
     setLead(await getLead(leadId));
     reloadAuditLog();
@@ -561,6 +579,105 @@ export default function LeadDetail() {
 
       <div className="grid lg:grid-cols-3 gap-5 items-start">
         <div className="lg:col-span-2 space-y-5">
+          <Panel id="score-breakdown" icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
+            <ScoreBreakdownPanel leadId={leadId} refreshKey={`${stage}-${lead.lead_score}-${lead.win_probability}`} />
+          </Panel>
+
+          <Panel id="preferences" icon={UserRound} title="Preferences" subtitle="What the lead wants — filled in by the AI conversation, or by hand here">
+            <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
+              <input
+                type="number"
+                min="0"
+                placeholder="Budget min (₹)"
+                aria-label="Budget minimum"
+                className="field !h-9"
+                value={prefsForm.budgetMin}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMin: e.target.value }))}
+              />
+              <input
+                type="number"
+                min="0"
+                placeholder="Budget max (₹)"
+                aria-label="Budget maximum"
+                className="field !h-9"
+                value={prefsForm.budgetMax}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMax: e.target.value }))}
+              />
+              <select
+                aria-label="Configuration"
+                className="field !h-9"
+                value={prefsForm.configuration}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, configuration: e.target.value }))}
+              >
+                <option value="">Configuration</option>
+                {CONFIGURATIONS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <input
+                placeholder="Preferred location"
+                aria-label="Preferred location"
+                className="field !h-9"
+                value={prefsForm.location}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, location: e.target.value }))}
+              />
+              <div className="col-span-2 md:col-span-4 flex items-center justify-between gap-3">
+                <p className="text-[11px] text-neutral">Updated automatically when an AI conversation captures them — or enter them yourself.</p>
+                <button type="submit" disabled={prefsSaving} className="btn-primary btn-sm shrink-0">
+                  {prefsSaving ? "Saving…" : "Save preferences"}
+                </button>
+              </div>
+            </form>
+            {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
+          </Panel>
+
+          <Panel id="matches" icon={Building2} title="Matched properties" subtitle="Real inventory ranked by how well it fits the preferences">
+            {matches.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-neutral">
+                No matches yet — set at least one preference above, or start an AI conversation below.
+              </div>
+            ) : (
+              <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                {matches.map((m, i) => (
+                  <MatchCard key={m.unit_id} m={m} index={i} />
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel id="ai-conversation" icon={MessageCircle} title="AI conversation & communication timeline" subtitle="Aarav qualifies the lead in a live chat — preferences are extracted and the stage moves on the outcome. Governance runs first.">
+            <AIConversationPanel
+              leadId={leadId}
+              eligible={QUALIFIABLE_STAGES.has(stage)}
+              ineligibleReason={`Not eligible — stage is ${humanizeStage(stage)}.`}
+              onFinished={handleConversationFinished}
+              reloadKey={aiReloadKey}
+            />
+          </Panel>
+
+          <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen by the orchestrator from this lead's stage and facts. Governance is checked first.">
+            <NextActionPanel
+              leadId={leadId}
+              refreshKey={`${stage}|${deal?.stage}|${deal?.units_of_interest?.length ?? 0}|${matches.length}|${lead.consent?.call?.granted}|${aiReloadKey}|${followUpKey}`}
+              onRan={handleNextActionRan}
+            />
+          </Panel>
+
+          <Panel id="follow-up" icon={Send} title="Follow-ups" subtitle="Re-engaging Nurturing leads — the agent drafts on a cadence, only on a channel the lead agreed to; a person sends it">
+            <FollowUpPanel
+              leadId={leadId}
+              refreshKey={followUpKey}
+              onChanged={async () => {
+                setLead(await getLead(leadId));
+                reloadAuditLog();
+                reloadDeal();
+                setFollowUpKey((k) => k + 1);
+              }}
+            />
+          </Panel>
+
           {deal && (
             <Panel id="deal" icon={Handshake} title="Deal" subtitle="Created automatically when this lead reached Qualified">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -821,81 +938,6 @@ export default function LeadDetail() {
               {bookingError && <div className="mb-3"><InlineError>{bookingError}</InlineError></div>}
             </Panel>
           )}
-
-          <Panel icon={Building2} title="Preferences & property matches" subtitle="Feeds the Property Matching Agent, which ranks real inventory by fit">
-            <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
-              <input
-                type="number"
-                min="0"
-                placeholder="Budget min (₹)"
-                aria-label="Budget minimum"
-                className="field !h-9"
-                value={prefsForm.budgetMin}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMin: e.target.value }))}
-              />
-              <input
-                type="number"
-                min="0"
-                placeholder="Budget max (₹)"
-                aria-label="Budget maximum"
-                className="field !h-9"
-                value={prefsForm.budgetMax}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMax: e.target.value }))}
-              />
-              <select
-                aria-label="Configuration"
-                className="field !h-9"
-                value={prefsForm.configuration}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, configuration: e.target.value }))}
-              >
-                <option value="">Configuration</option>
-                {CONFIGURATIONS.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <input
-                placeholder="Preferred location"
-                aria-label="Preferred location"
-                className="field !h-9"
-                value={prefsForm.location}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, location: e.target.value }))}
-              />
-              <div className="col-span-2 md:col-span-4 flex items-center justify-between gap-3">
-                <p className="text-[11px] text-neutral">Captured directly — not extracted from free text (no LLM provider configured yet).</p>
-                <button type="submit" disabled={prefsSaving} className="btn-primary btn-sm shrink-0">
-                  {prefsSaving ? "Saving…" : "Save preferences"}
-                </button>
-              </div>
-            </form>
-            {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
-
-            {matches.length === 0 ? (
-              <div className="mt-4 rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-neutral">
-                No matches yet — set at least one preference above, or run the Qualification Agent below.
-              </div>
-            ) : (
-              <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-                {matches.map((m, i) => (
-                  <MatchCard key={m.unit_id} m={m} index={i} />
-                ))}
-              </div>
-            )}
-          </Panel>
-
-          <Panel id="score-breakdown" icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
-            <ScoreBreakdownPanel leadId={leadId} refreshKey={`${stage}-${lead.lead_score}-${lead.win_probability}`} />
-          </Panel>
-
-          <Panel id="ai-conversation" icon={MessageCircle} title="AI conversation" subtitle="Aarav qualifies the lead in a live chat — preferences are extracted and the stage moves on the outcome. Governance runs first.">
-            <AIConversationPanel
-              leadId={leadId}
-              eligible={QUALIFIABLE_STAGES.has(stage)}
-              ineligibleReason={`Not eligible — stage is ${humanizeStage(stage)}.`}
-              onFinished={handleConversationFinished}
-            />
-          </Panel>
 
           <Panel icon={Bot} title="Qualification Agent" subtitle="Mocked call — the Governance check (DNC, calling hours, consent) is real and mandatory before every run">
             <div className="flex flex-wrap items-center gap-3 mb-4">

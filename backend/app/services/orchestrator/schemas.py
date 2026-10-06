@@ -20,6 +20,7 @@ class Action(str, Enum):
     CREATE_BOOKING = "create_booking"
     COLLECT_PAYMENT = "collect_payment"
     FOLLOW_UP = "follow_up"
+    REVIEW_FOLLOW_UP_DRAFT = "review_follow_up_draft"
     NO_ACTION = "no_action"
 
 

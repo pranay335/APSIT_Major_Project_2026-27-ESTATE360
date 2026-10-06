@@ -6,6 +6,7 @@ from mongomock_motor import AsyncMongoMockClient
 
 from app.db import mongo
 from app.main import app
+from app.services.followup.schemas import FollowUpChannel, FollowUpPlan
 from app.services.lead.schemas import LeadStage
 from app.services.orchestrator.schemas import Action
 from app.services.orchestrator.service import choose_action
@@ -13,8 +14,20 @@ from app.services.orchestrator.service import choose_action
 S = LeadStage
 
 
+def _plan(**over):
+    base = dict(
+        eligible=True, stage="Nurturing", touches_sent=0, max_touches=3, exhausted=False,
+        due=True, channel=FollowUpChannel.WHATSAPP, summary="Follow-up #1 is due now, by whatsapp.",
+    )
+    base.update(over)
+    return FollowUpPlan(**base)
+
+
 def _ctx(stage, **over):
-    base = dict(stage=stage, has_deal=True, deal_has_units=True, has_preference=True, match_count=2, pending_manager_approval=False)
+    base = dict(
+        stage=stage, has_deal=True, deal_has_units=True, has_preference=True, match_count=2,
+        pending_manager_approval=False, followup=_plan(),
+    )
     base.update(over)
     return base
 
@@ -62,6 +75,21 @@ def test_qualified_with_no_preferences_goes_back_to_qualification():
 def test_qualified_with_preferences_but_no_inventory_waits():
     action, _ = choose_action(_ctx(S.QUALIFIED, deal_has_units=False, match_count=0))
     assert action == Action.NO_ACTION
+
+
+def test_nurturing_with_a_pending_draft_goes_to_a_person_to_review():
+    action, _ = choose_action(_ctx(S.NURTURING, followup=_plan(pending_draft_id="abc")))
+    assert action == Action.REVIEW_FOLLOW_UP_DRAFT
+
+
+def test_nurturing_not_yet_due_waits():
+    action, reason = choose_action(_ctx(S.NURTURING, followup=_plan(due=False, summary="Follow-up #1 is due 12 Oct 2026, by call.")))
+    assert action == Action.NO_ACTION and "due 12 Oct" in reason
+
+
+def test_nurturing_with_all_follow_ups_sent_stops():
+    action, reason = choose_action(_ctx(S.NURTURING, followup=_plan(exhausted=True, touches_sent=3, summary="All 3 follow-ups sent")))
+    assert action == Action.NO_ACTION and "All 3" in reason
 
 
 def test_quotation_waiting_on_manager_is_escalated_not_awaited():
@@ -142,12 +170,13 @@ async def test_every_run_is_audited(client):
     assert len(rows) == 1 and rows[0]["action"] == "qualify" and rows[0]["status"] == "executed"
 
 
-async def test_nurturing_lead_reports_followup_agent_not_built(client):
+async def test_freshly_nurtured_lead_is_not_followed_up_yet(client):
     lead_id = await _lead(client)
     await client.post(f"/api/v1/leads/{lead_id}/stage", json={"stage": "Nurturing", "actor": "t"})
     run = (await client.post(f"/api/v1/orchestrator/leads/{lead_id}/run")).json()
-    assert run["decision"]["action"] == "follow_up" and run["decision"]["agent_available"] is False
-    assert run["status"] == "not_available"
+    assert run["decision"]["action"] == "no_action" and run["status"] == "nothing_to_do"
+    assert "due" in run["message"]
+    assert await app.state.test_db.follow_ups.count_documents({}) == 0
 
 
 async def test_lost_lead_has_nothing_to_do(client):

@@ -8,6 +8,7 @@ from app.api.v1 import (
     campaigns,
     conversations,
     deals,
+    follow_ups,
     governance,
     leads,
     orchestrator,
@@ -23,6 +24,7 @@ api_router.include_router(governance.router, prefix="/governance", tags=["govern
 api_router.include_router(agent_runtime.router, prefix="/agent-runtime", tags=["agent-runtime"])
 api_router.include_router(conversations.router, prefix="/conversations", tags=["conversations"])
 api_router.include_router(orchestrator.router, prefix="/orchestrator", tags=["orchestrator"])
+api_router.include_router(follow_ups.router, prefix="/follow-ups", tags=["follow-ups"])
 api_router.include_router(deals.router, prefix="/deals", tags=["deals"])
 api_router.include_router(site_visits.router, prefix="/site-visits", tags=["site-visits"])
 api_router.include_router(quotations.router, prefix="/quotations", tags=["quotations"])
