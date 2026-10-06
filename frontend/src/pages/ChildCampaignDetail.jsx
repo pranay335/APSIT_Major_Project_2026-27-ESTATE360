@@ -31,6 +31,7 @@ import AttributionJourney from "../components/AttributionJourney";
 import CampaignTimelineView from "../components/CampaignTimelineView";
 import IntelligenceCard from "../components/IntelligenceCard";
 import StatusBadge from "../components/StatusBadge";
+import { scoresUnlocked } from "../config/leadStages";
 import { formatCurrency, formatNumber, formatPercent } from "../utils/format";
 
 // Campaign Detail — tabbed workspace (Overview / Performance / Leads /
@@ -466,7 +467,7 @@ function LeadsTable({ leads }) {
               <td className="py-2 px-3">
                 <StatusBadge stage={lead.stage} />
               </td>
-              <td className="py-2 px-3">{lead.lead_score}</td>
+              <td className="py-2 px-3">{scoresUnlocked(lead.stage) ? lead.lead_score : "—"}</td>
               <td className="py-2 px-3">{lead.original_campaign_name ?? "—"}</td>
               <td className="py-2 px-3">{lead.latest_campaign_name ?? "—"}</td>
               <td className="py-2 px-3">{lead.touchpoint_count}</td>

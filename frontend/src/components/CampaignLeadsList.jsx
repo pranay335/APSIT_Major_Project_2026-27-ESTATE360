@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import StatusBadge from "./StatusBadge";
 import Avatar from "./ui/Avatar";
+import { scoresUnlocked } from "../config/leadStages";
 
 // Feature 2 — actual unique Leads attributed to this campaign. Never lists
 // Pre-Leads as separate rows; touchpoint_count reflects how many Pre-Leads
@@ -26,7 +27,7 @@ export default function CampaignLeadsList({ leads, campaignId, limit = 10 }) {
               <StatusBadge stage={lead.stage} />
             </div>
             <p className="text-xs text-neutral mt-1.5 pl-[38px]">
-              Score {lead.lead_score} · First touch: {lead.original_campaign_name ?? "—"} · Latest touch: {lead.latest_campaign_name ?? "—"}
+              {scoresUnlocked(lead.stage) ? `Score ${lead.lead_score}` : "Not scored yet"} · First touch: {lead.original_campaign_name ?? "—"} · Latest touch: {lead.latest_campaign_name ?? "—"}
               {lead.touchpoint_count > 1 ? ` · ${lead.touchpoint_count} touchpoints` : ""}
             </p>
           </li>

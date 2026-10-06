@@ -2,13 +2,27 @@
 API_Specification_V1.md sections 3-14."""
 from fastapi import APIRouter
 
-from app.api.v1 import agent_runtime, bookings, campaigns, deals, governance, leads, properties, quotations, site_visits
+from app.api.v1 import (
+    agent_runtime,
+    bookings,
+    campaigns,
+    conversations,
+    deals,
+    governance,
+    leads,
+    orchestrator,
+    properties,
+    quotations,
+    site_visits,
+)
 
 api_router = APIRouter()
 api_router.include_router(campaigns.router, prefix="/campaigns", tags=["campaigns"])
 api_router.include_router(leads.router, prefix="/leads", tags=["leads"])
 api_router.include_router(governance.router, prefix="/governance", tags=["governance"])
 api_router.include_router(agent_runtime.router, prefix="/agent-runtime", tags=["agent-runtime"])
+api_router.include_router(conversations.router, prefix="/conversations", tags=["conversations"])
+api_router.include_router(orchestrator.router, prefix="/orchestrator", tags=["orchestrator"])
 api_router.include_router(deals.router, prefix="/deals", tags=["deals"])
 api_router.include_router(site_visits.router, prefix="/site-visits", tags=["site-visits"])
 api_router.include_router(quotations.router, prefix="/quotations", tags=["quotations"])

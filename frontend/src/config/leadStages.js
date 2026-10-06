@@ -28,6 +28,11 @@ export const QUALIFIED_OR_BEYOND = new Set([
 // Nothing left to chase — excluded from churn-risk.
 export const CLOSED_STAGES = new Set(["Booked", "Won", "Lost"]);
 
+// Lead score and win probability mean nothing until someone has actually
+// spoken to the lead, so they stay hidden before first contact (mirrors the
+// backend's `scores_unlocked`).
+export const scoresUnlocked = (stage) => stage !== "New" && stage !== "ContactAttempted";
+
 // Stages where running the Qualification Agent makes sense.
 export const QUALIFIABLE_STAGES = new Set(["New", "ContactAttempted", "Contacted", "Nurturing"]);
 

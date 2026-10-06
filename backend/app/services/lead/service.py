@@ -19,8 +19,16 @@ from app.services.lead.schemas import (
     PreferencesUpdate,
     PreLeadCreate,
     PreLeadOut,
+    ScoreBreakdown,
+    ScoreFactor,
 )
-from app.services.lead.scoring import compute_lead_score, compute_win_probability
+from app.services.lead.scoring import (
+    compute_lead_score,
+    compute_win_probability,
+    lead_score_factors,
+    scores_unlocked,
+    win_probability_factors,
+)
 
 _PREFERENCE_FIELDS = ("budget_min", "budget_max", "configuration_preference", "location_preference")
 
@@ -157,6 +165,22 @@ async def get_lead(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     return await db.leads.find_one({"_id": ObjectId(lead_id)})
 
 
+async def _score_inputs(db: AsyncIOMotorDatabase, doc: dict, feedback_interest_level: str | None = None) -> dict:
+    """The facts both scores are computed from — one place, so what is shown
+    to the user is exactly what was used."""
+    consent = doc.get("consent", {})
+    state = doc.get("customer_state", {})
+    return {
+        "stage": LeadStage(state["stage"]),
+        "has_any_consent": any(isinstance(c, dict) and c.get("granted") for c in consent.values()),
+        "has_any_preference": any(state.get(k) not in (None, "") for k in _PREFERENCE_FIELDS),
+        "pre_lead_count": await db.pre_leads.count_documents({"lead_id": doc["_id"]}),
+        "intent": state.get("intent"),
+        # Remembered on the lead so later recomputes don't silently drop it.
+        "interest_level": feedback_interest_level or doc.get("feedback_interest_level"),
+    }
+
+
 async def recompute_scores(
     db: AsyncIOMotorDatabase, lead_id: str, *, feedback_interest_level: str | None = None
 ) -> None:
@@ -167,21 +191,41 @@ async def recompute_scores(
     doc = await get_lead(db, lead_id)
     if not doc:
         return
-
-    stage = LeadStage(doc["customer_state"]["stage"])
-    consent = doc.get("consent", {})
-    has_any_consent = any(isinstance(c, dict) and c.get("granted") for c in consent.values())
-    state = doc.get("customer_state", {})
-    has_any_preference = any(state.get(k) not in (None, "") for k in _PREFERENCE_FIELDS)
-    pre_lead_count = await db.pre_leads.count_documents({"lead_id": ObjectId(lead_id)})
-
+    i = await _score_inputs(db, doc, feedback_interest_level)
     lead_score = compute_lead_score(
-        stage, has_any_consent=has_any_consent, has_any_preference=has_any_preference, pre_lead_count=pre_lead_count
+        i["stage"], has_any_consent=i["has_any_consent"], has_any_preference=i["has_any_preference"],
+        pre_lead_count=i["pre_lead_count"], intent=i["intent"],
     )
-    win_probability = compute_win_probability(stage, feedback_interest_level)
+    win_probability = compute_win_probability(i["stage"], i["interest_level"], i["intent"])
+    updates = {"lead_score": lead_score, "win_probability": win_probability}
+    if feedback_interest_level:
+        updates["feedback_interest_level"] = feedback_interest_level
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": updates})
 
-    await db.leads.update_one(
-        {"_id": ObjectId(lead_id)}, {"$set": {"lead_score": lead_score, "win_probability": win_probability}}
+
+async def get_score_breakdown(db: AsyncIOMotorDatabase, lead_id: str) -> ScoreBreakdown:
+    """GET /leads/{id}/score-breakdown. Hidden (no numbers, no factors) until
+    the lead has actually been contacted."""
+    doc = await get_lead(db, lead_id)
+    if not doc:
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+    i = await _score_inputs(db, doc)
+    if not scores_unlocked(i["stage"]):
+        return ScoreBreakdown(
+            unlocked=False,
+            hidden_reason="Scores appear after the first contact with this lead — nothing is known about them yet.",
+        )
+    lead_factors = lead_score_factors(
+        i["stage"], has_any_consent=i["has_any_consent"], has_any_preference=i["has_any_preference"],
+        pre_lead_count=i["pre_lead_count"], intent=i["intent"],
+    )
+    win_factors = win_probability_factors(i["stage"], i["interest_level"], i["intent"])
+    return ScoreBreakdown(
+        unlocked=True,
+        lead_score=max(0, min(100, sum(f["points"] for f in lead_factors))),
+        win_probability=max(0, min(100, sum(f["points"] for f in win_factors))),
+        lead_factors=[ScoreFactor(**f) for f in lead_factors],
+        win_factors=[ScoreFactor(**f) for f in win_factors],
     )
 
 
@@ -308,6 +352,7 @@ def to_out(doc: dict, deduplicated: bool = False) -> LeadOut:
         consent=Consent(**doc["consent"]),
         lead_score=doc.get("lead_score", 0),
         win_probability=doc.get("win_probability"),
+        scores_unlocked=scores_unlocked(LeadStage(doc["customer_state"]["stage"])),
         deduplicated=deduplicated,
         pre_lead_count=doc.get("pre_lead_count", 0),
         created_at=doc["created_at"],

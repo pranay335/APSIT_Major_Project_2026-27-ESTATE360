@@ -32,6 +32,15 @@ class Settings(BaseSettings):
     estate360_anthropic_api_key: str = ""
     estate360_openai_api_key: str = ""
 
+    # Free-tier, OpenAI-compatible providers used by the Conversation Brain.
+    # `llm_provider` picks which is tried first; the other is the fallback.
+    estate360_llm_provider: str = "groq"  # groq | openrouter
+    estate360_groq_api_key: str = ""
+    estate360_groq_model: str = "openai/gpt-oss-120b"
+    estate360_openrouter_api_key: str = ""
+    estate360_openrouter_model: str = "google/gemma-4-31b-it:free"
+    estate360_llm_timeout_seconds: float = 30.0
+
     # Voice AI
     estate360_deepgram_api_key: str = ""
     estate360_elevenlabs_api_key: str = ""

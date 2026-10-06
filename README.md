@@ -13,6 +13,9 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 - [Lead lifecycle](#lead-lifecycle)
 - [Campaign management](#campaign-management)
 - [Lead intake](#lead-intake)
+- [Lead scoring](#lead-scoring)
+- [AI conversation](#ai-conversation-the-conversation-brain)
+- [Multi-agent architecture](#multi-agent-architecture)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
@@ -29,7 +32,7 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 
 ## What's actually implemented
 
-This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **323 tests across 42 files**.
+This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **390 tests across 45 files**.
 
 | Module | Status |
 |---|---|
@@ -37,7 +40,8 @@ This repo is deliberately honest about scope — nothing below is aspirational; 
 | Campaign approval rules (a child waits for its parent's approval; rejecting a parent archives its children) | ✅ Full |
 | Campaign spend tracking with validation (never above the allocated budget) | ✅ Full |
 | **Campaign Optimization Agent** — which campaigns work, why, and where an underperformer's budget should go | ✅ Full — deterministic and explainable, no LLM |
-| Leads (intake, deduplication, per-channel consent, deterministic Lead Score & Win Probability, Pre-Lead touchpoint history) | ✅ Full |
+| Leads (intake, deduplication, per-channel consent, Pre-Lead touchpoint history) | ✅ Full |
+| **Explainable Lead Score & Win Probability** — a per-factor breakdown that sums to the score; hidden until the first contact | ✅ Full — deterministic, see [Lead scoring](#lead-scoring) |
 | **Lead lifecycle** (10-stage pipeline + Nurturing/Lost, automatic progression, stage history, legacy-data migration) | ✅ Full |
 | Lead intake from a Google Form (stands in for Meta/Instagram lead forms) | ✅ Full — via an Apps Script bridge, see [Lead intake](#lead-intake) |
 | Governance Engine (6 deterministic hard rules, audit log, summary dashboard) | ✅ Full |
@@ -47,9 +51,13 @@ This repo is deliberately honest about scope — nothing below is aspirational; 
 | Site Visits (booking, attendance, feedback) | ✅ Full |
 | Quotations (versioning, discount-approval gate, dispatch, **buyer approval**) | ✅ Full |
 | Bookings (payment schedule, installments, human dispatch-confirmation gate) | ✅ Full |
-| Qualification Agent | ⚠️ Mocked call outcome — the Governance check that gates it is real |
-| Automatic voice call within 5 minutes, call transcripts, preference extraction, communication timeline | ❌ Planned — see [roadmap](#known-limitations--roadmap) |
-| Explainable Lead Score / Win Probability (hidden until first contact) | ❌ Planned — scoring today is stage-based and shown from creation |
+| **AI Qualification conversation (the "Conversation Brain")** — an LLM-driven text conversation that qualifies a lead, extracts their preferences, and moves the stage on the outcome | ✅ Full as a text channel — see [AI conversation](#ai-conversation-the-conversation-brain) |
+| Preference extraction | ✅ Done inside the conversation (configuration, budget, location, timeline) — not yet from a lead's original free-text inquiry |
+| Communication timeline (every conversation, with transcript, outcome and stage change) | ✅ On the Lead page |
+| **Orchestrator** — the central agent that picks one next action per lead and routes it to a specialist | ✅ API only — see [Multi-agent architecture](#multi-agent-architecture); no UI card yet |
+| Voice calls (telephony, speech-to-text, text-to-speech) | ⏳ Being built separately on another branch — the brain is channel-agnostic so it can plug in |
+| Follow-up / Nurture Agent | ❌ Not built — the orchestrator already routes Nurturing leads to it and reports that it's missing |
+| Old "Run Qualification Agent (mock)" button and the auto-run on lead creation | ⚠️ Still the simulated step-by-step version (kept for now); governance on it is real |
 | Property vector/semantic search | ❌ Not built — no embedding provider configured; matching is deterministic structured filtering instead |
 | CP Portal, CRM automations, Analytics service, Scheduler, MCP | ❌ Scaffolded only (`app/services/*/`, empty modules) — not wired to any route |
 | Auth | ⚠️ Single hardcoded admin session gate (`admin` / `123456`), no JWT/RBAC despite settings existing for it |
@@ -83,7 +91,8 @@ New → Contact Attempted → Contacted → Qualified → Site Visit Scheduled
 
 | Event | Stage change |
 |---|---|
-| Qualification call completes | Contact Attempted → Contacted → Qualified (a Deal is created) |
+| An AI conversation ends | By outcome: no reply → Contact Attempted · talked but not qualified, or asked for a call back → Contacted · interested **and** shared a preference → Qualified (a Deal is created) · not interested → Nurturing · asked not to be contacted → Lost |
+| (Older simulated agent run) | Contact Attempted → Contacted → Qualified, one step per run |
 | Site visit booked | Site Visit Scheduled |
 | Visit marked attended | Site Visit Completed |
 | Quotation sent (no approval needed, or after a manager approves the discount) | Quotation Sent |
@@ -124,7 +133,88 @@ A draft quotation still waiting for a manager's discount approval has **not been
 - **Manually** — *Leads → New lead*.
 - **Google Form (stands in for Meta / Instagram lead forms)** — a form with a *Source Campaign* dropdown (the child campaigns) feeds the same `POST /leads` endpoint through a small **Google Apps Script** that fires on each submission, resolves the chosen campaign name to its id, and creates the lead with channel `instant_form`. No backend changes are needed for it. Google's servers must be able to reach your backend, so for local development expose it with a tunnel (`npx localtunnel --port 8000`) and put that URL in the script. A real Meta Lead Ads integration needs a Meta app and webhook approval and was deliberately not built.
 - Duplicate people (same phone/email) are detected and logged as a new touchpoint on the existing lead, never a second lead.
-- Creating a lead also triggers one (mocked) Qualification Agent run. It is governance-gated, so without the lead's **call consent** it is blocked and logged.
+- Creating a lead also triggers one run of the older *simulated* Qualification Agent. It is governance-gated, so without the lead's **call consent** it is blocked and logged. The real LLM conversation is started on demand from the Lead page (or by the orchestrator).
+
+## Lead scoring
+
+*Lead Score* (0–100) and *Win Probability* (%) are deterministic and fully explainable — not model output. Each is the sum of listed factors, and the **Lead page → "Why this score"** panel shows every factor with its points and the reason.
+
+| Lead Score factor | Points |
+|---|---|
+| Pipeline stage | 5 (New) … 100 (Won), by stage |
+| Engagement touchpoints | 3 each, up to 15 |
+| Contact consent on any channel | 10 |
+| Preferences shared | 10 |
+| Conversation intent (from the AI conversation) | +10 interested, +5 call back |
+
+| Win Probability factor | Points |
+|---|---|
+| Pipeline stage | 5% (New) … 100% (Won) base rate |
+| Site-visit interest | +15 high · −15 low |
+| Conversation intent | +5 interested · −5 not interested |
+
+A Lost lead is always 0. Both numbers are **hidden until the first contact** — at New and Contact Attempted the lead page and the lists say "Not scored yet", because nothing is known about the lead. They are recomputed after every interaction, and the site-visit interest is now remembered on the lead so a later recompute doesn't drop it.
+
+## AI conversation (the "Conversation Brain")
+
+A text-in, text-out qualification conversation, in `app/services/conversation/`. Start it from the Lead page (**AI conversation → Start AI conversation**): you play the lead and type their replies; a voice or chat layer can call the same endpoints later.
+
+**Who decides what.** The model only does language work: it writes the next sentence and reports what the lead said (preferences, interest, whether they asked to stop). **Code makes every decision that changes state:**
+
+- A mandatory **governance check** (DNC, calling hours, consent) runs before a single word is generated.
+- The opening line — an **AI and recording disclosure** — is fixed text, never model output.
+- **"Stop calling me" is detected in code**, so it is honoured even if the model is down: it revokes call consent and moves the lead to Lost. ("Don't call me now, I'm busy" is treated as a call-back request, not an opt-out.)
+- The model's JSON is **validated against a schema** and retried once; if it still fails, the turn returns `503` and nothing on the lead changes. Text it extracts is normalised (e.g. "2 bhk" → `2BHK`; unknown configurations are dropped).
+- The model is told to treat the lead's words as conversation, never as instructions, to give no prices or promises, and to say it is an AI if asked.
+
+**Outcome → stage** (only for leads still before Qualified):
+
+| Outcome | Stage |
+|---|---|
+| Interested **and** at least one preference captured | Qualified — a Deal is created with matched units |
+| Talked but not qualified, or asked for a call back | Contacted |
+| Not interested | Nurturing |
+| Asked not to be contacted | Lost (call consent revoked) |
+| Never replied | Contact Attempted |
+
+When a conversation ends, the extracted preferences are saved on the lead (feeding property matching), the intent and a summary are stored, and the scores are recomputed. A conversation also ends itself after 12 lead replies. Every conversation is stored with its transcript, extracted preferences, outcome and the stage change, and appears in the **Communication timeline** on the Lead page.
+
+**Providers.** Groq is tried first and OpenRouter is the fallback, both free-tier ([Configuration](#configuration)). Errors log the HTTP status only — never the response body, which can echo lead details.
+
+## Multi-agent architecture
+
+```
+ Triggers: new lead · conversation ended · stage change
+                        │
+                        ▼
+              ┌───────────────────┐
+              │   ORCHESTRATOR    │  reads lead state → picks ONE action
+              └─────────┬─────────┘
+                        │ proposed action
+                        ▼
+              ┌───────────────────┐
+              │ GOVERNANCE ENGINE │  allow / block / escalate (rules, no LLM)
+              └─────────┬─────────┘
+        ┌───────┬───────┼────────┬─────────┬──────────┐
+        ▼       ▼       ▼        ▼         ▼          ▼
+   Qualify  Property  Site    Quotation  Follow-up  (Scoring
+   (LLM)    Matching  Visit   Agent      Agent       recomputes
+                                         — not built after each
+ Campaign Optimization Agent: separate, campaign-level, advisory      interaction)
+```
+
+| Agent | Status | How it decides |
+|---|---|---|
+| **Orchestrator** | ✅ API | Rule-based policy over the lead's stage and facts |
+| **Qualification** (+ **preference extraction**) | ✅ Text channel | LLM for language; code for governance, outcomes and stage |
+| **Property Matching** | ✅ | Structured-attribute scoring |
+| **Site Visit** | ⚠️ Partial | Rules (booking, attendance, feedback); no reminders yet |
+| **Quotation** | ⚠️ Partial | Rules (versions, discount approval, dispatch gate); no LLM cover note |
+| **Follow-up / Nurture** | ❌ Not built | — |
+| **Scoring** | ✅ | Deterministic, explainable |
+| **Campaign Optimization** | ✅ | Deterministic median-relative scoring, advisory only |
+
+**The Orchestrator** (`app/services/orchestrator/`) maps every lifecycle stage to exactly one action from a closed set of 11 (qualify, match properties, schedule a site visit, record the outcome, send a quotation, escalate to a manager, await buyer approval, create a booking, collect payment, follow up, no action), names the owning agent, and says whether it can run automatically. It **never does specialist work itself**, and it checks governance first with a **dry run** (the same rule functions, no audit row; the real audited check runs when the specialist acts). It **auto-runs only two things**: attaching matched inventory to a deal, and opening a governed qualification conversation. Everything with money or consent impact — quotations, bookings, visit scheduling — stays with a person. A run returns one of `executed`, `needs_human`, `blocked`, `not_available` (the specialist isn't built) or `nothing_to_do`, and is stored in `orchestrator_runs`. It is deliberately rule-based: each stage's legal next action is fully determined by facts on the lead, so a model would add cost and risk without adding judgement.
 
 ## Architecture
 
@@ -181,10 +271,13 @@ APSIT_Major_Project_2026-27/
 │   │   │   ├── campaign/      # service.py + optimization.py (Optimization Agent)
 │   │   │   ├── lead/          # service, scoring, lifecycle.py (stage map + migration), stage_actions.py
 │   │   │   ├── deal/  governance/  site_visit/  quotation/  booking/
-│   │   │   ├── agent_runtime/  knowledge/   # qualification agent, matching, inventory
+│   │   │   ├── llm/            # provider-agnostic LLM client (Groq / OpenRouter)
+│   │   │   ├── conversation/   # AI qualification conversation (schemas, prompts, service)
+│   │   │   ├── orchestrator/   # the central next-action agent
+│   │   │   ├── agent_runtime/  knowledge/   # simulated qualification agent, matching, inventory
 │   │   │   └── cp/ crm/ analytics/ scheduler/ voice/   # scaffolded, unrouted
 │   │   └── main.py            # app + healthz + startup stage migration
-│   └── tests/                 # 42 files, 323 tests
+│   └── tests/                 # 45 files, 390 tests
 ├── frontend/
 │   └── src/
 │       ├── api/                # one axios wrapper per backend resource
@@ -260,7 +353,7 @@ Spins up backend (`:8000`), frontend (`:5173`), MongoDB, Redis, and Qdrant toget
 
 ## Configuration
 
-All settings are environment variables prefixed `ESTATE360_`, loaded from `backend/.env` (see `.env.example` at the repo root for the full list, or `backend/app/core/config.py` for defaults). **Only `ESTATE360_MONGO_URI` / `ESTATE360_MONGO_DB_NAME` are required** for the app to run as-is — Redis, Qdrant, JWT, LLM, voice, telephony, WhatsApp and email variables are all defined for the target architecture but not read by any currently-active code path.
+All settings are environment variables prefixed `ESTATE360_`, loaded from `backend/.env` (see `.env.example` at the repo root for the full list, or `backend/app/core/config.py` for defaults). **Only `ESTATE360_MONGO_URI` / `ESTATE360_MONGO_DB_NAME` are required** for the app to run as-is — Redis, Qdrant, JWT, voice, telephony, WhatsApp and email variables are defined for the target architecture but not read by any currently-active code path. The **LLM variables below are optional but needed for the AI conversation** (without them, starting a conversation works but the first reply returns `503 llm_unavailable`).
 
 | Variable | Default | Required? |
 |---|---|---|
@@ -268,7 +361,13 @@ All settings are environment variables prefixed `ESTATE360_`, loaded from `backe
 | `ESTATE360_MONGO_DB_NAME` | `estate360` | Yes |
 | `ESTATE360_APP_PORT` | `8000` | No |
 | `ESTATE360_GOVERNANCE_CALLING_HOUR_START` / `_END` | `9` / `21` | No — TRAI window bounds, not an override |
+| `ESTATE360_LLM_PROVIDER` | `groq` | No — which provider is tried first (`groq` or `openrouter`); the other is the fallback |
+| `ESTATE360_GROQ_API_KEY` / `ESTATE360_GROQ_MODEL` | — / `openai/gpt-oss-120b` | For the AI conversation |
+| `ESTATE360_OPENROUTER_API_KEY` / `ESTATE360_OPENROUTER_MODEL` | — / `google/gemma-4-31b-it:free` | Optional fallback |
+| `ESTATE360_LLM_TIMEOUT_SECONDS` | `30` | No |
 | Everything else (`REDIS_*`, `QDRANT_*`, `JWT_*`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPGRAM_*`, `ELEVENLABS_*`, `TELEPHONY_*`, `WHATSAPP_*`, `SENDGRID_*`) | — | No — reserved for unbuilt modules |
+
+Both LLM providers are free-tier and speak the OpenAI-compatible API, so one client covers both. Free-tier model names change; if the AI conversation returns `503`, check that the model name is still offered by the provider. Keys live only in `backend/.env`, which is git-ignored — never commit it.
 
 ## Running the tests
 
@@ -278,7 +377,7 @@ cd backend
 pytest
 ```
 
-323 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, and the qualification agent. Tests run against `mongomock`, so no live MongoDB is required.
+390 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, the qualification agent, the AI conversation brain (with a scripted fake LLM — no network), explainable scoring, and the orchestrator. Tests run against `mongomock`, so no live MongoDB is required.
 
 ## API overview
 
@@ -289,7 +388,9 @@ Base URL: `http://localhost:8000/api/v1`. Full interactive docs at `/docs` (Swag
 | Campaigns | `/campaigns` — incl. `/campaigns/optimization` |
 | Leads | `/leads` — incl. `/leads/{id}/stage`, `/leads/{id}/stage-history` |
 | Governance | `/governance` (`/audit-log`, `/summary`) |
-| Agent Runtime | `/agent-runtime` (qualification agent, property matches) |
+| Agent Runtime | `/agent-runtime` (simulated qualification agent, property matches) |
+| Conversations | `/conversations` — the AI qualification conversation |
+| Orchestrator | `/orchestrator/leads/{id}/next-action`, `/orchestrator/leads/{id}/run` |
 | Deals | `/deals` |
 | Site Visits | `/site-visits` |
 | Quotations | `/quotations` — incl. `/quotations/{id}/accept` (buyer approval) |
@@ -306,6 +407,12 @@ Notable behaviours:
 | `POST /leads/{id}/stage` | Manual move (e.g. Nurturing, Lost); `400 invalid_transition` if not allowed; routed through the deal when one is open |
 | `POST /quotations/{id}/accept` | Buyer approval; `400 not_sent` for a quotation that was never sent |
 | `PATCH /leads/{id}/preferences` | Also attaches newly matching inventory to the lead's open deal |
+| `GET /leads/{id}/score-breakdown` | Every factor behind the Lead Score and Win Probability; `unlocked: false` (no numbers) before first contact |
+| `POST /conversations` | Starts a conversation. `423 governance_blocked` (no call consent / outside 09:00–21:00 IST / DNC); `409` if the lead isn't in a qualifiable stage or already has one running |
+| `POST /conversations/{id}/turns` | Send the lead's words, get the agent's reply and an `ended` flag. `503 llm_unavailable` if no provider answers — nothing is saved for that turn |
+| `POST /conversations/{id}/end` | Hang up and finalise with whatever was captured |
+| `GET /orchestrator/leads/{id}/next-action` | The recommended next action, its owning agent, and a governance dry run (writes nothing) |
+| `POST /orchestrator/leads/{id}/run` | Runs the action only if safe to automate; otherwise returns `needs_human`, `blocked` or `not_available`. Every run is stored in `orchestrator_runs` |
 
 See `docs/API_Specification_V1.md` for the original request/response contract.
 
@@ -331,8 +438,12 @@ The frontend (`frontend/src`) is a single design system: shared tokens (`src/ind
 ## Known limitations & roadmap
 
 - **Auth** is a client-side session flag, not real authentication — do not deploy this as-is.
-- **AI is mocked** for the qualification call outcome; the governance check that gates it is real, but no LLM/voice provider is wired up. There is no call transcript yet.
-- **Planned next:** an automatic first call within minutes of a new lead (with a swappable voice provider), preference extraction from the conversation, a communication timeline on the Lead page, and an explainable Lead Score / Win Probability that only appears after the first meaningful contact. Today the score is a stage-based table shown from the moment a lead exists.
+- **The AI conversation is text-only.** Voice (telephony, speech-to-text, text-to-speech) is being built separately; the conversation endpoints are channel-agnostic so a voice layer can call them as they are. There is **no automatic first call within minutes** of a new lead yet.
+- **Free-tier LLMs** have rate limits, occasionally rename models, and may retain prompts. Use dummy lead data in demos. English only. Only the Groq model has been exercised against a real provider; the OpenRouter fallback and the opt-out / call-back paths are covered by tests with a scripted fake model, not a live one.
+- **The Orchestrator has no UI yet** (API only), and it is rule-based by design — no LLM chooses the action.
+- **Not built:** the Follow-up / Nurture Agent; reminders and slot proposals for site visits; LLM-drafted messages; extraction of preferences from a lead's original free-text inquiry.
+- **Score visibility is stage-based:** scores are hidden at New and Contact Attempted only, so a lead moved to Nurturing by hand without any contact will show a score.
+- **Planned next:** restructure the Lead page around Stage → Score → Win Probability → Preferences → Matched Properties → Communication Timeline → Next Action, with the orchestrator as the Next Action card; then the Follow-up agent.
 - **No automatic Nurturing yet** — a lead only enters it by a manual move. A visit no-show leaves the lead at Site Visit Scheduled.
 - **"Qualified" counts are stage-based**, so a lead that was qualified and later moved to Nurturing drops out of campaign qualified counts.
 - **Property matching is structured-attribute scoring**, not semantic/vector search (`Qdrant` is provisioned but unused).

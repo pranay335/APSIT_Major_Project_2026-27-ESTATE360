@@ -123,6 +123,8 @@ class LeadOut(BaseModel):
     consent: Consent
     lead_score: int = 0
     win_probability: int | None = None
+    # False until the first contact — the UI shows no score before then.
+    scores_unlocked: bool = True
     deduplicated: bool = False
     pre_lead_count: int = 0
     created_at: datetime
@@ -236,3 +238,21 @@ class PreLeadOut(BaseModel):
     referral_code: str | None = None
     referral_type: str | None = None
     created_at: datetime
+
+
+class ScoreFactor(BaseModel):
+    key: str
+    label: str
+    points: int
+    max: int | None = None
+    detail: str
+
+
+class ScoreBreakdown(BaseModel):
+    """GET /leads/{leadId}/score-breakdown — why the scores are what they are."""
+    unlocked: bool
+    hidden_reason: str | None = None
+    lead_score: int | None = None
+    win_probability: int | None = None
+    lead_factors: list[ScoreFactor] = Field(default_factory=list)
+    win_factors: list[ScoreFactor] = Field(default_factory=list)

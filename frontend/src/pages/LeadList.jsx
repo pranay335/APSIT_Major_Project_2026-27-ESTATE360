@@ -27,7 +27,7 @@ import Avatar from "../components/ui/Avatar";
 import { useToast } from "../components/ui/Toast";
 import { EmptyState, ErrorState, TableSkeleton } from "../components/ui/States";
 import { downloadCsv, formatRelativeTime, humanizeStage } from "../utils/format";
-import { ALL_STAGES, CLOSED_STAGES } from "../config/leadStages";
+import { ALL_STAGES, CLOSED_STAGES, scoresUnlocked } from "../config/leadStages";
 
 const STAGES = ALL_STAGES;
 const CLOSED = CLOSED_STAGES;
@@ -97,7 +97,9 @@ export default function LeadList() {
       (l) => !searchLower || l.name.toLowerCase().includes(searchLower) || l.phone.includes(searchLower) || l.email?.toLowerCase().includes(searchLower)
     );
     if (scoreSort) {
-      rows = [...rows].sort((a, b) => (scoreSort === "asc" ? a.lead_score - b.lead_score : b.lead_score - a.lead_score));
+      // Hidden scores sort as lowest.
+      const val = (l) => (scoresUnlocked(l.customer_state.stage) ? l.lead_score : -1);
+      rows = [...rows].sort((a, b) => (scoreSort === "asc" ? val(a) - val(b) : val(b) - val(a)));
     }
     return rows;
   }, [leads, searchLower, scoreSort]);
@@ -123,8 +125,8 @@ export default function LeadList() {
       l.email ?? "",
       campaignNames.get(l.campaign_id) ?? l.campaign_id,
       l.customer_state.stage,
-      l.lead_score,
-      l.win_probability ?? "",
+      scoresUnlocked(l.customer_state.stage) ? l.lead_score : "",
+      scoresUnlocked(l.customer_state.stage) ? (l.win_probability ?? "") : "",
       l.pre_lead_count ?? 0,
     ]);
     downloadCsv("leads.csv", [header, ...rows]);
@@ -244,7 +246,7 @@ export default function LeadList() {
                       <StatusBadge stage={lead.customer_state.stage} />
                     </td>
                     <td>
-                      <ScoreMeter score={lead.lead_score} />
+                      <ScoreMeter score={lead.lead_score} locked={!scoresUnlocked(lead.customer_state.stage)} />
                     </td>
                     <td className="text-neutral whitespace-nowrap">{formatRelativeTime(lastActivity(lead))}</td>
                     <td>
@@ -278,7 +280,7 @@ export default function LeadList() {
                     <p className="text-xs text-neutral mt-0.5">{lead.phone}</p>
                     <div className="mt-2 flex items-center justify-between gap-2">
                       <StatusBadge stage={lead.customer_state.stage} />
-                      <ScoreMeter score={lead.lead_score} />
+                      <ScoreMeter score={lead.lead_score} locked={!scoresUnlocked(lead.customer_state.stage)} />
                     </div>
                   </div>
                 </Link>
@@ -314,7 +316,14 @@ function RiskPill({ lead }) {
 }
 
 // Lead score is 0–100 (deterministic scoring in the lead service).
-export function ScoreMeter({ score }) {
+export function ScoreMeter({ score, locked = false }) {
+  if (locked) {
+    return (
+      <span className="text-xs text-neutral min-w-[92px] inline-block" title="Scores appear after the first contact">
+        Not scored yet
+      </span>
+    );
+  }
   const pct = Math.max(0, Math.min(100, score ?? 0));
   const color = pct >= 70 ? "bg-success" : pct >= 40 ? "bg-primary" : "bg-gray-400";
   return (

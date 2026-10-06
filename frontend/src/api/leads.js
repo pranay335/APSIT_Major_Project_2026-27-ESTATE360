@@ -38,6 +38,11 @@ export async function changeLeadStage(leadId, stage, actor = "Manual") {
   return data;
 }
 
+export async function getScoreBreakdown(leadId) {
+  const { data } = await apiClient.get(`/leads/${leadId}/score-breakdown`);
+  return data;
+}
+
 export async function getStageHistory(leadId) {
   const { data } = await apiClient.get(`/leads/${leadId}/stage-history`);
   return data;

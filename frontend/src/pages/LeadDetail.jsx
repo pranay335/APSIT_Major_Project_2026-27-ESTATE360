@@ -31,7 +31,7 @@ import {
   ChevronRight,
   Info,
 } from "lucide-react";
-import { changeLeadStage, getLead, getPreLeads, updateConsent, updatePreferences } from "../api/leads";
+import { changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, runQualificationAgent } from "../api/agentRuntime";
@@ -41,6 +41,8 @@ import { acceptQuotation, approveQuotation, createQuotation, dispatchQuotation, 
 import { confirmDispatch, createBooking, getPaymentSchedule, listBookings, recordPayment } from "../api/bookings";
 import { formatCurrency, formatRelativeTime, humanizeStage } from "../utils/format";
 import StatusBadge from "../components/StatusBadge";
+import AIConversationPanel from "../components/lead/AIConversationPanel";
+import ScoreBreakdownPanel from "../components/lead/ScoreBreakdownPanel";
 import DecisionBadge from "../components/DecisionBadge";
 import PageHeader from "../components/ui/PageHeader";
 import Avatar from "../components/ui/Avatar";
@@ -48,7 +50,7 @@ import ConfirmDialog from "../components/ui/ConfirmDialog";
 import { ErrorState, InlineError, Skeleton } from "../components/ui/States";
 import { StatusRing } from "../components/dashboard/GovernanceHealth";
 import { EASE } from "../components/animations/motion";
-import { BOOKABLE_STAGES, MANUAL_MOVES, MOVE_LABELS, QUALIFIABLE_STAGES, QUOTABLE_STAGES, STAGE_PATH } from "../config/leadStages";
+import { BOOKABLE_STAGES, MANUAL_MOVES, MOVE_LABELS, QUALIFIABLE_STAGES, QUOTABLE_STAGES, STAGE_PATH, scoresUnlocked } from "../config/leadStages";
 
 const CONFIGURATIONS = ["1BHK", "2BHK", "3BHK", "Villa", "Studio"];
 const PAYMENT_PLAN_TYPES = ["DownPayment", "CLP", "Flexi"];
@@ -381,6 +383,13 @@ export default function LeadDetail() {
     }
   }
 
+  async function handleConversationFinished() {
+    setLead(await getLead(leadId));
+    reloadAuditLog();
+    reloadMatches();
+    reloadDeal();
+  }
+
   async function handleRunQualificationAgent() {
     setAgentRunning(true);
     setAgentError(null);
@@ -516,18 +525,27 @@ export default function LeadDetail() {
             </div>
           </div>
           <div className="flex items-center gap-5 shrink-0">
-            <div className="flex items-center gap-3">
-              <StatusRing value={(lead.lead_score ?? 0) / 100} size={72} stroke={7} label={lead.lead_score ?? 0} />
-              <div>
-                <p className="text-xs text-neutral">Lead score</p>
-                <p className="text-sm font-medium text-gray-900">out of 100</p>
+            {scoresUnlocked(stage) ? (
+              <>
+                <a href="#score-breakdown" className="flex items-center gap-3" title="See how this score is built">
+                  <StatusRing value={(lead.lead_score ?? 0) / 100} size={72} stroke={7} label={lead.lead_score ?? 0} />
+                  <div>
+                    <p className="text-xs text-neutral">Lead score</p>
+                    <p className="text-sm font-medium text-gray-900">out of 100</p>
+                  </div>
+                </a>
+                <div className="w-px h-12 bg-gray-200" />
+                <div>
+                  <p className="text-xs text-neutral">Win probability</p>
+                  <p className="text-2xl font-semibold text-gray-900 tabular-nums">{lead.win_probability != null ? `${lead.win_probability}%` : "—"}</p>
+                </div>
+              </>
+            ) : (
+              <div className="max-w-[200px]">
+                <p className="text-sm font-medium text-gray-900">Not scored yet</p>
+                <p className="text-xs text-neutral">Score and win probability appear after the first contact.</p>
               </div>
-            </div>
-            <div className="w-px h-12 bg-gray-200" />
-            <div>
-              <p className="text-xs text-neutral">Win probability</p>
-              <p className="text-2xl font-semibold text-gray-900 tabular-nums">{lead.win_probability != null ? `${lead.win_probability}%` : "—"}</p>
-            </div>
+            )}
           </div>
         </div>
         <StageStepper stage={stage} />
@@ -864,6 +882,19 @@ export default function LeadDetail() {
                 ))}
               </div>
             )}
+          </Panel>
+
+          <Panel id="score-breakdown" icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
+            <ScoreBreakdownPanel leadId={leadId} refreshKey={`${stage}-${lead.lead_score}-${lead.win_probability}`} />
+          </Panel>
+
+          <Panel id="ai-conversation" icon={MessageCircle} title="AI conversation" subtitle="Aarav qualifies the lead in a live chat — preferences are extracted and the stage moves on the outcome. Governance runs first.">
+            <AIConversationPanel
+              leadId={leadId}
+              eligible={QUALIFIABLE_STAGES.has(stage)}
+              ineligibleReason={`Not eligible — stage is ${humanizeStage(stage)}.`}
+              onFinished={handleConversationFinished}
+            />
           </Panel>
 
           <Panel icon={Bot} title="Qualification Agent" subtitle="Mocked call — the Governance check (DNC, calling hours, consent) is real and mandatory before every run">

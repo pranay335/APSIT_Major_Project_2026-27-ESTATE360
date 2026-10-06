@@ -33,6 +33,8 @@ Estate360 models one pipeline, top to bottom:
 Campaign → Lead → Qualification → Deal → Site Visit → Quotation → Booking
 ```
 
+Qualification is done by an **AI conversation**: a short chat in which the AI assistant ("Aarav") asks the lead what they want, and the system records the answers, scores the lead and moves its stage. The AI only handles the conversation — the checks and every stage change are decided by fixed rules.
+
 - A **Campaign** brings in **Leads** (typed in by hand, or captured from the Google Form).
 - A Lead is **qualified** (budget, preferences captured) — once qualified, a **Deal** is created for it automatically.
 - Every lead sits in one **stage** of a fixed lifecycle, and the stage moves on its own as real things happen: a call, a booked visit, a quotation sent, the buyer's approval, a booking.
@@ -199,7 +201,7 @@ How it judges: five metrics (qualification rate, site-visit rate, booking rate, 
 
 **From the Google Form:** see [6.4](#64-capturing-leads-from-the-google-form).
 
-A brand-new lead also triggers one automatic (mocked) Qualification Agent run. It is checked by the Governance Engine like any call, so unless the lead's **call consent** is on file it will be **blocked and logged** — that's the safety check working, not an error.
+A brand-new lead also triggers one automatic run of the older *simulated* Qualification Agent. It is checked by the Governance Engine like any call, so unless the lead's **call consent** is on file it will be **blocked and logged** — that's the safety check working, not an error. The real AI conversation is started by you from the Lead page ([Step 1](#step-1--qualify-the-lead)).
 
 ### 6.2 The Leads list
 
@@ -207,6 +209,7 @@ A brand-new lead also triggers one automatic (mocked) Qualification Agent run. I
 - **Filter** by stage or by campaign (the campaign filter can also arrive pre-set — e.g. clicking "View all leads" from a campaign's page).
 - **Sort** by Lead Score (click the column header).
 - Each row shows: avatar, contact (with per-channel consent icons), campaign, stage badge, score meter, last activity, churn risk pill, touchpoint count.
+- **"Not scored yet"** appears instead of a score for leads that haven't been contacted (stage New or Contact Attempted) — there is nothing to score yet. Those leads sort to the bottom when sorting by score, and are left blank in the CSV.
 - **Export** the current filtered view as CSV.
 - Click any row to open the full **Lead Detail** page.
 
@@ -224,17 +227,17 @@ New → Contact Attempted → Contacted → Qualified → Site Visit Scheduled
 | Stage | Meaning | How a lead gets there |
 |---|---|---|
 | **New** | Generated, not contacted yet | On creation |
-| **Contact Attempted** | We tried; no real conversation | A qualification call (first run) |
-| **Contacted** | A real conversation happened | A qualification call (next run) |
-| **Qualified** | Needs understood — a **Deal** now exists | A qualification call (next run) |
+| **Contact Attempted** | We tried; no real conversation | An AI conversation where the lead never replied |
+| **Contacted** | A real conversation happened | An AI conversation that didn't qualify the lead, or ended in a "call me back" |
+| **Qualified** | Needs understood — a **Deal** now exists | An AI conversation where the lead was interested **and** shared at least one preference |
 | **Site Visit Scheduled** | A visit is booked | *Book site visit* |
 | **Site Visit Completed** | The buyer attended | *Mark attended* |
 | **Quotation Sent** | A quotation has gone to the buyer | Creating a quotation (no discount approval needed), or a manager approving the discount |
 | **Quotation Approved** | The **buyer** approved it | *Mark approved by buyer* |
 | **Booked** | Booking made | *Create booking* |
 | **Won** | Sale completed | *Mark as won* |
-| **Nurturing** | Not ready now — follow up later | *Move to nurturing* (manual) |
-| **Lost** | Closed without a sale | *Mark as lost* (manual, asks to confirm) |
+| **Nurturing** | Not ready now — follow up later | *Move to nurturing* (manual), or an AI conversation where the lead said they're not interested |
+| **Lost** | Closed without a sale | *Mark as lost* (manual, asks to confirm), or a lead who asked not to be contacted |
 
 The stage moves **by itself** when the real event happens — you don't set it by hand except for Nurturing, Lost, and Won. Every change is kept in a stage history with what caused it.
 
@@ -253,14 +256,25 @@ A Google Form stands in for an Instagram/Facebook lead form. Anyone who fills it
 
 ## 7. The full lead-to-booking user flow
 
-This is the core workflow. Walk a single lead through it end to end on its **Lead Detail** page (`/leads/:id`). The page is laid out as: header with **stage stepper, Lead Score and Win Probability** → an **Actions** row → the **Deal** panel → **Preferences & property matches** → **Qualification Agent** → **Contact history**, with **Consent**, **Attribution** and **Governance events** on the right.
+This is the core workflow. Walk a single lead through it end to end on its **Lead Detail** page (`/leads/:id`). The page is laid out as: header with **stage stepper, Lead Score and Win Probability** → an **Actions** row → the **Deal** panel → **Preferences & property matches** → **Why this score** → **AI conversation** (with the **Communication timeline**) → the older simulated **Qualification Agent** → **Contact history**, with **Consent**, **Attribution** and **Governance events** on the right.
 
 ### Step 1 — Qualify the lead
 
 - **Consent** (right sidebar) — switch Calls / WhatsApp / Email on as appropriate. Outreach is checked against these before anything is sent.
 - **Preferences & property matches** — enter Budget min/max, Configuration (1BHK/2BHK/3BHK/Villa/Studio) and Preferred location, then **Save preferences**. Matching units from real inventory appear below immediately, each with a fit-score ring and the reasons it matched. If the lead already has a deal, the matching units are also attached to it as its **units of interest** (needed to raise a quotation).
-- **Qualification Agent** — for a lead that's New / Contact Attempted / Contacted / Nurturing, click **Run Qualification Agent (mock)**. The call outcome is simulated, but the Governance check (DNC, calling hours, consent) is real. Each completed run moves the lead one step: **New → Contact Attempted → Contacted → Qualified**. If governance blocks or escalates it, you see the decision and reason.
+- **AI conversation** — for a lead that's New / Contact Attempted / Contacted / Nurturing, click **Start AI conversation**.
+  1. The Governance check runs first (DNC, calling hours 09:00–21:00 IST, call consent). If it refuses, you see exactly which rule failed — switch call consent on, or try within calling hours.
+  2. The agent opens with a fixed line saying it is an AI assistant and the conversation may be recorded, then asks one question at a time: configuration, budget, location, timeline.
+  3. **You type the lead's replies** in the box and press **Send** (this stands in for a real call until the voice channel exists). The preferences it has understood appear live under the chat.
+  4. It ends when the agent has what it needs, the lead says they're not interested or want a call back, or after 12 replies — or click **End** to hang up yourself.
+  5. The lead's **stage, preferences, score, deal and matches update automatically** from how it went (see [6.3](#63-lead-stages)).
+  - If the lead says something like *"please stop calling me"*, the system honours it immediately: call consent is switched off and the lead is marked **Lost**.
+  - If the AI model can't be reached, you'll see an error and your typed message is kept so you can resend it; nothing is saved for that turn.
+- **Communication timeline** (under the chat) — every past conversation with its outcome, the stage change, a short summary, what was captured, and the full transcript (click to expand).
+- **Qualification Agent (mock)** — the older simulated button is still there: each run just moves the lead one step (New → Contact Attempted → Contacted → Qualified). It does not hold a conversation.
 - On reaching **Qualified**, a **Deal** is created automatically.
+
+**Why this score.** Under the preferences, this panel lists every point in the **Lead Score** and **Win Probability** with its reason (pipeline stage, touchpoints, consent, preferences shared, conversation intent, site-visit interest). The factors add up exactly to the numbers in the header. Before the lead has been contacted, the page shows *"Not scored yet"* instead.
 
 ### Step 2 — Book a site visit
 
@@ -396,8 +410,11 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | **Pre-Lead / touchpoint** | Each individual contact (a form fill, a call, a WhatsApp message) is logged as a Pre-Lead. Several Pre-Leads with the same phone/email dedupe into one **Lead** — the touchpoint count on a lead is how many Pre-Leads it has. |
 | **Instant form** | The channel label for leads that arrive through the Google Form (standing in for an ad platform's native lead form). |
 | **First touch / latest touch** | The campaign that generated the *first* Pre-Lead for a lead vs. the campaign that generated the *most recent* one — tracked separately for attribution. |
-| **Lead Score** | A deterministic 0–100 score — not AI-generated, fully explainable. Today it is driven mainly by the lead's stage. |
-| **Win Probability** | A related deterministic percentage estimating likelihood to close. |
+| **Lead Score** | A deterministic 0–100 score — not AI-generated, fully explainable (see *Why this score* on the Lead page). Hidden until the lead's first contact. |
+| **Win Probability** | A related deterministic percentage estimating the likelihood to close, built from the stage plus site-visit interest and conversation intent. Also hidden until first contact. |
+| **AI conversation / Conversation Brain** | The text conversation in which the AI assistant qualifies a lead. The AI writes the words; fixed rules do the governance checks and decide the stage. |
+| **Communication timeline** | The list of every conversation with a lead, with its transcript and outcome. |
+| **Orchestrator** | The central agent that, for any lead, picks the single next action and which specialist (or person) should do it. Currently available through the API only. |
 | **Deal** | Created automatically the moment a Lead reaches **Qualified** — one open Deal per Lead. A deal's stage and its lead's stage are always the same. |
 | **Efficiency score** | The Optimization Agent's 0–100 rating of a campaign against the rest of the portfolio. |
 | **Unspent budget** | Allocated budget minus recorded actual spend — the part the Optimization Agent may propose to reallocate. |
@@ -418,8 +435,12 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | A campaign was archived and I didn't archive it | Its **parent was rejected**, which archives every child automatically. Archived campaigns can't be reopened — create a new campaign instead. |
 | **Edit spend** is disabled, or saving spend is refused | Spend needs a **budget** first, and can't be negative or greater than the allocated budget. You also can't lower a budget below what's already been spent. |
 | Optimization shows "insufficient data" for everything | Campaigns need at least **5 leads**, and at least two campaigns must have that many, to be compared. Cost metrics also need **actual spend** recorded. |
-| "Qualification Agent" button is disabled | The lead isn't in an eligible stage (New / Contact Attempted / Contacted / Nurturing) — check the stage badge next to its name. |
-| The agent run says **Blocked by Governance** | Expected for a lead with no **call consent** on file, or outside 09:00–21:00 IST. Grant consent in the sidebar and run it again within calling hours. |
+| "Start AI conversation" is disabled | The lead isn't in an eligible stage (New / Contact Attempted / Contacted / Nurturing) — check the stage badge next to its name. |
+| Starting the conversation says governance blocked it | Expected for a lead with no **call consent** on file, or outside 09:00–21:00 IST, or on the DNC list. Grant consent in the sidebar and try again within calling hours. |
+| "A conversation is already active" | This lead already has an open conversation — it reappears in the chat box when you reload the page. Finish or **End** it first. |
+| The agent doesn't reply and shows an error | The AI model couldn't be reached (rate limit, wrong or missing API key, or a model name the provider no longer offers). Your message is kept — resend it. The administrator should check the `ESTATE360_GROQ_*` / `ESTATE360_OPENROUTER_*` settings in `backend/.env`. |
+| A lead shows "Not scored yet" | It hasn't been contacted yet (New or Contact Attempted). Scores appear after the first real conversation. |
+| The agent run says **Blocked by Governance** (older simulated agent) | Same causes as above: no call consent, or outside 09:00–21:00 IST. |
 | Can't create a quotation / booking | The deal needs a **unit of interest** — save the lead's Preferences so Property Matching can attach one. A **booking** also needs the deal at **Quotation Approved**, so mark the quotation as approved by the buyer first. |
 | **Mark approved by buyer** is missing or refused | Only a quotation that has actually been **sent** can be approved. A draft waiting for a manager's discount approval must be approved (and so sent) first. |
 | A quotation went out but the lead is still at Site Visit Completed | The deal is over ₹1 Cr and is held for manager review under the high-value rule. |

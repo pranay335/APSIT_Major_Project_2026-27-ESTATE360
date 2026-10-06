@@ -15,6 +15,7 @@ from app.services.lead.schemas import (
     PreferencesUpdate,
     PreLeadCreate,
     PreLeadOut,
+    ScoreBreakdown,
     StageChange,
     StageEventOut,
 )
@@ -25,6 +26,7 @@ from app.services.lead.service import (
     add_manual_pre_lead,
     create_lead,
     get_lead,
+    get_score_breakdown,
     list_leads,
     list_pre_leads,
     pre_lead_to_out,
@@ -115,6 +117,14 @@ async def post_lead_stage(lead_id: str, payload: StageChange, db: AsyncIOMotorDa
         raise HTTPException(status_code=400, detail={"error": {"code": "invalid_transition", "message": str(e)}})
     except DealStageBlockedByGovernanceError as e:
         raise HTTPException(status_code=423, detail={"error": {"code": "governance_blocked", "message": str(e)}})
+
+
+@router.get("/{lead_id}/score-breakdown", response_model=ScoreBreakdown)
+async def get_lead_score_breakdown(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    try:
+        return await get_score_breakdown(db, lead_id)
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
 
 
 @router.get("/{lead_id}/stage-history", response_model=list[StageEventOut])
