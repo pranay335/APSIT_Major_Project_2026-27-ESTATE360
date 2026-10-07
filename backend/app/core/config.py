@@ -122,6 +122,10 @@ class Settings(BaseSettings):
         ),
     )
     estate360_voice_llm_model: str = "qwen/qwen3.8-27b"
+    # Speech fragments arriving within this many seconds of each other form ONE caller turn.
+    estate360_voice_turn_merge_window_seconds: float = 0.8
+    # Below this average Deepgram confidence the agent asks the caller to repeat instead of guessing.
+    estate360_voice_min_stt_confidence: float = 0.55
     estate360_deepgram_language: str = "en-IN"
     estate360_deepgram_model: str = Field(
         default="nova-2",

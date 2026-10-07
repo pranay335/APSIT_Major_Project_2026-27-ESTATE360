@@ -34,7 +34,7 @@ from app.services.voice.intelligence import (
 from app.services.voice.memory import get_conversation_memory
 from app.services.voice.observability import log_voice_event, operational_metrics
 from app.services.voice.persistence import get_voice_persistence
-from app.services.voice.prompts import DISCLOSURE_STATEMENT, build_system_prompt
+from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, build_system_prompt
 from app.services.voice.security import (
     reconstruct_public_webhook_url,
     validate_lead_id,
@@ -862,6 +862,15 @@ async def media_stream(ws: WebSocket):
 
         except Exception:
             stop_event.set()
+        finally:
+            # The Twilio side is finished; close Deepgram now so the call is finalized promptly
+            # instead of waiting for Deepgram's own idle timeout.
+            stop_event.set()
+            if dg_ws_holder[0]:
+                try:
+                    await dg_ws_holder[0].close()
+                except Exception:
+                    pass
 
     async def keepalive():
         try:
@@ -875,8 +884,98 @@ async def media_stream(ws: WebSocket):
         except asyncio.CancelledError:
             pass
 
+    async def speak_canned(text: str, gen_id: int, heard: str):
+        """Speaks a fixed line (no LLM) and records it; used to ask the caller to repeat."""
+        try:
+            session_state.assistant_is_speaking = True
+            tts_task = asyncio.create_task(tts(text))
+            session_state.active_tts_tasks.add(tts_task)
+            session_state.current_tts_task = tts_task
+            audio = await tts_task
+            session_state.active_tts_tasks.discard(tts_task)
+
+            if not session_state.is_generation_current(gen_id):
+                session_state.assistant_is_speaking = False
+                return
+
+            if audio and session_state.stream_sid:
+                playback_task = asyncio.create_task(
+                    play_audio(ws, audio, session_state.stream_sid, f"reprompt_gen_{gen_id}", gen_id, session_state)
+                )
+                session_state.current_playback_task = playback_task
+                await playback_task
+            else:
+                session_state.assistant_is_speaking = False
+
+            now = datetime.now(timezone.utc).isoformat()
+            for role, line in (("user", f"[unclear] {heard}"), ("assistant", text)):
+                session_state.transcript.append({"role": role, "text": line, "timestamp": now})
+                if session_state.stream_sid:
+                    session_state.track_background_task(
+                        asyncio.create_task(persistence.append_turn(session_state.stream_sid, role, line))
+                    )
+        except asyncio.CancelledError:
+            session_state.assistant_is_speaking = False
+        except Exception as e:
+            session_state.assistant_is_speaking = False
+            print(f"[Reprompt error] {e}")
+
     async def transcriber():
         dg_ws = dg_ws_holder[0]
+        # Deepgram splits one spoken sentence into several finals at every short pause. Hold them
+        # for a moment and answer the whole utterance once, instead of replying to each fragment.
+        pending: list[tuple[str, float]] = []
+        flush_task: asyncio.Task | None = None
+        reprompts_in_row = 0
+        last_final_time = 0.0
+
+        def cancel_flush():
+            nonlocal flush_task
+            if flush_task and not flush_task.done():
+                flush_task.cancel()
+            flush_task = None
+
+        async def dispatch_pending():
+            nonlocal flush_task, reprompts_in_row
+            await asyncio.sleep(settings.estate360_voice_turn_merge_window_seconds)
+            parts = list(pending)
+            pending.clear()
+            flush_task = None
+            if not parts:
+                return
+
+            text = " ".join(t for t, _ in parts)
+            words = sum(len(t.split()) for t, _ in parts) or 1
+            confidence = sum(c * len(t.split()) for t, c in parts) / words
+            log_voice_event("stt_final", {
+                "session_id": session_state.stream_sid,
+                "call_sid": session_state.call_sid,
+                "length": len(text),
+                "fragments": len(parts),
+                "confidence": round(confidence, 3),
+            })
+
+            session_state.current_generation_id += 1
+            gen_id = session_state.current_generation_id
+
+            if confidence < settings.estate360_voice_min_stt_confidence and reprompts_in_row < 2:
+                reprompts_in_row += 1
+                print(f"[Caller unclear] confidence={confidence:.2f} heard={text!r}")
+                log_voice_event("stt_low_confidence", {
+                    "session_id": session_state.stream_sid,
+                    "call_sid": session_state.call_sid,
+                    "confidence": round(confidence, 3),
+                })
+                session_state.current_generation_task = asyncio.create_task(
+                    speak_canned(REPROMPT_TEXT, gen_id, text)
+                )
+                return
+
+            reprompts_in_row = 0
+            session_state.current_generation_task = asyncio.create_task(
+                process_turn(text, gen_id, last_final_time)
+            )
+
         try:
             async for raw in dg_ws:
                 if stop_event.is_set():
@@ -891,6 +990,7 @@ async def media_stream(ws: WebSocket):
                     continue
 
                 transcript = alts[0].get("transcript", "").strip()
+                confidence = float(alts[0].get("confidence", 1.0) or 0.0)
                 is_final = result.get("is_final", False)
 
                 if not transcript:
@@ -910,6 +1010,8 @@ async def media_stream(ws: WebSocket):
 
                 if not is_final:
                     session_state.user_is_speaking = True
+                    if is_meaningful_speech(transcript):
+                        cancel_flush()  # caller is still talking: keep collecting
                     continue
 
                 # Final transcript received for caller utterance
@@ -919,24 +1021,18 @@ async def media_stream(ws: WebSocket):
                 if not is_meaningful_speech(transcript):
                     continue
 
-                log_voice_event("stt_final", {
-                    "session_id": session_state.stream_sid,
-                    "call_sid": session_state.call_sid,
-                    "length": len(transcript),
-                })
-
-                session_state.current_generation_id += 1
-                gen_id = session_state.current_generation_id
-                stt_final_time = time.perf_counter()
-                session_state.current_generation_task = asyncio.create_task(
-                    process_turn(transcript, gen_id, stt_final_time)
-                )
+                pending.append((transcript, confidence))
+                last_final_time = time.perf_counter()
+                cancel_flush()
+                flush_task = session_state.track_background_task(asyncio.create_task(dispatch_pending()))
 
         except asyncio.CancelledError:
             pass
         except Exception as e:
             operational_metrics.record_stt_error()
             print(f"[Transcriber error] {e}")
+        finally:
+            cancel_flush()
 
     call_error = False
     try:

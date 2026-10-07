@@ -18,6 +18,7 @@ from app.api.v1 import voice
 from app.core.config import settings
 from app.main import app
 from app.services.agent_runtime.runtime import AgentRuntimeEvent, AgentRuntimeEventType
+from app.services.voice.prompts import REPROMPT_TEXT
 
 LEAD_ID = "6ac6921a05dc3d78800e1b53"
 PHONE = "+918237488172"
@@ -38,9 +39,13 @@ class FakeDeepgram:
     def __init__(self, script, tail: float = 0.0):
         self.script = script
         self.tail = tail
+        self._closed = asyncio.Event()
 
     async def send(self, _data):
         return None
+
+    async def close(self):
+        self._closed.set()
 
     def __aiter__(self):
         return self._gen()
@@ -49,7 +54,10 @@ class FakeDeepgram:
         for delay, message in self.script:
             await asyncio.sleep(delay)
             yield json.dumps(message)
-        await asyncio.sleep(self.tail)
+        try:
+            await asyncio.wait_for(self._closed.wait(), self.tail)
+        except asyncio.TimeoutError:
+            pass
 
 
 class FakeDeepgramConnect:
@@ -99,16 +107,19 @@ class CallHarness:
 
 
 @contextmanager
-def run_call(*, script=(), custom_parameters=None, hold: float = 1.0, tail: float = 0.0, window: float = 0.15):
-    """Open a call, replay `script` from Deepgram, wait `hold` seconds, hang up."""
+def run_call(*, script=(), custom_parameters=None, hold: float = 1.0, window: float = 0.15):
+    """Open a call, replay `script` from Deepgram, wait `hold` seconds, hang up.
+
+    The fake Deepgram socket stays open for the whole call, as a real one does."""
     harness = CallHarness()
-    dg = FakeDeepgram(list(script), tail=tail)
+    dg = FakeDeepgram(list(script), tail=hold)
     connect = FakeDeepgramConnect(dg, harness.deepgram_urls)
     with patch.object(voice, "ws_connect", connect), \
          patch.object(voice, "get_agent_runtime", lambda provider=None: harness.runtime), \
          patch.object(voice, "tts", harness.fake_tts), \
          patch.object(voice, "get_voice_persistence", lambda: harness.persistence), \
-         patch.object(voice, "get_conversation_memory", lambda: harness.memory):
+         patch.object(voice, "get_conversation_memory", lambda: harness.memory), \
+         patch.object(settings, "estate360_voice_turn_merge_window_seconds", window):
         client = TestClient(app)
         with client.websocket_connect("/api/v1/voice/media-stream") as ws:
             start = {"streamSid": "MZtest", "callSid": CALL_SID, "customParameters": custom_parameters or {}}
@@ -164,3 +175,52 @@ def test_media_stream_ignores_malformed_lead_id_in_start_event():
     with run_call(custom_parameters={"lead_id": "not-an-object-id", "from": PHONE}) as h:
         pass
     assert h.persistence.start_call.call_args.kwargs["lead_id"] is None
+
+
+# ─── One spoken sentence = one agent turn ──────────────────────────────────────
+
+def test_fragments_inside_the_window_become_one_turn():
+    script = [
+        (0.2, dg_result("Minimum")),
+        (0.2, dg_result("three", final=False)),  # caller still talking
+        (0.2, dg_result("3 crore and maximum 6 crore")),
+    ]
+    with run_call(script=script, window=0.5, hold=2.2) as h:
+        pass
+    assert [r.user_utterance for r in h.runtime.requests] == ["Minimum 3 crore and maximum 6 crore"]
+
+
+def test_fragments_further_apart_than_the_window_stay_separate_turns():
+    script = [(0.2, dg_result("I want a villa")), (0.9, dg_result("in Thane"))]
+    with run_call(script=script, window=0.3, hold=2.2) as h:
+        pass
+    assert [r.user_utterance for r in h.runtime.requests] == ["I want a villa", "in Thane"]
+
+
+# ─── Garbled audio is not sent to the LLM ──────────────────────────────────────
+
+def test_low_confidence_speech_gets_a_repeat_request_not_an_llm_turn():
+    script = [(0.2, dg_result("K. Then paste this", confidence=0.3))]
+    with run_call(script=script, window=0.2, hold=1.5) as h:
+        pass
+    assert h.runtime.requests == []
+    assert REPROMPT_TEXT in h.spoken
+
+
+def test_caller_is_only_asked_to_repeat_twice_in_a_row():
+    script = [
+        (0.2, dg_result("mumble one", confidence=0.2)),
+        (0.6, dg_result("mumble two", confidence=0.2)),
+        (0.6, dg_result("mumble three", confidence=0.2)),
+    ]
+    with run_call(script=script, window=0.2, hold=2.8) as h:
+        pass
+    assert h.spoken.count(REPROMPT_TEXT) == 2
+    assert [r.user_utterance for r in h.runtime.requests] == ["mumble three"]
+
+
+def test_clear_speech_is_unaffected_by_the_confidence_gate():
+    with run_call(script=[(0.2, dg_result("I want a villa", confidence=0.9))], window=0.2, hold=1.5) as h:
+        pass
+    assert [r.user_utterance for r in h.runtime.requests] == ["I want a villa"]
+    assert REPROMPT_TEXT not in h.spoken

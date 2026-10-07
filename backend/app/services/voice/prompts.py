@@ -16,6 +16,8 @@ Version: qualification_v1
 # CallRecord.disclosure_confirmed is set True by the node
 # that delivers this — never by LLM output.
 # ─────────────────────────────────────────────────────────
+REPROMPT_TEXT = "Sorry, the line was a bit unclear. Could you please say that again?"
+
 DISCLOSURE_STATEMENT = (
     "Hello! I'm NEXUS, an AI assistant from Estate360. "
     "This conversation is being recorded for quality and training purposes. "
