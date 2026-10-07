@@ -182,6 +182,83 @@ _KNOWN_LOCATIONS = sorted([
 
 
 
+_ONES = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen".split()
+)}
+_TENS = {w: 10 * i for i, w in enumerate(
+    "x x twenty thirty forty fifty sixty seventy eighty ninety".split()
+) if w != "x"}
+_DIGIT_WORDS = "zero|one|two|three|four|five|six|seven|eight|nine"
+_WORD_NUMBER = re.compile(
+    r"\b(?:(?P<tens>" + "|".join(_TENS) + r")(?:[\s-]+(?P<tone>one|two|three|four|five|six|seven|eight|nine))?"
+    r"|(?P<ones>" + "|".join(sorted(_ONES, key=len, reverse=True)) + r"))\b"
+    r"(?:\s+point(?P<dec>(?:\s+(?:" + _DIGIT_WORDS + r"))+))?",
+    re.IGNORECASE,
+)
+_AMOUNT = re.compile(
+    r"(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(cr|crore|crores|lakh|lakhs|lac|lacs)\b", re.IGNORECASE
+)
+_YEARS = re.compile(r"\b(?:within|in|next)\s+(?:the\s+next\s+)?(\d+)\s+years?\b", re.IGNORECASE)
+_MIN_CUES = re.compile(r"\b(above|over|at least|minimum|min|starts? from|starting from)\b", re.IGNORECASE)
+_MAX_CUES = re.compile(
+    r"\b(under|below|up to|upto|within|max|maximum|go up to|not more than|no more than|at most)\b", re.IGNORECASE
+)
+
+
+def _word_number_to_digits(match: re.Match) -> str:
+    if match.group("tens"):
+        value = _TENS[match.group("tens").lower()] + (_ONES[match.group("tone").lower()] if match.group("tone") else 0)
+    else:
+        value = _ONES[match.group("ones").lower()]
+    if match.group("dec"):
+        return f"{value}." + "".join(str(_ONES[w.lower()]) for w in match.group("dec").split())
+    return str(value)
+
+
+def normalize_spoken_numbers(text: str) -> str:
+    """Speech-to-text gives 'three crore', 'one point two crore', 'six core' (sic) rather than '3 crore'.
+
+    Rewrites number words as digits and a mis-heard 'core' after a number as 'crore' so the regex
+    slot extractors below work on spoken input."""
+    text = _WORD_NUMBER.sub(_word_number_to_digits, text)
+    text = re.sub(r"(\d+)\s+and\s+a\s+half\b", lambda m: f"{m.group(1)}.5", text, flags=re.IGNORECASE)
+    return re.sub(r"(\d+(?:\.\d+)?)\s*cores?\b", r"\1 crore", text, flags=re.IGNORECASE)
+
+
+def _extract_budget(raw_text: str) -> dict[str, Any]:
+    """Classifies each stated amount as a minimum, maximum or plain figure from the words just before it."""
+    found: list[tuple[str, float]] = []
+    prev_end = 0
+    for m in _AMOUNT.finditer(raw_text):
+        context = raw_text[max(prev_end, m.start() - 40):m.start()]
+        prev_end = m.end()
+        min_cue = [c.start() for c in _MIN_CUES.finditer(context)]
+        max_cue = [c.start() for c in _MAX_CUES.finditer(context)]
+        kind = "plain"
+        if min_cue or max_cue:
+            kind = "min" if (max(min_cue, default=-1) > max(max_cue, default=-1)) else "max"
+        value = float(m.group(1)) * (1e7 if "cr" in m.group(2).lower() else 1e5)
+        found.append((kind, value))
+
+    mins = [v for k, v in found if k == "min"]
+    maxs = [v for k, v in found if k == "max"]
+    plain = [v for k, v in found if k == "plain"]
+    patch: dict[str, Any] = {}
+    if mins:
+        patch["budget_min"] = mins[-1]
+    if maxs:
+        patch["budget_max"] = maxs[-1]
+        if not mins:
+            patch["budget_min"] = None  # a stated ceiling replaces any earlier floor
+    if plain and not mins and not maxs:
+        if len(plain) >= 2:
+            patch["budget_min"], patch["budget_max"] = min(plain[:2]), max(plain[:2])
+        else:
+            patch["budget_max"] = plain[0]
+    return patch
+
+
 def extract_slots_from_text(text: str) -> dict[str, Any]:
     """Fast, deterministic slot extraction from user utterances.
 
@@ -192,7 +269,7 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
     if not text:
         return patch
 
-    raw_text = text.strip()
+    raw_text = normalize_spoken_numbers(text.strip())
 
     # 1. Configuration (e.g. 1BHK, 2 BHK, 3 bedroom, Studio, Villa, Penthouse)
     bhk_match = re.search(r'\b([1-5])\s*(?:bhk|b\.h\.k|bedroom|bed)\b', raw_text, re.IGNORECASE)
@@ -252,44 +329,8 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
             patch["budget_max"] = max(b1, b2)
 
         else:
-            # Max only: "under 1.2 crore", "below 1 crore", "up to 1.2 crore", "max 80 lakh", "budget is 80 lakh", "budget around 80 lakh"
-            max_match = re.search(
-                r'(?:under|below|up to|upto|within|max|maximum|budget is|budget of|go up to|budget around)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(cr|crore|crores|lakh|lakhs|lac|lacs)',
-                raw_text,
-                re.IGNORECASE,
-            )
-            # Min only: "above 80 lakh", "at least 1 crore", "starting from 50 lakh"
-            min_match = re.search(
-                r'(?:above|over|at least|minimum|min|starts? from|starting from)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(cr|crore|crores|lakh|lakhs|lac|lacs)',
-                raw_text,
-                re.IGNORECASE,
-            )
-
-            if max_match:
-                val = float(max_match.group(1))
-                unit = max_match.group(2).lower()
-                mult = 1e7 if "cr" in unit else 1e5
-                patch["budget_max"] = val * mult
-                patch["budget_min"] = None
-
-            elif min_match:
-                val = float(min_match.group(1))
-                unit = min_match.group(2).lower()
-                mult = 1e7 if "cr" in unit else 1e5
-                patch["budget_min"] = val * mult
-
-            else:
-                # Direct single amount mention (e.g., "around 1 crore", "1.2 crore", "80 lakh")
-                single_match = re.search(
-                    r'(?:around\s+)?(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(cr|crore|crores|lakh|lakhs|lac|lacs)\b',
-                    raw_text,
-                    re.IGNORECASE,
-                )
-                if single_match:
-                    val = float(single_match.group(1))
-                    unit = single_match.group(2).lower()
-                    mult = 1e7 if "cr" in unit else 1e5
-                    patch["budget_max"] = val * mult
+            # "under 1.2 crore" / "at least 80 lakh" / "minimum 3 crore and maximum 6 crore" / "around 1 crore"
+            patch.update(_extract_budget(raw_text))
 
     # 4. Timeline
     timeline_match = re.search(
@@ -308,6 +349,9 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
     elif re.search(r'\bin\s+(\d+)\s+months?\b', raw_text, re.IGNORECASE):
         m = re.search(r'\bin\s+(\d+)\s+months?\b', raw_text, re.IGNORECASE)
         patch["timeline"] = f"within {m.group(1)} months" if m else None
+    elif years_match := _YEARS.search(raw_text):
+        years = int(years_match.group(1))
+        patch["timeline"] = "within 1 year" if years == 1 else f"within {years} years"
     elif re.search(r'\b(immediately|asap|ready to move(?: in)?)\b', raw_text, re.IGNORECASE):
         patch["timeline"] = "immediately"
     elif re.search(r'\b(just exploring|exploring|not in a hurry|casual)\b', raw_text, re.IGNORECASE):
