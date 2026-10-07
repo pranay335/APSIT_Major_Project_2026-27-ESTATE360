@@ -172,11 +172,18 @@ async def update_deal_stage(
     # FR-INV-003 — booking a Deal marks its units unavailable, an
     # auto-invoked side effect, not a separate manual step the user must
     # remember to do.
-    if target_stage == LeadStage.BOOKED and doc.get("units_of_interest"):
-        await db.property_units.update_many(
-            {"_id": {"$in": [ObjectId(u) for u in doc["units_of_interest"]]}},
-            {"$set": {"availability_status": AvailabilityStatus.BOOKED.value, "updated_at": now}},
-        )
+    # Only the unit(s) actually booked are taken off the market — the Deal's
+    # units_of_interest is just the earlier shortlist. When a Booking exists it
+    # is authoritative; the shortlist is the fallback for a manual stage move
+    # that has no Booking behind it.
+    if target_stage == LeadStage.BOOKED:
+        booked = await db.bookings.find({"deal_id": ObjectId(deal_id)}).to_list(length=None)
+        unit_ids = [b["unit_id"] for b in booked] or [ObjectId(u) for u in doc.get("units_of_interest") or []]
+        if unit_ids:
+            await db.property_units.update_many(
+                {"_id": {"$in": unit_ids}},
+                {"$set": {"availability_status": AvailabilityStatus.BOOKED.value, "updated_at": now}},
+            )
 
     updated = await db.deals.find_one({"_id": ObjectId(deal_id)})
     return _to_out(updated)

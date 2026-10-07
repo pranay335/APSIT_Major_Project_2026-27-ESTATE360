@@ -199,3 +199,25 @@ async def test_list_bookings_filters_by_lead_id(db):
     only_a = await list_bookings(db, lead_id=lead_id_a)
     assert len(only_a) == 1
     assert only_a[0].lead_id == lead_id_a
+
+
+async def test_booking_only_marks_the_booked_unit_not_the_whole_shortlist(db):
+    """Regression: the Deal's units_of_interest is the matching shortlist; booking one
+    unit must not take the other shortlisted units off the market."""
+    from bson import ObjectId
+
+    lead_id, deal_id, unit_id = await _make_deal_at_negotiation(db)
+    project = await db.property_projects.find_one({})
+    other = await create_unit(
+        db, PropertyUnitCreate(project_id=str(project["_id"]), unit_number="B-202", carpet_area=900,
+                               configuration=Configuration.THREE_BHK, base_price=9500000),
+    )
+    await db.deals.update_one({"_id": ObjectId(deal_id)}, {"$set": {"units_of_interest": [unit_id, other.id]}})
+
+    await create_booking(
+        db, deal_id=deal_id, lead_id=lead_id, unit_id=unit_id,
+        payment_plan_type=PaymentPlanType.DOWN_PAYMENT, booking_amount_paid=500000, installments=[],
+    )
+
+    assert (await db.property_units.find_one({"unit_number": "A-101"}))["availability_status"] == "Booked"
+    assert (await db.property_units.find_one({"unit_number": "B-202"}))["availability_status"] == "Available"

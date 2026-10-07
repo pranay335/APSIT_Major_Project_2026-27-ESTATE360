@@ -16,7 +16,7 @@ async def _confirm(db, esc: dict, decision: str, actor: str) -> str:
     result = await agent.release(db, esc["ref_id"], actor)
     return {
         "delivered": "Sent to the lead on WhatsApp and email.",
-        "held": "Marked sent, but this is a high-value deal — a manager must approve before it reaches the lead.",
+        "held": "Confirmed, but this is a high-value deal — a manager must approve before it reaches the lead.",
         "undelivered": "Confirmed, but it could not be delivered — see the Inbox.",
     }[result]
 

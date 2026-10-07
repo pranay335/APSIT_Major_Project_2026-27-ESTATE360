@@ -240,14 +240,15 @@ async def test_a_deal_over_one_crore_waits_for_a_manager_before_the_lead_is_cont
     await _tick(db)
     await _confirm(client, lead_id)
     q = (await _quotes(client, lead_id))[0]
-    assert q["status"] == "Sent" and q["delivered_at"] is None
+    assert q["status"] == "Draft" and q["delivered_at"] is None  # not "Sent" until the manager approves
     assert await _stage(client, lead_id) == "SiteVisitCompleted"
     assert all("quotation" not in m["body"].lower() for m in await _outbox(client, lead_id))
     held = (await _inbox(client, "quotation_high_value"))[0]
 
     await client.post(f"/api/v1/inbox/{held['id']}/resolve", json={"decision": "approve"})
     assert await _stage(client, lead_id) == "QuotationSent"
-    assert (await _quotes(client, lead_id))[0]["delivered_at"]
+    q = (await _quotes(client, lead_id))[0]
+    assert q["delivered_at"] and q["status"] == "Sent" and q["sent_at"]
 
 
 async def test_holding_a_high_value_deal_sends_nothing(client, db):

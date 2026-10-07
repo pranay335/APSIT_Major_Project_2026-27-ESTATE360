@@ -205,6 +205,11 @@ async def release(db: AsyncIOMotorDatabase, quotation_id: str, confirmer: str, *
     deal = await db.deals.find_one({"_id": doc["deal_id"]})
     if deal and deal["stage"] == LeadStage.SITE_VISIT_COMPLETED.value:
         # The >₹1 Cr gate held the stage — a manager must approve before the lead is contacted.
+        # dispatch marked it Sent before the gate was known to hold, so take that back: it is
+        # still a Draft until the manager approves (approve_held_high_value marks it Sent).
+        await db.quotations.update_one(
+            {"_id": doc["_id"]}, {"$set": {"status": QuotationStatus.DRAFT.value, "sent_at": None, "updated_at": now}}
+        )
         lead = await get_lead(db, str(doc["lead_id"]))
         await raise_escalation(
             db, type="quotation_high_value",
@@ -252,6 +257,9 @@ async def approve_held_high_value(db: AsyncIOMotorDatabase, quotation_id: str, a
         raise QuotationAgentError("Quotation not found.")
     await update_deal_stage(
         db, str(doc["deal_id"]), DealStageUpdate(stage=LeadStage.QUOTATION_SENT, actor=approver), bypass_high_value_gate=True
+    )
+    await db.quotations.update_one(
+        {"_id": doc["_id"]}, {"$set": {"status": QuotationStatus.SENT.value, "sent_at": now, "updated_at": now}}
     )
     await _supersede_earlier(db, doc, now)
     return await deliver(db, quotation_id, now=now)

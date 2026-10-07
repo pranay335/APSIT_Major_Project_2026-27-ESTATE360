@@ -468,6 +468,11 @@ async def get_campaign_performance(db: AsyncIOMotorDatabase, campaign_id: str) -
         {**match_query, "customer_state.stage": {"$in": sorted(BOOKED_STAGES)}}
     )
 
+    # Distinct leads of this campaign that have had a site visit booked — a lead
+    # that went on to book is still a lead that visited.
+    lead_ids = [l["_id"] for l in await db.leads.find(match_query, {"_id": 1}).to_list(length=None)]
+    site_visit_count = len(await db.site_visits.distinct("lead_id", {"lead_id": {"$in": lead_ids}})) if lead_ids else 0
+
     campaign = await get_campaign(db, campaign_id)
     budget = campaign.get("budget") if campaign else None
     actual_spend = campaign.get("actual_spend") if campaign else None
@@ -498,7 +503,7 @@ async def get_campaign_performance(db: AsyncIOMotorDatabase, campaign_id: str) -
         pre_leads=pre_leads,
         qualified_leads=qualified_count,
         qualification_rate=qualification_rate,
-        site_visits=0,  # populated once Site Visit records exist (later sprint)
+        site_visits=site_visit_count,
         site_visit_conversion_rate=None,
         bookings=booked_count,
         booking_conversion_rate=None,  # needs real Site Visit count as denominator

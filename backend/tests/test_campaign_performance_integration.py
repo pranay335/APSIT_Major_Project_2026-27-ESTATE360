@@ -71,3 +71,24 @@ async def test_campaign_performance_computes_cost_per_lead_from_actual_spend(db)
 
     assert perf.actual_spend == 800
     assert perf.cost_per_lead == 400  # actual_spend 800 / 2 leads
+
+
+async def test_campaign_performance_counts_leads_that_had_a_site_visit(db):
+    """Regression: site_visits was hard-coded to 0, so a lead that visited (and went on to
+    book) vanished from the Site Visits step of the funnel."""
+    from bson import ObjectId
+
+    parent = await create_campaign(
+        db, CampaignCreate(type=CampaignType.PARENT, name="Digital Media", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    child = await create_campaign(
+        db, CampaignCreate(type=CampaignType.CHILD, parent_id=parent.id, name="Instagram Ads", source_type=SourceType.DIGITAL, start_date=date(2026, 1, 1)),
+    )
+    visited = await create_lead(db, LeadCreate(name="A", phone="9111111111", campaign_id=child.id, channel="webform"))
+    await create_lead(db, LeadCreate(name="B", phone="9222222222", campaign_id=child.id, channel="webform"))
+    # two visits for the same lead still count as one visiting lead
+    for _ in range(2):
+        await db.site_visits.insert_one({"lead_id": ObjectId(visited.id), "status": "completed"})
+
+    assert (await get_campaign_performance(db, child.id)).site_visits == 1
+    assert (await get_campaign_performance(db, parent.id)).site_visits == 1
