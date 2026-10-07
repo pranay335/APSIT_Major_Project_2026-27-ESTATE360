@@ -18,6 +18,8 @@ class Purpose:
     handle_submit: HandleSubmit
     single_use: bool = True
     ttl_days: int = 14
+    # (db, link_doc) -> (bytes, filename, content_type); lets the page offer a download
+    build_file: Callable[..., Awaitable[tuple[bytes, str, str]]] | None = None
 
 
 _REGISTRY: dict[str, Purpose] = {}

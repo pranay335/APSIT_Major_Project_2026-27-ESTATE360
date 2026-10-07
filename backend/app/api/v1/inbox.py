@@ -11,6 +11,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.db.mongo import get_db
 from app.services.inbox import resolvers  # noqa: F401  (registers the built-in resolvers)
 from app.services.visit_agent import resolvers as visit_resolvers  # noqa: F401
+from app.services.quotation_agent import resolvers as quotation_resolvers  # noqa: F401
 from app.services.inbox.schemas import EscalationOut, ResolveIn
 from app.services.inbox.service import (
     EscalationClosedError,

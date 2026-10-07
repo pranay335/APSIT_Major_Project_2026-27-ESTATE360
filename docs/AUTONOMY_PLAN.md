@@ -42,7 +42,7 @@
 |---|---|---|
 | **A. Foundation** | Consent default; channel layer + outbox; lead portal (token links, schema-driven public page, first purpose = follow-up response); escalation inbox; scheduler with kill switch; follow-up agent auto-sends through the channel layer and escalates when exhausted | ✅ **Done** (475 backend tests, frontend builds). Not yet exercised in a browser or with real SMTP |
 | **B. Site visit automation** | Slot model; scheduling (message + secure link); reminders; site head review; lead feedback form; matching of the two reviews; visit summary; move to Site Visit Completed | ✅ **Done** (524 backend tests, frontend builds). Invitation is a message + link, not a call (voice is a separate branch). Not yet exercised in a browser |
-| **C. Quotation automation** | Unit confirmation; PDF; **human confirmation**; auto-send; response via portal; revised quotations | ⏳ |
+| **C. Quotation automation** | Unit confirmation; PDF; **human confirmation**; auto-send (WhatsApp + email with PDF); response via portal; revised quotations; chasing; ₹1 Cr manager gate | ✅ **Done** (558 backend tests, frontend builds). No LLM by design. Charges are demo defaults. Not yet exercised in a browser or with real SMTP |
 | **D. Booking automation** | Booking form + details; **human confirmation**; auto-forward; simulated payments | ⏳ |
 | **E. Follow-up at every stage** | Stall detection per stage, caps, escalation; orchestrator ties it all together | ⏳ |
 | **Voice** | Other developer's branch; plugs into the channel/conversation layer | external |

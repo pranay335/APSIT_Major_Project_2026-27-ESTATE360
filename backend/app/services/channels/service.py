@@ -126,7 +126,8 @@ def choose_message_channel(lead: dict) -> MessageChannel | None:
 
 async def list_outbox(db: AsyncIOMotorDatabase, *, lead_id: str | None = None, limit: int = 50) -> list[OutboxOut]:
     query = {"lead_id": ObjectId(lead_id)} if lead_id else {}
-    cursor = db.outbox.find(query).sort("created_at", -1).limit(limit)
+    # _id breaks ties: messages created in the same millisecond keep their true order.
+    cursor = db.outbox.find(query).sort([("created_at", -1), ("_id", -1)]).limit(limit)
     return [_to_out(d) async for d in cursor]
 
 

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Bot, CheckCheck, Inbox as InboxIcon, Play, UserRound } from "lucide-react";
+import { Bot, CheckCheck, FileText, Inbox as InboxIcon, Play, UserRound } from "lucide-react";
 import PageHeader from "../components/ui/PageHeader";
 import { EmptyState, ErrorState, InlineError, Skeleton } from "../components/ui/States";
 import { dismissInboxItem, listInbox, resolveInboxItem } from "../api/inbox";
+import { quotationPdfUrl } from "../api/quotations";
 import { getAutonomyStatus, runAutonomyTick, setAutonomy } from "../api/autonomy";
 import { formatRelativeTime } from "../utils/format";
 
@@ -18,6 +19,11 @@ const ACTION_LABELS = {
   visit_feedback_reminded: "feedback reminders sent",
   visit_evaluated: "visits completed",
   visit_escalated: "visit items escalated",
+  quotation_drafted: "quotations drafted (waiting for you)",
+  quotation_unit_requested: "flat questions sent",
+  quotation_delivered: "quotations forwarded",
+  quotation_chased: "quotation reminders sent",
+  quotation_escalated: "quotation items escalated",
 };
 
 function describeActions(actions) {
@@ -138,6 +144,11 @@ function ItemCard({ item, onChanged }) {
               <Link to={`/leads/${item.lead_id}`} className="inline-flex items-center gap-1 text-primary hover:underline">
                 <UserRound size={12} /> {item.lead_name ?? "View lead"}
               </Link>
+            )}
+            {item.ref_type === "quotation" && (
+              <a href={quotationPdfUrl(item.ref_id)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">
+                <FileText size={12} /> View PDF
+              </a>
             )}
             <span>{formatRelativeTime(item.created_at)}</span>
             {!open && <span className="pill-neutral">{item.status === "dismissed" ? "Dismissed" : "Handled"}{item.resolved_by ? ` by ${item.resolved_by}` : ""}</span>}

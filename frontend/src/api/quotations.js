@@ -31,3 +31,17 @@ export async function acceptQuotation(quotationId, actor = "Manual") {
   const { data } = await apiClient.post(`/quotations/${quotationId}/accept`, { actor });
   return data;
 }
+
+// The PDF the agent drafted (opens in a new tab).
+export const quotationPdfUrl = (quotationId) => `/api/v1/quotations/${quotationId}/pdf`;
+
+// A person confirms the agent's draft: it is marked sent and forwarded to the lead.
+export async function confirmQuotation(quotationId, actor = "Manual") {
+  const { data } = await apiClient.post(`/quotations/${quotationId}/confirm`, { actor });
+  return data;
+}
+
+export async function cancelQuotation(quotationId, actor = "Manual") {
+  const { data } = await apiClient.post(`/quotations/${quotationId}/cancel`, { actor });
+  return data;
+}

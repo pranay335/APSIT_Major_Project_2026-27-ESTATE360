@@ -25,6 +25,7 @@ from app.services.lead.schemas import LeadStage
 from app.services.llm.client import LLMClient
 from app.services.orchestrator.schemas import Action
 from app.services.orchestrator.service import decide_next_action, run_next_action
+from app.services.quotation_agent.service import run_autonomous as run_quotation_agent
 from app.services.visit_agent.service import run_autonomous as run_visit_agent
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,12 @@ async def _handle_visit(db, llm, lead: dict, now: datetime) -> str | None:
     return f"visit_{head}" if head in ("invited", "reinvited", "reminded", "feedback_reminded", "evaluated", "escalated") else None
 
 
+async def _handle_quotation(db, llm, lead: dict, now: datetime) -> str | None:
+    status = await run_quotation_agent(db, llm, str(lead["_id"]), now=now)
+    head = status.split(":")[0]
+    return f"quotation_{head}" if head in ("drafted", "unit_requested", "delivered", "chased", "escalated") else None
+
+
 async def _process_lead(db, llm, lead: dict, now: datetime) -> str | None:
     """The single autonomous action for a lead this tick, or None."""
     stage = LeadStage(lead["customer_state"]["stage"])
@@ -91,7 +98,9 @@ async def _process_lead(db, llm, lead: dict, now: datetime) -> str | None:
         return await _handle_match(db, llm, lead, now) or await _handle_visit(db, llm, lead, now)
     if stage == LeadStage.SITE_VISIT_SCHEDULED:
         return await _handle_visit(db, llm, lead, now)
-    # More stages are added here as their phases land (quotations, bookings).
+    if stage in (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
+        return await _handle_quotation(db, llm, lead, now)
+    # Bookings arrive in Phase D.
     return await _handle_match(db, llm, lead, now)
 
 

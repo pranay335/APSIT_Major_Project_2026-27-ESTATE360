@@ -1,6 +1,7 @@
 """Quotation endpoints — API_Specification_V1.md §9, FR-QUO-001..003."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import BaseModel
 
 from app.db.mongo import get_db
 from app.services.deal.service import DealNotFoundError
@@ -21,6 +22,10 @@ from app.services.quotation.service import (
 )
 
 router = APIRouter()
+
+
+class _Actor(BaseModel):
+    actor: str = "Manual"
 
 
 @router.post("", response_model=QuotationOut, status_code=201)
@@ -73,3 +78,49 @@ async def post_dispatch(quotation_id: str, db: AsyncIOMotorDatabase = Depends(ge
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except QuotationDispatchBlockedError as e:
         raise HTTPException(status_code=423, detail={"error": {"code": "governance_blocked", "message": str(e)}})
+
+
+@router.get("/{quotation_id}/pdf")
+async def get_quotation_pdf(quotation_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The quotation as a PDF — only exists for quotations the agent drafted."""
+    from bson import ObjectId
+
+    try:
+        doc = await db.quotations.find_one({"_id": ObjectId(quotation_id)})
+    except Exception:
+        doc = None
+    if not doc or not doc.get("pdf"):
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "No PDF for this quotation"}})
+    return Response(content=bytes(doc["pdf"]), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="Quotation-{quotation_id[-6:].upper()}.pdf"'})
+
+
+async def _decide(db, quotation_id: str, decision: str, actor: str):
+    """Confirm or cancel an agent draft. Goes through the matching Inbox item when
+    there is one, so the two can never disagree."""
+    from app.services.inbox.service import EscalationClosedError, EscalationNotFoundError, resolve
+    from app.services.quotation_agent import resolvers  # noqa: F401
+    from app.services.quotation_agent.service import QuotationAgentError, cancel_draft, release
+
+    esc = await db.escalations.find_one({"type": "quotation_confirm", "ref_id": quotation_id, "status": "open"})
+    try:
+        if esc:
+            item = await resolve(db, str(esc["_id"]), decision, actor=actor)
+            return {"result": item.resolution}
+        if decision == "confirm":
+            return {"result": await release(db, quotation_id, actor)}
+        await cancel_draft(db, quotation_id)
+        return {"result": "Cancelled."}
+    except (QuotationAgentError, EscalationClosedError, EscalationNotFoundError) as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "invalid_state", "message": str(e)}})
+
+
+@router.post("/{quotation_id}/confirm")
+async def post_confirm(quotation_id: str, payload: _Actor, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """A person confirms the agent's draft: it is marked sent and forwarded to the lead."""
+    return await _decide(db, quotation_id, "confirm", payload.actor)
+
+
+@router.post("/{quotation_id}/cancel")
+async def post_cancel(quotation_id: str, payload: _Actor, db: AsyncIOMotorDatabase = Depends(get_db)):
+    return await _decide(db, quotation_id, "cancel", payload.actor)

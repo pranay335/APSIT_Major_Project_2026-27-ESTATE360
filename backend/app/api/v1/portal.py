@@ -6,18 +6,20 @@
 These carry no login: the unguessable token IS the credential. They reveal only
 the lead's first name and the form itself.
 """
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
 from app.services.portal import purposes  # noqa: F401  (registers the built-in purposes)
 from app.services.visit_agent import purposes as visit_purposes  # noqa: F401
+from app.services.quotation_agent import purposes as quotation_purposes  # noqa: F401
 from app.services.portal.schemas import PortalForm, SubmitIn, SubmitOut
 from app.services.portal.service import (
     PortalLinkExpiredError,
     PortalLinkInvalidError,
     PortalLinkUsedError,
     PortalValidationError,
+    open_file,
     open_form,
     submit,
 )
@@ -43,6 +45,17 @@ async def get_form(token: str, db: AsyncIOMotorDatabase = Depends(get_db)):
         return await open_form(db, token)
     except (PortalLinkInvalidError, PortalLinkExpiredError, PortalLinkUsedError) as e:
         raise _link_problem(e)
+    except ValueError as e:  # the thing the link refers to is no longer open (closed invitation, expired quotation …)
+        raise _err(410, "no_longer_available", str(e))
+
+
+@router.get("/{token}/file")
+async def get_file(token: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    try:
+        data, filename, content_type = await open_file(db, token)
+    except (PortalLinkInvalidError, PortalLinkExpiredError) as e:
+        raise _link_problem(e)
+    return Response(content=data, media_type=content_type, headers={"Content-Disposition": f'inline; filename="{filename}"'})
 
 
 @router.post("/{token}/submit", response_model=SubmitOut)

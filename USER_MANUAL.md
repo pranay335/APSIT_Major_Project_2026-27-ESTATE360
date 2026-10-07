@@ -287,7 +287,7 @@ This is the core workflow. Walk a single lead through it end to end on its **Lea
 
 ### Step 3 — Send a quotation
 
-At **Site Visit Completed**, the Deal panel's **Quotations** section lets you raise a quotation: enter a **Base price** and optional **Discount %**, then **Create quotation**. (The deal needs a unit of interest — set preferences so matching can attach one.)
+**Automatic (recommended).** After a *positive* site visit the system prepares the quotation for you — see [Quotations, end to end](#quotations-end-to-end). **By hand:** at **Site Visit Completed**, the Deal panel's **Quotations** section lets you raise a quotation: enter a **Base price** and optional **Discount %**, then **Create quotation**. (The deal needs a unit of interest — set preferences so matching can attach one.)
 
 - **No discount, or within the auto-approval threshold:** it is sent immediately → **Quotation Sent**.
 - **Discount above the threshold:** it is created as a **Draft awaiting a manager**. It has *not* been sent, so the stage does **not** move yet. Click **Approve discount** (the manager sign-off) and it is sent → **Quotation Sent**.
@@ -397,7 +397,25 @@ If the visit time passes and nobody records a review, the Inbox asks whether the
 The operational list of every quotation across every lead (quotations are created from a lead's Deal — see [Step 3](#step-3--send-a-quotation)).
 
 - **Filter** by status — Draft / Sent / Accepted / Expired. (*Accepted* means the buyer approved it.)
-- Each card shows version, total amount, discount, and approval state.
+- Each card shows version, total amount, discount, and approval state. Quotations drafted by the system show a **PDF** link and an **Awaiting confirmation** badge until you confirm them.
+
+### Quotations, end to end
+
+With **Autonomy on**, a quotation goes through these steps. You do only the two marked **You**.
+
+1. **Prepare.** After a positive visit the system picks the flat the lead liked. If it can't tell (several flats, or you and the lead picked different ones) it asks the lead to choose with a private link.
+2. **Draft with a PDF.** The price comes from the unit; GST and registration are estimates from settings. Nothing is sent yet.
+3. **You — confirm the PDF.** An item appears in your **Inbox** (and on the lead page under *Quotations*) titled *Confirm quotation v1 for …*. Click **View PDF**, check it, then **Confirm & send** — or **Cancel — I'll handle it** to take the deal over yourself.
+4. **Sent automatically.** The quotation is marked sent, the lead moves to **Quotation Sent**, and it is forwarded on WhatsApp and email (the email carries the PDF). The message has a private link where the lead can see the price breakdown, download the PDF and respond.
+   - A deal **over ₹1 Cr** is held: it is *not* sent until a manager chooses **Approve & send** in the Inbox.
+5. **The lead decides.** *Approve* → **Quotation Approved**. *Not for me* → Nurturing. *Change something* → a new version is drafted for you to confirm again.
+   - **A better price:** drafted at what they asked for, or 1% more than before — up to 5% on its own. A bigger discount asks you: *offer 5%*, *offer what they asked* (confirming it also approves the discount), or *keep the price*.
+   - **A different flat:** a new quotation for that flat.
+   - **Anything else**, or after 3 revisions: the Inbox asks you to follow up personally (*I'll handle it* pauses the automation for that deal).
+6. **If the lead goes quiet,** a reminder goes out every 2 days (3 times), then the Inbox asks what to do.
+
+A revised quotation replaces the old one the moment you confirm it; the old link then shows "no longer open".
+
 - Actions appear directly on eligible cards, each behind a confirmation dialog:
   - **Approve** — a manager's sign-off on a discount above the threshold; sending follows automatically.
   - **Dispatch** — re-send a quotation.
@@ -463,6 +481,8 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | **Communication timeline** | The list of every conversation with a lead, with its transcript and outcome. |
 | **Site head's review** | The one human step in the visit flow: how the visit went, which flat the lead liked, and notes. It triggers the lead's feedback form and, with that feedback, the decision. |
 | **Visit summary** | A short written account of a completed visit, built from both reviews; stored on the visit and used as context for later messages. |
+| **Quotation PDF** | The one-page quotation the system generates for you to review; it is what the lead receives. Amounts print as "Rs." and taxes are estimates. |
+| **Awaiting confirmation** | A quotation the system drafted that no person has confirmed yet. Nothing reaches the lead until you do. |
 | **Autonomy** | The switch that lets the system act on its own (send invitations and follow-ups, match properties, send reminders, decide visits). Off by default; found on the Inbox page. |
 | **Inbox / escalation** | A decision the system won't make on its own, waiting for a person. |
 | **Outbox / Messages sent** | The record of every message sent (or refused) to a lead. *Simulated* means it was recorded but not really delivered. |
@@ -495,6 +515,10 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | The agent doesn't reply and shows an error | The AI model couldn't be reached (rate limit, wrong or missing API key, or a model name the provider no longer offers). Your message is kept — resend it. The administrator should check the `ESTATE360_GROQ_*` / `ESTATE360_OPENROUTER_*` settings in `backend/.env`. |
 | "Draft follow-up" is missing, or the Follow-ups panel says it can't contact the lead | The lead isn't in Nurturing, it has no consent on any channel, a draft is already waiting, a sent follow-up still needs its response recorded, or all 3 follow-ups are used up. The panel's first line says which. |
 | "I sent this" is refused | Governance blocked it — the lead withdrew consent after the draft was made, or it's a call outside 09:00–21:00 IST. The reason is shown; the draft stays unsent. |
+| A lead finished a good visit but no quotation was drafted | The visit must have been rated **positive** (a lukewarm or disagreeing visit waits for your decision in the Inbox), the lead needs WhatsApp or email consent (and an address if only email), no quotation may already exist, and the deal must not be paused (you chose *I'll handle it* or *Cancel*). |
+| The quotation is confirmed but the lead hasn't received it | A deal over ₹1 Cr waits for a manager — look for *High-value deal* in the Inbox. Or the lead has no consented channel (*Can't send … the quotation* in the Inbox). Check *Messages sent* on the lead page. |
+| "No PDF" on a quotation | Only quotations the system drafted have a PDF; ones made by hand don't. |
+| The lead's quotation link says it is no longer open | A newer version replaced it, or the lead already answered. The latest version was sent to them separately. |
 | A Qualified lead isn't being offered site-visit times | It needs a shortlisted flat on its deal (save Preferences so Property Matching attaches one), consent on WhatsApp or email (and an email address if only email), and free slots in the next 7 days. Also check Autonomy is on and no Inbox item is waiting about this lead. |
 | "That time was just taken" | Another visit got the slot first. New options are sent automatically. |
 | I can't save a site head's review | The visit may already be reviewed or completed, or it was marked a no-show — reschedule it first. |

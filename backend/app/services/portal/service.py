@@ -88,6 +88,19 @@ async def open_form(db: AsyncIOMotorDatabase, token: str, *, now: datetime | Non
     return await purpose.build_form(db, doc)
 
 
+async def open_file(db: AsyncIOMotorDatabase, token: str, *, now: datetime | None = None) -> tuple[bytes, str, str]:
+    """The file behind a link (e.g. the quotation PDF). Downloading does not use up
+    a single-use link — the lead may still need to answer it."""
+    now = now or datetime.now(timezone.utc)
+    doc = await db.portal_links.find_one({"token_hash": _hash(token)}) if token else None
+    purpose = get_purpose(doc["purpose"]) if doc else None
+    if not doc or not purpose or not purpose.build_file:
+        raise PortalLinkInvalidError()
+    if _aware(doc["expires_at"]) < now:
+        raise PortalLinkExpiredError()
+    return await purpose.build_file(db, doc)
+
+
 def _validate(fields: list[FormField], answers: dict) -> dict:
     """Check answers against the form definition; returns the cleaned answers."""
     errors: dict[str, str] = {}

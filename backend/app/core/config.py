@@ -67,6 +67,18 @@ class Settings(BaseSettings):
     estate360_visit_capacity_per_slot: int = 1
     estate360_visit_days_off: str = "6"
 
+    # Quotation defaults used when the agent drafts a quotation. These are DEMO
+    # values, shown to the lead as estimates — set your firm's real rates.
+    estate360_quotation_gst_pct: float = 5.0
+    estate360_quotation_registration_pct: float = 1.0
+    estate360_quotation_parking: float = 0.0
+    estate360_quotation_amenity: float = 0.0
+    # Largest discount (%) the system may offer a lead on its own. Anything
+    # beyond it is a person's decision (matches the governance threshold).
+    estate360_quotation_max_auto_discount_pct: float = 5.0
+    estate360_quotation_discount_step_pct: float = 1.0
+    estate360_quotation_validity_days: int = 14
+
     # Autonomy / scheduler. The kill switch lives in the database and is toggled from
     # the Inbox page; this is only its starting value. Interval 0 disables the loop.
     estate360_autonomy_enabled_default: bool = False

@@ -59,7 +59,15 @@ async def _move_deal(db: AsyncIOMotorDatabase, deal_id: str, stage: LeadStage, a
         pass
 
 
-async def create_quotation(db: AsyncIOMotorDatabase, payload: QuotationCreate) -> QuotationOut:
+async def create_quotation(
+    db: AsyncIOMotorDatabase,
+    payload: QuotationCreate,
+    *,
+    hold_for_confirmation: bool = False,
+    extra: dict | None = None,
+) -> QuotationOut:
+    """`hold_for_confirmation` keeps the quotation as a Draft — nothing is sent
+    and the deal doesn't move — until a person confirms it (the agent uses this)."""
     if not await get_lead(db, payload.lead_id):
         raise LeadNotFoundError(f"Lead {payload.lead_id!r} does not exist")
     await get_deal(db, payload.deal_id)  # raises DealNotFoundError
@@ -107,11 +115,13 @@ async def create_quotation(db: AsyncIOMotorDatabase, payload: QuotationCreate) -
         "human_approval_required": human_approval_required,
         "approved": False,
         "version": version,
-        "status": QuotationStatus.DRAFT.value if human_approval_required else QuotationStatus.SENT.value,
-        "sent_at": None if human_approval_required else now,
+        "status": QuotationStatus.DRAFT.value if (human_approval_required or hold_for_confirmation) else QuotationStatus.SENT.value,
+        "sent_at": None if (human_approval_required or hold_for_confirmation) else now,
         "buyer_response": None,
+        "awaiting_confirmation": hold_for_confirmation,
         "created_at": now,
         "updated_at": now,
+        **(extra or {}),
     }
     result = await db.quotations.insert_one(doc)
     doc["_id"] = result.inserted_id
@@ -120,7 +130,7 @@ async def create_quotation(db: AsyncIOMotorDatabase, payload: QuotationCreate) -
     # immediately here if no manager approval is needed; otherwise later, when
     # the discount is approved (approve_quotation) — never for a draft that's
     # still waiting on a manager.
-    if not human_approval_required:
+    if not human_approval_required and not hold_for_confirmation:
         await _move_deal(db, payload.deal_id, LeadStage.QUOTATION_SENT, payload.proposed_by)
 
     return _to_out(doc)
@@ -250,6 +260,11 @@ def _to_out(doc: dict) -> QuotationOut:
         status=QuotationStatus(doc["status"]),
         sent_at=doc.get("sent_at"),
         buyer_response=doc.get("buyer_response"),
+        agent_generated=bool(doc.get("agent_generated")),
+        awaiting_confirmation=bool(doc.get("awaiting_confirmation")),
+        has_pdf=bool(doc.get("pdf")),
+        delivered_at=doc.get("delivered_at"),
+        change_note=doc.get("change_note"),
         created_at=doc["created_at"],
         updated_at=doc["updated_at"],
     )

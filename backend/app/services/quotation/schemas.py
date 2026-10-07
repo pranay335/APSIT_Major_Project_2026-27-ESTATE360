@@ -61,5 +61,10 @@ class QuotationOut(BaseModel):
     status: QuotationStatus
     sent_at: datetime | None = None
     buyer_response: str | None = None
+    agent_generated: bool = False
+    awaiting_confirmation: bool = False   # drafted by the agent, waiting for a person to confirm
+    has_pdf: bool = False
+    delivered_at: datetime | None = None  # when it was forwarded to the lead
+    change_note: str | None = None        # what the lead asked to change
     created_at: datetime
     updated_at: datetime

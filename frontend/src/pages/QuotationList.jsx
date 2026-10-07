@@ -233,7 +233,8 @@ function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch, 
             </Link>
           </div>
         </div>
-        <span className={STATUS_STYLES[q.status] ?? "pill-neutral"}>{q.status}</span>
+        {q.has_pdf && <a href={`/api/v1/quotations/${q.id}/pdf`} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline mr-2">PDF</a>}
+        {q.awaiting_confirmation ? <span className="pill-warning">Awaiting confirmation</span> : <span className={STATUS_STYLES[q.status] ?? "pill-neutral"}>{q.status}</span>}
       </div>
 
       <p className="mt-3 flex items-center gap-1.5 text-xs text-neutral truncate">

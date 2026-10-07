@@ -15,6 +15,7 @@ class Action(str, Enum):
     SCHEDULE_SITE_VISIT = "schedule_site_visit"
     RECORD_VISIT_OUTCOME = "record_visit_outcome"
     SEND_QUOTATION = "send_quotation"
+    CONFIRM_QUOTATION = "confirm_quotation"
     ESCALATE_TO_MANAGER = "escalate_to_manager"
     AWAIT_BUYER_APPROVAL = "await_buyer_approval"
     CREATE_BOOKING = "create_booking"

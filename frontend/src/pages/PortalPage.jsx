@@ -140,6 +140,21 @@ export default function PortalPage() {
               <h1 className="text-xl font-semibold text-gray-900">{form.title}</h1>
               {form.description && <p className="mt-1 text-sm text-neutral">{form.description}</p>}
             </div>
+            {form.details?.length > 0 && (
+              <dl className="rounded-xl border border-gray-200 divide-y divide-gray-100 text-sm">
+                {form.details.map((d) => (
+                  <div key={d.label} className={`flex justify-between gap-4 px-4 py-2.5 ${d.emphasis ? "font-semibold text-gray-900 bg-gray-50" : ""}`}>
+                    <dt className={d.emphasis ? "" : "text-neutral"}>{d.label}</dt>
+                    <dd className="text-right tabular-nums">{d.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {form.file_label && (
+              <a href={`/api/v1/portal/${encodeURIComponent(token)}/file`} target="_blank" rel="noreferrer" className="btn-secondary w-full justify-center">
+                {form.file_label}
+              </a>
+            )}
             {form.fields.map((f) => (
               <Field key={f.name} field={f} value={answers[f.name]} error={fieldErrors[f.name]} onChange={(v) => setAnswers((a) => ({ ...a, [f.name]: v }))} />
             ))}

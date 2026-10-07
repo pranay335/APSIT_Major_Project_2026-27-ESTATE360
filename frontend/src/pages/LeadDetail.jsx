@@ -38,7 +38,7 @@ import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, runQualificationAgent } from "../api/agentRuntime";
 import { listDeals, updateDealValue } from "../api/deals";
 import { bookSiteVisit, listSiteVisits, markAttendance } from "../api/siteVisits";
-import { acceptQuotation, approveQuotation, createQuotation, dispatchQuotation, listQuotations } from "../api/quotations";
+import { acceptQuotation, approveQuotation, cancelQuotation, confirmQuotation, createQuotation, dispatchQuotation, listQuotations, quotationPdfUrl } from "../api/quotations";
 import { confirmDispatch, createBooking, getPaymentSchedule, listBookings, recordPayment } from "../api/bookings";
 import { formatCurrency, formatRelativeTime, humanizeStage } from "../utils/format";
 import StatusBadge from "../components/StatusBadge";
@@ -247,6 +247,23 @@ export default function LeadDetail() {
       reloadDeal();
     } catch (err) {
       setQuoteError(err.response?.data?.error?.message ?? "Failed to dispatch quotation");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
+  // The agent drafted a quotation and a person decides: confirm sends it to the
+  // lead (WhatsApp + email) automatically; cancel hands the deal back to people.
+  async function handleDecideDraft(quotationId, confirm) {
+    setQuoteSaving(true);
+    setQuoteError(null);
+    try {
+      await (confirm ? confirmQuotation(quotationId) : cancelQuotation(quotationId));
+      reloadQuotations();
+      reloadDeal();
+      setFollowUpKey((k) => k + 1);
+    } catch (err) {
+      setQuoteError(err.response?.data?.detail?.error?.message ?? "That didn't work. Please try again.");
     } finally {
       setQuoteSaving(false);
     }
@@ -816,9 +833,27 @@ export default function LeadDetail() {
                               <span className="tabular-nums text-gray-700">{formatCurrency(q.total_amount)}</span>
                               {q.discount_pct > 0 && <span className="text-xs text-neutral">({q.discount_pct}% off)</span>}
                             </span>
-                            <span className="pill-neutral">{q.status}</span>
+                            <span className="flex items-center gap-2">
+                              {q.has_pdf && <a href={quotationPdfUrl(q.id)} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline">PDF</a>}
+                              {q.awaiting_confirmation ? <span className="pill-warning">Awaiting your confirmation</span> : <span className="pill-neutral">{q.status}</span>}
+                            </span>
                           </div>
-                          {((q.human_approval_required && !q.approved) || q.status === "Sent" || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
+                          {q.change_note && <p className="mt-1.5 text-xs text-neutral">Lead asked for: {q.change_note}</p>}
+                          {q.delivered_at && <p className="mt-1.5 text-xs text-neutral">Sent to the lead {formatRelativeTime(q.delivered_at)}.</p>}
+                          {q.awaiting_confirmation && (
+                            <div className="mt-2.5">
+                              <p className="text-xs text-neutral mb-2">Check the PDF, then confirm — it is forwarded to the lead on WhatsApp and email automatically.</p>
+                              <div className="flex flex-wrap gap-2">
+                                <button onClick={() => handleDecideDraft(q.id, true)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                  <Send size={13} /> {q.human_approval_required && !q.approved ? "Approve discount & send" : "Confirm & send"}
+                                </button>
+                                <button onClick={() => handleDecideDraft(q.id, false)} disabled={quoteSaving} className="btn-ghost btn-sm text-danger">
+                                  <X size={13} /> Cancel — I'll handle it
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {!q.awaiting_confirmation && ((q.human_approval_required && !q.approved) || q.status === "Sent" || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
                             <div className="flex flex-wrap items-center gap-2 mt-2.5">
                               {q.status === "Sent" && (
                                 <button onClick={() => handleAcceptQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">

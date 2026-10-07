@@ -29,12 +29,20 @@ class FormField(BaseModel):
     max: float | None = None
 
 
+class Detail(BaseModel):
+    label: str
+    value: str
+    emphasis: bool = False
+
+
 class PortalForm(BaseModel):
     purpose: str
     title: str
     description: str | None = None
     lead_first_name: str
     fields: list[FormField]
+    details: list[Detail] = []      # read-only facts shown above the form (e.g. a price breakdown)
+    file_label: str | None = None   # set when the page offers a download (GET /portal/{token}/file)
     submit_label: str = "Submit"
     company: str = "Vastu Realty"
 

@@ -112,7 +112,10 @@ async def list_stalled_deals(db: AsyncIOMotorDatabase) -> list[DealOut]:
     return [_to_out(doc) async for doc in cursor]
 
 
-async def update_deal_stage(db: AsyncIOMotorDatabase, deal_id: str, payload: DealStageUpdate) -> DealOut:
+async def update_deal_stage(
+    db: AsyncIOMotorDatabase, deal_id: str, payload: DealStageUpdate, *, bypass_high_value_gate: bool = False
+) -> DealOut:
+    """`bypass_high_value_gate` is for a manager's explicit approval of a >₹1 Cr deal."""
     doc = await db.deals.find_one({"_id": ObjectId(deal_id)})
     if not doc:
         raise DealNotFoundError(f"Deal {deal_id!r} does not exist")
@@ -130,7 +133,7 @@ async def update_deal_stage(db: AsyncIOMotorDatabase, deal_id: str, payload: Dea
     # (governance/rules.py:check_high_value_deal) that had no live caller
     # until now. Later stages (Quotation Approved, Booked) aren't re-gated.
     enters_commercial_stage = target_stage == LeadStage.QUOTATION_SENT
-    if enters_commercial_stage and doc.get("deal_value"):
+    if enters_commercial_stage and doc.get("deal_value") and not bypass_high_value_gate:
         decision = await evaluate(
             db,
             GovernanceCheckRequest(
