@@ -389,7 +389,7 @@ async def media_stream(ws: WebSocket):
         await ws.close(code=1013)
         return
 
-    print("\n[Twilio] ✓ WebSocket connected")
+    print("\n[Twilio] WebSocket connected")
     call_start_time = time.perf_counter()
     operational_metrics.record_call_start(str(session_id))
 
