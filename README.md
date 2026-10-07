@@ -26,6 +26,7 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
 - [Getting started](#getting-started)
+- [Try the whole pipeline](#try-the-whole-pipeline)
 - [Configuration](#configuration)
 - [Running the tests](#running-the-tests)
 - [API overview](#api-overview)
@@ -461,6 +462,18 @@ docker compose up
 ```
 
 Spins up backend (`:8000`), frontend (`:5173`), MongoDB, Redis, and Qdrant together.
+
+## Try the whole pipeline
+
+`USER_MANUAL.md` §15 is a step-by-step **browser walkthrough** (about 30 minutes) that takes one lead from campaign to Won and exercises every agent, with what you should see at each step. The short version:
+
+1. Set `ESTATE360_GROQ_API_KEY` in `backend/.env`, **restart the backend**, start the frontend, and open it between **09:00 and 21:00 IST** (calling-hours rule).
+2. Sign in, open **Inbox**, switch **Autonomy ON**. Use **Run now** after each step instead of waiting for the one-minute loop; it does one action per lead per click.
+3. Create an approved campaign pair and one 2BHK unit, add a lead, run the **AI conversation** until it is Qualified.
+4. From there the system invites the lead to a site visit, collects the site head's review and the lead's feedback, drafts a quotation PDF (you confirm it), sends it, handles the lead's answer, sends a booking form (you confirm the booking), and runs payment reminders and verification through to Won. You play the *lead* by opening the private links under the lead's **Messages sent**, and the *staff* by using the Inbox buttons.
+5. Time-based steps (reminders, 2-day nudges, stall detection) can't be waited out in a demo; the walkthrough shows the one-line MongoDB edits that bring them forward.
+
+Everything is verified by the automated tests (`python -m pytest -q`, 585 tests) but, as noted under *Known limitations*, the walkthrough is the first end-to-end pass through the real UI — report anything that doesn't match what it says.
 
 ## Configuration
 

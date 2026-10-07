@@ -23,6 +23,7 @@ A practical guide to operating Estate360: how the pipeline fits together, and st
     - [Inbox & autonomy](#inbox--autonomy)
 13. [Glossary](#13-glossary)
 14. [Troubleshooting](#14-troubleshooting)
+15. [Demo walkthrough (end to end)](#15-demo-walkthrough-end-to-end)
 
 ---
 
@@ -565,6 +566,94 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | A campaign won't accept a lead | `campaign_id` must reference a real, existing **Child** campaign — parent campaigns can't directly receive leads. |
 | Google Form submissions don't show up as leads | Check, in order: the backend is running; the tunnel is running and its **current URL** is in the script; the selected campaign name matches a child campaign; and the script's **Executions** page for the error. |
 | A lead from the form says "No child campaign found" in the logs | The dropdown option's text doesn't match any child campaign's name. Fix the spelling or the campaign name. |
+
+---
+
+## 15. Demo walkthrough (end to end)
+
+A script for running one lead through the whole pipeline in the browser — and for checking that everything built so far actually works. Allow about 30 minutes. Each step says **what to do** and **what you should see**; if you don't see it, see the notes at the end.
+
+### Before you start
+
+1. **Restart the backend** (new settings and routes load only on a restart) and start the frontend (`npm run dev`).
+2. **Run it between 09:00 and 21:00 IST.** The AI conversation and visit bookings are blocked outside calling hours — that is the governance rule working, not a bug.
+3. In `backend/.env`: set `ESTATE360_GROQ_API_KEY` (the AI conversation needs it). `ESTATE360_SMTP_*` is optional — without it email is *simulated*, which is fine. Leave `ESTATE360_PUBLIC_BASE_URL` as `http://localhost:5173` and **open every link on this same computer**.
+4. Sign in (`admin` / `123456`). Open **Inbox** and turn **Autonomy ON**. Keep the Inbox in a second tab — you will use **Run now** and its decision buttons throughout.
+
+> **How the autonomy works in this demo.** The scheduler normally runs every minute. Instead of waiting, click **Run now** on the Inbox page after each step below. It does *one* action per lead per click, so a step that needs two things (for example matching a flat, then inviting the lead) may need **two clicks**. Messages the system sends appear on the lead page under **Messages sent** (WhatsApp is always *Simulated*); the private links inside them are what you open to play the lead.
+
+### Part A — Set up (once)
+
+| # | Do | You should see |
+|---|---|---|
+| A1 | **Campaigns → New**: create a *parent* campaign (e.g. “Digital Media”), submit it, approve it. Then create a *child* (e.g. “Instagram Ads”), submit and approve it. | The child can't be submitted until the parent is approved. Both end as *Approved*. |
+| A2 | **Inventory**: add a project (name, location **Thane**, any RERA number), then **one** unit: **2BHK**, any tower/number, carpet area, base price **7500000**. | The unit appears as *Available*. (One unit keeps the flat choice unambiguous later.) |
+
+### Part B — A lead is qualified
+
+| # | Do | You should see |
+|---|---|---|
+| B1 | **Leads → New lead**: name, a phone (10 digits), **an email** (so you see email too), campaign = your child campaign. | The lead opens at **Contact Attempted** (the older simulated agent makes one automatic attempt on a new lead — expected). **Not scored yet** in the header. In *Consent*, all three channels show *Granted (default)*. |
+| B2 | On the lead page open **AI conversation → Start AI conversation**. | A greeting that says it is an AI assistant and the call may be recorded. |
+| B3 | Type, as the lead: *“Yes, go ahead”* → *“I want a 2BHK”* → *“Around 60 to 80 lakh in Thane”* (answer any further question briefly). | The agent asks one question at a time. When it ends: stage **Qualified**, **Preferences** filled in, **Matched properties** shows your unit, a **Deal** exists, and the score and win probability now appear. Open **Why this score** to see each factor. |
+| B4 | Look at **Next action**. | A recommendation with its reason; *Governance check (preview)* pills if it contacts the lead. |
+
+### Part C — The site visit
+
+| # | Do | You should see |
+|---|---|---|
+| C1 | Inbox → **Run now** (click again if the first click only says it matched properties). | Lead page → **Messages sent**: a WhatsApp (and an email) with a *“Choose your time here”* link. **Site visit** panel: *Time options sent to the lead* with three slots. |
+| C2 | Copy the link from **Messages sent** (open the message) into a new tab. Pick a slot → **Confirm my visit**. | “Your visit is booked …”. Back on the lead page: stage **Site Visit Scheduled**; a confirmation message; the visit appears in **Site visit** and on the **Site Visits** page. |
+| C3 | In **Site visit → Site head's review**: choose **Lead loved it**, pick the flat, add a note, **Save review**. | Status *Waiting for the lead's feedback*. A new message with a feedback link appears under **Messages sent**. The stage has *not* changed yet. |
+| C4 | Open that feedback link as the lead: 5 stars, pick the flat, *Yes, I'm interested*, **Send feedback**. | Within a moment the visit shows **Completed** with a written **Visit summary**; stage **Site Visit Completed**. |
+
+### Part D — The quotation
+
+| # | Do | You should see |
+|---|---|---|
+| D1 | Inbox → **Run now**. | A new item **Confirm quotation v1 for …** (and the same on the lead page under *Deal → Quotations*, marked *Awaiting your confirmation*). Nothing has been sent to the lead. |
+| D2 | Click **View PDF**. | A one-page quotation: the home, base price, GST and registration (estimates — demo rates), total. |
+| D3 | **Confirm & send**. | Stage **Quotation Sent**. **Messages sent** shows the quotation on WhatsApp *and* email (the email lists a PDF attachment). |
+| D4 | Open the quotation link as the lead. | The price breakdown and a **Download the quotation (PDF)** button. |
+| D5 | *(Optional — revisions)* Choose **I'd like something changed → A better price** and send. | A new item **Confirm quotation v2** at a 1% discount. Confirm it; the old link now says it is no longer open — use the new link from **Messages sent**. |
+| D6 | Choose **Approve this quotation** → **Send my response**. | Stage **Quotation Approved**. |
+
+### Part E — The booking and payments
+
+| # | Do | You should see |
+|---|---|---|
+| E1 | Inbox → **Run now**. | A *booking form* message. The **Booking** panel says *Booking form sent — waiting for the lead*. |
+| E2 | Open the link: it shows the total and the booking amount (10%). Pick a plan (e.g. *Flexi*), type any payment reference (e.g. `UTR123`), tick the box, **Submit booking**. | The **Booking** panel says *waiting for your confirmation* and shows the schedule. An Inbox item **Confirm booking** appears. |
+| E3 | **Confirm booking** (Inbox or the lead page). | Stage **Booked**; the unit becomes *Booked* in Inventory; the lead receives a confirmation with the payment schedule; the *Deal → Booking* section lists the installments. |
+| E4 | **Make a payment due soon** (instalments are weeks away, so bring one forward): in MongoDB Compass open the `payment_installments` collection and change one installment's `due_date` to a date within the next 7 days (e.g. tomorrow, as `YYYY-MM-DD` text). | — |
+| E5 | Inbox → **Run now**. | A *payment reminder* message with an *“I've paid”* link. |
+| E6 | Open it as the lead: enter the amount and a reference → **Send**. | An Inbox item **Verify … payment**. |
+| E7 | **Verified — record payment**. | The installment shows *Paid* in the Deal panel; the lead is thanked. |
+| E8 | Repeat E4–E7 for the remaining installment(s). | When all are paid, Inbox → **Run now** raises **All payments recorded** → **Mark as Won** → stage **Won**. |
+
+### Part F — Side paths worth seeing
+
+| Path | How to trigger | You should see |
+|---|---|---|
+| **Not interested → Nurturing → follow-ups** | Make a second lead; in the AI conversation say *“Actually I'm not interested.”* | Stage **Nurturing**. **Follow-ups** panel → **Draft now (early)** produces a short message with an opt-out line; **I sent this** runs the governance check, then you record how the lead responded. (With Autonomy on, the first follow-up is sent automatically after 2 days instead.) |
+| **Opt-out** | In a conversation say *“Please stop calling me.”* | Call consent is switched off and the lead is **Lost** — instantly, even without the AI. |
+| **A quiet lead is nudged** | Make a third lead and don't talk to it. In Compass edit the lead's `customer_state.last_interaction_at` to 3 days ago. Inbox → **Run now**. | A *“what are you looking for?”* message with a form link; submitting it qualifies the lead. Ignoring it three times (edit the request's `last_sent_at` back each time) moves the lead to **Nurturing**. |
+| **Stalled deal** | Edit a Qualified+ lead's `customer_state.last_interaction_at` to 9 days ago; **Run now**. | A **Stalled** tag beside the stage. |
+| **Governance** | Open **Governance → Audit log** after any step. | Every message and decision was checked and logged, with the rules that passed or failed. |
+| **Kill switch** | Turn **Autonomy OFF**, then **Run now**. | **Run now** still works (it is explicit), but the background loop does nothing. |
+| **Campaign advice** | **Campaigns → Optimization**. | Per-campaign scores with reasons (needs ≥5 leads in ≥2 campaigns). |
+
+### If something doesn't happen
+
+| Symptom | Likely cause |
+|---|---|
+| **Start AI conversation** says governance blocked it | Outside 09:00–21:00 IST, or call consent was switched off. |
+| The agent doesn't reply / shows an error | The AI key is missing or the model name is no longer offered — check `ESTATE360_GROQ_*` in `backend/.env` and restart the backend. |
+| **Run now** does nothing for a Qualified lead | It needs a shortlisted flat first (the first click matches, the second invites), a consented channel, and no open Inbox item about that lead. |
+| A link says “not valid” or “no longer open” | It was used, replaced by a newer version, or expired. Take the latest one from **Messages sent**. |
+| No email attachment / “Simulated” everywhere | SMTP isn't configured — expected. WhatsApp is always simulated. |
+| Quotation not drafted after the visit | The visit must have been rated positive, and the lead needs WhatsApp or email consent. If the site head and the lead picked different flats, the lead is asked which one first. |
+| Times in Compass edits | `due_date` is stored as text (`YYYY-MM-DD`); `last_interaction_at` is a date-time. |
 
 ---
 
