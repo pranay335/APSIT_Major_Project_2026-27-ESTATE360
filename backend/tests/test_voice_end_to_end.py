@@ -147,7 +147,7 @@ class MockMongoCollection:
 
         return InsertResult()
 
-    async def find_one(self, query: dict[str, Any]):
+    async def find_one(self, query: dict[str, Any], projection: Any = None):
         for d in self.docs:
             if self._matches(d, query):
                 return d
@@ -206,6 +206,7 @@ class MockMongoDatabase:
         self.deals = MockMongoCollection()
         self.pre_leads = MockMongoCollection()
         self.governance_audit_log = MockMongoCollection()
+        self.lead_stage_events = MockMongoCollection()
 
 
 def create_mock_runtime(

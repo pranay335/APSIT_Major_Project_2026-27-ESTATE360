@@ -274,8 +274,8 @@ class VoicePersistenceService:
                     lead_doc = await db.leads.find_one({"_id": lead_oid})
                     if lead_doc:
                         curr_stage = lead_doc.get("customer_state", {}).get("stage")
-                        if curr_stage in (LeadStage.NEW.value, LeadStage.ATTEMPTED_CONTACT.value):
-                            lead_updates["customer_state.stage"] = LeadStage.CONNECTED.value
+                        if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value):
+                            lead_updates["customer_state.stage"] = LeadStage.CONTACTED.value
 
                 await db.leads.update_one({"_id": lead_oid}, {"$set": lead_updates})
 
