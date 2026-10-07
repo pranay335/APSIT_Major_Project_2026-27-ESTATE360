@@ -182,6 +182,8 @@ _KNOWN_LOCATIONS = sorted([
 
 
 
+MAX_ASKS_PER_SLOT = 3
+
 _ONES = {w: i for i, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen "
     "fourteen fifteen sixteen seventeen eighteen nineteen".split()
@@ -477,8 +479,13 @@ def get_next_question_target(state: ConversationState, ledger: QuestionLedger | 
     missing = get_missing_slots(state)
 
     for slot in missing:
-        if not active_ledger.is_answered(slot):
-            return slot
+        if active_ledger.is_answered(slot):
+            continue
+        # A caller who has not answered after several asks (noisy line, evasive) is moved on,
+        # not interrogated; a human can follow up on the gap.
+        if active_ledger.get_status(slot).attempts >= MAX_ASKS_PER_SLOT:
+            continue
+        return slot
 
     return None
 
