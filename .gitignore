@@ -236,7 +236,6 @@ Thumbs.db
 
 # Temporary directories
 tglevel_demo/
-backend/agent_sandbox/
 backend/tmp/
 backend/ngrok.exe
 backend/call.py
