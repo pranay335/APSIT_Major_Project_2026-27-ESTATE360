@@ -7,6 +7,7 @@ import json
 import time
 
 from datetime import datetime, timezone
+from xml.sax.saxutils import quoteattr
 import httpx
 from fastapi import APIRouter, WebSocket, Request, Response
 from websockets.asyncio.client import connect as ws_connect
@@ -285,23 +286,23 @@ async def get_twiml(request: Request):
         except Exception:
             lead_id = None
 
-    query_parts = []
-    if from_num:
-        query_parts.append(f"from={from_num}")
-    if call_sid:
-        query_parts.append(f"call_sid={call_sid}")
-    if lead_id:
-        query_parts.append(f"lead_id={lead_id}")
-    query_str = ("?" + "&".join(query_parts)) if query_parts else ""
-    # XML requires & → &amp; inside attribute values; Twilio decodes it correctly.
-    query_str_xml = query_str.replace("&", "&amp;")
+    # Twilio drops any query string on a <Stream> URL, so identifiers travel as <Parameter>
+    # elements and arrive in the WebSocket "start" event under customParameters.
+    stream_params = {"from": from_num, "call_sid": call_sid, "lead_id": lead_id}
+    param_xml = "".join(
+        f"\n            <Parameter name={quoteattr(k)} value={quoteattr(str(v))} />"
+        for k, v in stream_params.items()
+        if v
+    )
 
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
+    stream_url = f"wss://{host}/api/v1/voice/media-stream"
 
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Connect>
-        <Stream url="wss://{host}/api/v1/voice/media-stream{query_str_xml}" />
+        <Stream url={quoteattr(stream_url)}>{param_xml}
+        </Stream>
     </Connect>
     <Pause length="120"/>
 </Response>"""
@@ -793,7 +794,14 @@ async def media_stream(ws: WebSocket):
                 event = msg.get("event")
 
                 if event == "start":
-                    session_state.stream_sid = msg["start"]["streamSid"]
+                    start_info = msg["start"]
+                    custom = start_info.get("customParameters") or {}
+                    session_state.call_sid = start_info.get("callSid") or custom.get("call_sid") or session_state.call_sid
+                    session_state.lead_id = validate_lead_id(custom.get("lead_id")) or session_state.lead_id
+                    session_state.phone = custom.get("from") or session_state.phone
+                    if session_state.lead_id:
+                        session_state.conversation_state.lead_id = session_state.lead_id
+                    session_state.stream_sid = start_info["streamSid"]
                     session_state.conversation_state.session_id = session_state.stream_sid
                     log_voice_event("call_started", {
                         "session_id": session_state.stream_sid,
