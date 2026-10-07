@@ -67,6 +67,8 @@ DG_STT_URL = (
     "&endpointing=400"
     "&interim_results=true"
     "&smart_format=true"
+    f"&model={settings.estate360_deepgram_model}"
+    f"&language={settings.estate360_deepgram_language}"
 )
 
 DG_TTS_URL = (

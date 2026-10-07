@@ -25,14 +25,15 @@ def get_llm(
 ) -> ChatGroq:
     """Returns a ChatGroq instance.
 
-    Model: qwen/qwen3.8-27b (or configured via ESTATE360_GROQ_MODEL / GROQ_MODEL).
+    Model: ESTATE360_VOICE_LLM_MODEL (default qwen/qwen3.8-27b), kept separate from the
+    text-channel model because phone turns need low latency.
     Raises ValueError with a sanitized error message if no API key is configured.
     """
     key = (api_key or settings.estate360_groq_api_key or os.environ.get("GROQ_API_KEY", "")).strip()
     if not key:
         raise ValueError("Groq API key is not configured. Set ESTATE360_GROQ_API_KEY or GROQ_API_KEY.")
 
-    mdl = model or getattr(settings, "estate360_groq_model", "qwen/qwen3.8-27b")
+    mdl = model or settings.estate360_voice_llm_model
     timeout = request_timeout if request_timeout is not None else getattr(settings, "estate360_external_timeout_seconds", 5.0)
 
     return _create_cached_llm(model=mdl, temperature=temperature, api_key=key, request_timeout=timeout)

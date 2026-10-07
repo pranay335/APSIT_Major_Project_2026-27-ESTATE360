@@ -121,6 +121,8 @@ class Settings(BaseSettings):
             "deepgram_api_key",
         ),
     )
+    estate360_voice_llm_model: str = "qwen/qwen3.8-27b"
+    estate360_deepgram_language: str = "en-IN"
     estate360_deepgram_model: str = Field(
         default="nova-2",
         validation_alias=AliasChoices(
