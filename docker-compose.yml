@@ -6,9 +6,25 @@ services:
     env_file:
       - .env
     depends_on:
-      - mongo
-      - redis
-      - qdrant
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      qdrant:
+        condition: service_started
+    volumes:
+      - ./backend:/app
+
+  worker:
+    build: ./backend
+    command: ["celery", "-A", "app.services.jobs.celery_app", "worker", "-l", "info", "-c", "4"]
+    env_file:
+      - .env
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_started
     volumes:
       - ./backend:/app
 
@@ -26,10 +42,17 @@ services:
 
   mongo:
     image: mongo:7
+    restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
   redis:
     image: redis:7-alpine

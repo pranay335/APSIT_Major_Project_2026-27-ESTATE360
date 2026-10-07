@@ -1,0 +1,254 @@
+"""Context Manager & Dynamic Prompt Architecture.
+Phase 4 — Stateful, bounded, layered conversation context for the Estate360 Voice AI pipeline.
+"""
+from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from pydantic import BaseModel, Field
+
+from app.services.voice.prompts import BASE_IDENTITY, COMPLIANCE_BLOCK, QUALIFICATION_TASK
+from app.services.voice.state import (
+    CORE_QUALIFICATION_SLOTS,
+    ConversationState,
+    QualificationSlot,
+    get_missing_slots,
+    get_next_question_target,
+)
+
+
+class ContextDiagnostics(BaseModel):
+    """Structured diagnostic metrics for context sizing and state verification."""
+    recent_turn_count: int = 0
+    summary_chars: int = 0
+    summary_length: int = 0
+    state_chars: int = 0
+    current_message_chars: int = 0
+    total_context_chars: int = 0
+    estimated_context_characters: int = 0
+    state_fields_present: list[str] = Field(default_factory=list)
+    current_goal: str = "qualification"
+    current_question: str | None = None
+
+
+class ConversationContext(BaseModel):
+    """Explicit multi-layer representation of the LLM context."""
+    system_instructions: str
+    customer_facts: str
+    conversation_summary: str | None = None
+    qualification_state: dict[str, Any] = Field(default_factory=dict)
+    question_state: str
+    recent_turns: list[Any] = Field(default_factory=list)
+    current_user_utterance: str
+    current_goal: str
+    diagnostics: ContextDiagnostics = Field(default_factory=ContextDiagnostics)
+
+    def format_system_prompt(self) -> str:
+        """Assembles the complete structured system prompt from authoritative layers."""
+        sections = [
+            self.system_instructions,
+            "=== CONTEXT PRIORITY RULES ===\n"
+            "Information must be evaluated in strict priority hierarchy:\n"
+            "1. COMPLIANCE & SAFETY: Never fabricate prices or violate regulatory boundaries (highest constraint).\n"
+            "2. CURRENT USER MESSAGE: The user's latest instruction or correction is the immediate active intent.\n"
+            "3. STRUCTURED CUSTOMER STATE: Application-verified data below is authoritative and overrides older transcript text.\n"
+            "4. QUESTION STATUS: Respect answered slots; never re-ask known fields.\n"
+            "5. CONVERSATION SUMMARY: Durable context across earlier conversation phases.\n"
+            "6. RECENT TURNS: Short-term conversational context (subject to override by newer state).",
+            f"=== AUTHORITATIVE CUSTOMER QUALIFICATION STATE ===\n{self.customer_facts}",
+            f"=== QUESTION STATUS ===\n{self.question_state}",
+        ]
+
+        if self.conversation_summary:
+            sections.append(f"=== CONVERSATION SUMMARY ===\n{self.conversation_summary}")
+
+        sections.append(
+            f"=== CURRENT USER MESSAGE ===\n\"{self.current_user_utterance}\""
+        )
+
+        guidance = (
+            "=== INSTRUCTIONS FOR RESPONSE ===\n"
+            "- Never ask for information already marked 'answered' or present in CUSTOMER QUALIFICATION STATE.\n"
+            "- If the user corrected a previous preference (e.g. from 2BHK to 3BHK), the value in CUSTOMER QUALIFICATION STATE is authoritative.\n"
+            "- If there is any contradiction between CONVERSATION SUMMARY and CUSTOMER QUALIFICATION STATE, the values in CUSTOMER QUALIFICATION STATE are absolute ground truth.\n"
+            "- If all core fields are answered, summarize their requirements and transition to property recommendations.\n"
+            "- Acknowledge their message naturally and focus exclusively on the remaining information needed or next steps."
+        )
+        sections.append(guidance)
+
+        return "\n\n".join(sections)
+
+    def to_messages(self) -> list[BaseMessage]:
+        """Returns bounded LangChain messages for consumption by the LLM."""
+        system_msg = SystemMessage(content=self.format_system_prompt())
+        messages: list[BaseMessage] = [system_msg]
+
+        # Append sanitized recent turns
+        for msg in self.recent_turns:
+            if isinstance(msg, BaseMessage):
+                messages.append(msg)
+            elif isinstance(msg, dict):
+                role = msg.get("role", "user")
+                content = str(msg.get("content", ""))
+                if role == "assistant":
+                    messages.append(AIMessage(content=content))
+                elif role == "system":
+                    messages.append(SystemMessage(content=content))
+                else:
+                    messages.append(HumanMessage(content=content))
+
+        # Append current user utterance as the final active message
+        messages.append(HumanMessage(content=self.current_user_utterance))
+        return messages
+
+
+class ContextManager:
+    """Orchestrates bounded, stateful, and layered conversation context for LLMs."""
+
+    def __init__(
+        self,
+        max_recent_turns: int = 6,
+        max_summary_chars: int = 1500,
+        max_history_chars: int = 2500,
+        system_instructions: str | None = None,
+    ):
+        self.max_recent_turns = max_recent_turns
+        self.max_summary_chars = max_summary_chars
+        self.max_history_chars = max_history_chars
+        self._static_instructions = system_instructions or self._build_default_instructions()
+
+    def _build_default_instructions(self) -> str:
+        """Assembles static base instructions from prompts.py without dynamic customer state."""
+        return "\n\n".join([
+            BASE_IDENTITY,
+            COMPLIANCE_BLOCK,
+            QUALIFICATION_TASK.format(max_turns=10),
+        ])
+
+    def build_context(
+        self,
+        state: ConversationState,
+        recent_messages: list[Any] | None = None,
+        current_user_utterance: str = "",
+    ) -> ConversationContext:
+        """Constructs an explicit, bounded ConversationContext from state and message history."""
+        # Layer 1: Static System Instructions
+        system_instructions = self._static_instructions
+
+        # Layer 2: Structured Customer State
+        present_fields: list[str] = []
+        if state.configuration:
+            present_fields.append("configuration")
+        if state.location:
+            present_fields.append("location")
+        if state.budget_min is not None or state.budget_max is not None:
+            present_fields.append("budget")
+        if state.timeline:
+            present_fields.append("timeline")
+
+        config_str = state.configuration or "unknown"
+        loc_str = state.location or "unknown"
+        budget_str = state.format_budget_display()
+        timeline_str = state.timeline or "unknown"
+        stage_str = getattr(state.stage, "value", str(state.stage))
+
+        customer_facts_parts = [
+            f"- Configuration: {config_str}",
+            f"- Location: {loc_str}",
+            f"- Budget: {budget_str}",
+            f"- Timeline: {timeline_str}",
+        ]
+        if state.selected_property_id:
+            customer_facts_parts.append(f"- Selected Property: {state.selected_property_id}")
+        if state.site_visit_status:
+            visit_info = f"{state.site_visit_status}"
+            if state.site_visit_date or state.site_visit_time:
+                slot_info = f"{state.site_visit_date or ''} {state.site_visit_time or ''}".strip()
+                visit_info += f" ({slot_info})"
+            customer_facts_parts.append(f"- Site Visit: {visit_info}")
+
+        customer_facts_parts.extend([
+            f"Stage: {stage_str}",
+            f"Active Goal: {state.goal}",
+        ])
+        customer_facts = "\n".join(customer_facts_parts)
+
+        qualification_state = {
+            "configuration": state.configuration,
+            "location": state.location,
+            "budget_min": state.budget_min,
+            "budget_max": state.budget_max,
+            "timeline": state.timeline,
+            "stage": stage_str,
+            "goal": state.goal,
+            "selected_property_id": state.selected_property_id,
+            "site_visit_status": state.site_visit_status,
+            "site_visit_date": state.site_visit_date,
+            "site_visit_time": state.site_visit_time,
+        }
+
+        # Layer 3: Question Status
+        ledger = state.question_ledger
+        status_lines = []
+        for slot in CORE_QUALIFICATION_SLOTS:
+            status_str = "answered" if ledger.is_answered(slot) else "unanswered"
+            status_lines.append(f"- {slot.capitalize()}: {status_str}")
+
+        next_target = get_next_question_target(state)
+        target_str = next_target if next_target else "none (all core qualification information collected)"
+        status_lines.append(f"Current Target: {target_str}")
+        question_state = "\n".join(status_lines)
+
+        # Layer 4: Conversation Summary
+        summary = state.conversation_summary
+        if summary and len(summary) > self.max_summary_chars:
+            summary = summary[:self.max_summary_chars].rstrip() + "..."
+
+        # Layer 5: Recent Conversation Window (bounded)
+        raw_history = list(recent_messages or [])
+        # If the history already ends with the current user message, exclude it from prior turns
+        if raw_history:
+            last_msg = raw_history[-1]
+            last_content = last_msg.content if isinstance(last_msg, BaseMessage) else str(last_msg.get("content", ""))
+            if last_content.strip() == current_user_utterance.strip():
+                raw_history = raw_history[:-1]
+
+        # Slice to bounded recent turn limit (O(1) memory bound)
+        bounded_turns = raw_history[-self.max_recent_turns:]
+
+        # Layer 6: Current User Utterance
+        clean_utterance = current_user_utterance.strip()
+
+        # Diagnostics measurement
+        summary_len = len(summary) if summary else 0
+        state_len = len(customer_facts)
+        msg_len = len(clean_utterance)
+        history_len = sum(
+            len(m.content) if isinstance(m, BaseMessage) else len(str(m.get("content", "")))
+            for m in bounded_turns
+        )
+        total_chars = len(system_instructions) + state_len + len(question_state) + summary_len + history_len + msg_len
+
+        diagnostics = ContextDiagnostics(
+            recent_turn_count=len(bounded_turns),
+            summary_chars=summary_len,
+            summary_length=summary_len,
+            state_chars=state_len,
+            current_message_chars=msg_len,
+            total_context_chars=total_chars,
+            estimated_context_characters=total_chars,
+            state_fields_present=present_fields,
+            current_goal=state.goal,
+            current_question=next_target,
+        )
+
+        return ConversationContext(
+            system_instructions=system_instructions,
+            customer_facts=customer_facts,
+            conversation_summary=summary,
+            qualification_state=qualification_state,
+            question_state=question_state,
+            recent_turns=bounded_turns,
+            current_user_utterance=clean_utterance,
+            current_goal=state.goal,
+            diagnostics=diagnostics,
+        )

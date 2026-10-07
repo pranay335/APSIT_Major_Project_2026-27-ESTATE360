@@ -12,9 +12,16 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
+from app.api.v1.health import router as health_router
 from app.api.v1.router import api_router
 from app.core.config import settings
-from app.db.mongo import get_db
+from app.core.startup_validation import (
+    EnvironmentMode,
+    validate_production_configuration,
+)
+from app.db.mongo import close_client, get_db
+from app.services.jobs.dispatcher import get_job_dispatcher
+from app.services.jobs.handlers import setup_default_job_handlers
 from app.services.lead.lifecycle import migrate_legacy_stages
 from app.services.llm.client import get_llm
 from app.services.scheduler.service import scheduler_loop
@@ -23,11 +30,21 @@ logger = logging.getLogger("uvicorn.error")
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
-    # Rewrite stage names stored before the lifecycle redesign (AttemptedContact,
-    # Connected, SiteVisitDone, Registered) to their current equivalents.
-    # Idempotent: a no-op once nothing carries an old name. A failure here
-    # (e.g. database not reachable yet) must not stop the API from starting.
+async def lifespan(app: FastAPI):
+    """Startup validation, legacy migration, job handlers, autonomy loop, graceful shutdown."""
+    val = validate_production_configuration(settings)
+    if val.mode == EnvironmentMode.PRODUCTION.value and not val.valid:
+        logger.critical(f"[Startup] Production configuration validation failed: {val.errors}")
+        raise RuntimeError(f"Production configuration invalid: {'; '.join(val.errors)}")
+    for w in val.warnings:
+        logger.warning(f"[Startup] Configuration warning: {w}")
+    logger.info(f"[Startup] Environment: {val.mode}. Configuration status: {val.component_status}")
+
+    dispatcher = get_job_dispatcher()
+    setup_default_job_handlers(dispatcher=dispatcher)
+
+    # Rewrite stage names stored before the lifecycle redesign. Idempotent; a
+    # failure (e.g. database not reachable yet) must not stop the API starting.
     try:
         counts = await migrate_legacy_stages(get_db())
         if counts["leads"] or counts["deals"]:
@@ -35,8 +52,7 @@ async def lifespan(_app: FastAPI):
     except Exception:
         logger.exception("Legacy lead-stage migration skipped")
 
-    # Background autonomy loop. It does nothing while the kill switch is off
-    # (the default), so starting it is safe. Interval 0 disables the loop entirely.
+    # Background autonomy loop; inert while the kill switch is off. Interval 0 disables it.
     loop_task = None
     interval = settings.estate360_scheduler_interval_seconds
     if interval > 0:
@@ -48,6 +64,13 @@ async def lifespan(_app: FastAPI):
             loop_task.cancel()
             with suppress(asyncio.CancelledError):
                 await loop_task
+        logger.info("[Shutdown] Draining active background jobs...")
+        try:
+            await dispatcher.shutdown(timeout=5.0)
+        except Exception as e:
+            logger.warning(f"[Shutdown] Error during job dispatcher shutdown: {e}")
+        close_client()
+        logger.info("[Shutdown] Complete.")
 
 
 app = FastAPI(
@@ -57,10 +80,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Root-level health endpoints (liveness, readiness, diagnostics)
+app.include_router(health_router, tags=["health"])
+
+# API v1 routes
 app.include_router(api_router, prefix="/api/v1")
-
-
-@app.get("/healthz")
-async def healthz():
-    """Liveness endpoint used by Docker Compose healthchecks (Infra & DevOps V1.0 §5)."""
-    return {"status": "ok", "env": settings.estate360_app_env}

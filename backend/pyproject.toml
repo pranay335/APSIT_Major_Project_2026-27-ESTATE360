@@ -13,6 +13,7 @@ dependencies = [
     "celery>=5.4",
     "langgraph>=0.2",
     "langchain>=0.3",
+    "langchain-groq>=0.1",
     "qdrant-client>=1.12",
     "python-jose[cryptography]>=3.3",
     "passlib[bcrypt]>=1.7",
@@ -36,3 +37,4 @@ target-version = "py311"
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+norecursedirs = ["scripts", ".venv", ".*"]

@@ -1,0 +1,118 @@
+# ==============================================================================
+# Estate360 Voice AI Backend — Production Docker Compose
+# File: docker-compose.production.yml
+# ==============================================================================
+# Usage:
+#   docker compose -f docker-compose.production.yml --env-file .env.production up -d
+#
+# Production Characteristics:
+#   - Immutable container images (no source code bind-mounts)
+#   - Healthcheck-driven dependency ordering
+#   - Restart policy: unless-stopped
+#   - Bounded container log rotation (prevents disk exhaustion)
+#   - Non-root container execution
+#   - Isolated container network
+# ==============================================================================
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: estate360-backend:production
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.production
+    environment:
+      - ESTATE360_APP_ENV=prod
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks:
+      - estate360_net
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: estate360-backend:production
+    restart: unless-stopped
+    command: ["celery", "-A", "app.services.jobs.celery_app", "worker", "-l", "info", "-c", "4", "--without-gossip", "--without-mingle"]
+    env_file:
+      - .env.production
+    environment:
+      - ESTATE360_APP_ENV=prod
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks:
+      - estate360_net
+
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes:
+      - mongo_prod_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+    networks:
+      - estate360_net
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_prod_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+    networks:
+      - estate360_net
+
+volumes:
+  mongo_prod_data:
+  redis_prod_data:
+
+networks:
+  estate360_net:
+    driver: bridge
