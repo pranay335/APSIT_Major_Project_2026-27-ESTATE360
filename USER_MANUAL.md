@@ -20,6 +20,7 @@ A practical guide to operating Estate360: how the pipeline fits together, and st
 10. [Quotations](#10-quotations)
 11. [Governance Center](#11-governance-center)
 12. [Keyboard shortcuts](#12-keyboard-shortcuts)
+    - [Inbox & autonomy](#inbox--autonomy)
 13. [Glossary](#13-glossary)
 14. [Troubleshooting](#14-troubleshooting)
 
@@ -260,7 +261,7 @@ This is the core workflow. Walk a single lead through it end to end on its **Lea
 
 ### Step 1 — Qualify the lead
 
-- **Consent** (right sidebar) — switch Calls / WhatsApp / Email on as appropriate. Outreach is checked against these before anything is sent.
+- **Consent** (right sidebar) — new leads start with Calls / WhatsApp / Email **already on** (shown as *Granted (default)* — the demo setting, not something the lead said). Switch a channel off if the lead asks, and on again only with their agreement. Outreach is checked against these before anything is sent.
 - **Preferences** and **Matched properties** — enter Budget min/max, Configuration (1BHK/2BHK/3BHK/Villa/Studio) and Preferred location, then **Save preferences**. Matching units from real inventory appear below immediately, each with a fit-score ring and the reasons it matched. If the lead already has a deal, the matching units are also attached to it as its **units of interest** (needed to raise a quotation).
 - **AI conversation** — for a lead that's New / Contact Attempted / Contacted / Nurturing, click **Start AI conversation**.
   1. The Governance check runs first (DNC, calling hours 09:00–21:00 IST, call consent). If it refuses, you see exactly which rule failed — switch call consent on, or try within calling hours.
@@ -280,7 +281,9 @@ This is the core workflow. Walk a single lead through it end to end on its **Lea
 
 ### Step 2 — Book a site visit
 
-With the deal at **Qualified**, the **Deal** panel offers *Book a site visit*. Pick a date/time and click **Book site visit** → the lead moves to **Site Visit Scheduled**. After the visit, click **Mark attended** → **Site Visit Completed**. (The [Site Visits](#9-site-visits) page lists every visit across every lead and can mark attendance too.)
+**Automatic (recommended).** With **Autonomy on**, when a Qualified lead has a shortlisted flat the system sends them a message with 3 time options. They pick one from the link and the visit is booked for them — you do nothing. See [Site visits, end to end](#site-visits-end-to-end).
+
+**By hand (override).** With the deal at **Qualified**, the **Deal** panel offers *Book a site visit*. Pick a date/time and click **Book site visit** → the lead moves to **Site Visit Scheduled**. After the visit, click **Mark attended** → **Site Visit Completed**. (The [Site Visits](#9-site-visits) page lists every visit across every lead and can mark attendance too.)
 
 ### Step 3 — Send a quotation
 
@@ -321,11 +324,11 @@ A lead in **Nurturing** is parked, not forgotten. The **Follow-ups** panel on it
 1. **Timing.** The panel shows how many of the 3 follow-ups have been sent, which channel the next one will use, and when it's due (first after 2 days, then 5, then 10; sooner if the lead asked for a call back, later if they said they weren't interested).
 2. **Channel.** It uses the lead's preferred channel if they've consented to it, otherwise the first consented of WhatsApp → email → call. **With no consent on any channel it won't follow up at all** — switch a channel on in the Consent card first, and only if the lead agreed to it.
 3. **Draft.** When due, click **Draft follow-up** (or **Draft now (early)** to go before the due date). The AI writes a short, friendly message from what it knows about the lead; it never quotes prices or promises anything, and if it tries to, a plain template is used instead. WhatsApp and email drafts end with an opt-out line.
-4. **Send it yourself.** Nothing is sent from the system. Copy the message, send it through your own WhatsApp/email/phone, then click **I sent this**. The Governance check runs at that moment — if it refuses (for example the lead withdrew consent in the meantime, or a call is outside 09:00–21:00 IST), you'll see why and the draft stays unsent. **Discard** throws a draft away.
+4. **Sending.** With **autonomy on** (see [Inbox & autonomy](#inbox--autonomy)) the system does this step itself: when a follow-up is due it drafts, sends it through WhatsApp/email, and adds a one-tap reply link — you only see it in **Messages sent**. With autonomy off, send it yourself: copy the message, send it through your own WhatsApp/email/phone, then click **I sent this**. The Governance check runs at that moment — if it refuses (for example the lead withdrew consent in the meantime, or a call is outside 09:00–21:00 IST), you'll see why and the draft stays unsent. **Discard** throws a draft away.
 5. **Record the response.** Choose what happened: **Replied — interested** puts the lead back in the pipeline (Contacted, or Qualified if it already has a deal); **No response** and **Not interested** keep it in Nurturing and count toward the 3; **Asked us to stop** switches off that channel and closes the lead (Lost).
 6. After 3 follow-ups without success, the panel suggests marking the lead Lost.
 
-Every follow-up — draft, sent or discarded — stays in the panel's **History**.
+Every follow-up — draft, sent or discarded — stays in the panel's **History**. When the lead taps the reply link (interested / not now / stop contacting me) the response is recorded automatically and the lead moves accordingly.
 
 ---
 
@@ -367,6 +370,23 @@ A calendar + list hybrid, showing every scheduled visit across every lead (visit
 - **Visit cards** — lead name, scheduled time, unit, assigned agent, and (once logged) feedback sentiment. **Mark attended / No-show** directly from the card for any visit still pending.
 
 A **no-show** doesn't change the lead's stage — it stays at Site Visit Scheduled until you reschedule or move it (for example to Nurturing).
+
+### Site visits, end to end
+
+On the lead's page, the **Site visit** panel follows the whole flow:
+
+1. **Invitation.** The panel shows the time options the lead was sent and whether they've chosen. If they ignore it, the system re-sends (up to 3 times) and then asks you in the **Inbox**. If they say none of the times work, the Inbox asks what to do — *send new slots*, *move to Nurturing* or *mark Lost*.
+2. **Booked.** The lead's choice appears as the visit time. They get a confirmation, and reminders 24 hours and 2 hours before.
+3. **After the visit — the site head's review.** This is the one step a person does. In the panel's **Site head's review** box pick how it went (*Lead loved it / Went well / Lukewarm / May visit again / Didn't go well*), pick the flat they liked most, add notes, and **Save review**. This automatically sends the lead a short feedback form (a star rating, which flat they liked, whether they'd move forward, and comments).
+4. **The decision.** The system reads your review and the lead's feedback together:
+   - **Both positive** → the visit is completed with a written summary and the lead moves to **Site Visit Completed**. The flat the lead liked becomes the deal's first unit.
+   - **Both negative** → the visit is completed and the lead moves to **Nurturing** (follow-ups take over).
+   - **Lukewarm, or you and the lead disagree** → it goes to your **Inbox** to decide: go ahead / Nurturing / offer a second visit. The panel shows *Needs a decision*.
+   - **May visit again** → the visit is cleared and new time options go to the lead.
+   - **The lead doesn't give feedback** → after 1 day a reminder is sent; after 2 days the decision is made on your review alone.
+5. **Summary.** Once decided, the panel shows the visit summary, the outcome, and both reviews side by side. If you and the lead picked different flats, the lead's choice is used and the panel says so.
+
+If the visit time passes and nobody records a review, the Inbox asks whether the lead didn't show up (**No-show — reschedule** sends new times for the same visit) or whether you'll record the review.
 
 ---
 
@@ -415,6 +435,18 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 
 ---
 
+## Inbox & autonomy
+
+**Route:** `/inbox` — the red number on the **Inbox** link is how many items need you.
+
+**Autonomy switch.** The card at the top turns the autonomous system on or off. While **ON**, every minute the system looks at each open lead and acts on its own — sending follow-ups that are due and matching properties — always through the Governance checks. While **OFF** (the default) nothing happens by itself. The switch stops everything instantly. **Run now** does one pass right away, even when the switch is off — handy for demos. The line under the switch tells you what the last run did.
+
+**Needs you.** Anything the system won't decide on its own appears as a card with a reason and buttons for your decision. Today: a lead that hasn't responded to 3 follow-ups (**Mark as Lost** / **Keep in Nurturing**); a lead who hasn't booked a site visit (**Send new slots** / **Move to Nurturing** / **Mark as Lost**); a visit with no review after its time (**No-show — reschedule** / **I'll record the review**); and a visit where the reviews disagree or were lukewarm (**Treat as positive** / **Move to Nurturing** / **Offer a second visit**). Later phases add quotation and booking confirmations here. **Dismiss** removes an item without acting. Switch to **Handled** to see what was resolved and by whom.
+
+**What the lead sees.** Messages carry a private link (`/p/…`). It opens a simple page with no login where the lead answers in one tap. Links expire and work once.
+
+---
+
 ## 13. Glossary
 
 | Term | Meaning |
@@ -429,6 +461,12 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | **Win Probability** | A related deterministic percentage estimating the likelihood to close, built from the stage plus site-visit interest and conversation intent. Also hidden until first contact. |
 | **AI conversation / Conversation Brain** | The text conversation in which the AI assistant qualifies a lead. The AI writes the words; fixed rules do the governance checks and decide the stage. |
 | **Communication timeline** | The list of every conversation with a lead, with its transcript and outcome. |
+| **Site head's review** | The one human step in the visit flow: how the visit went, which flat the lead liked, and notes. It triggers the lead's feedback form and, with that feedback, the decision. |
+| **Visit summary** | A short written account of a completed visit, built from both reviews; stored on the visit and used as context for later messages. |
+| **Autonomy** | The switch that lets the system act on its own (send invitations and follow-ups, match properties, send reminders, decide visits). Off by default; found on the Inbox page. |
+| **Inbox / escalation** | A decision the system won't make on its own, waiting for a person. |
+| **Outbox / Messages sent** | The record of every message sent (or refused) to a lead. *Simulated* means it was recorded but not really delivered. |
+| **Lead portal link** | A private link sent to a lead so they can respond (reply to a follow-up, later: visit feedback, quotation, booking form) without logging in. |
 | **Follow-up** | A message (WhatsApp, email) or call script drafted by the agent to re-engage a Nurturing lead. A person sends it and records the result. |
 | **Orchestrator / Next action** | The central agent that, for any lead, picks the single next action and which specialist (or person) should do it. Shown as the *Next action* card on the Lead page. |
 | **Deal** | Created automatically the moment a Lead reaches **Qualified** — one open Deal per Lead. A deal's stage and its lead's stage are always the same. |
@@ -457,6 +495,13 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | The agent doesn't reply and shows an error | The AI model couldn't be reached (rate limit, wrong or missing API key, or a model name the provider no longer offers). Your message is kept — resend it. The administrator should check the `ESTATE360_GROQ_*` / `ESTATE360_OPENROUTER_*` settings in `backend/.env`. |
 | "Draft follow-up" is missing, or the Follow-ups panel says it can't contact the lead | The lead isn't in Nurturing, it has no consent on any channel, a draft is already waiting, a sent follow-up still needs its response recorded, or all 3 follow-ups are used up. The panel's first line says which. |
 | "I sent this" is refused | Governance blocked it — the lead withdrew consent after the draft was made, or it's a call outside 09:00–21:00 IST. The reason is shown; the draft stays unsent. |
+| A Qualified lead isn't being offered site-visit times | It needs a shortlisted flat on its deal (save Preferences so Property Matching attaches one), consent on WhatsApp or email (and an email address if only email), and free slots in the next 7 days. Also check Autonomy is on and no Inbox item is waiting about this lead. |
+| "That time was just taken" | Another visit got the slot first. New options are sent automatically. |
+| I can't save a site head's review | The visit may already be reviewed or completed, or it was marked a no-show — reschedule it first. |
+| Nothing happens automatically | **Autonomy** is off (the default) — turn it on from the Inbox page, or use **Run now** for a single pass. Also check the lead is actually in a state the system acts on (e.g. a Nurturing lead whose follow-up is due, with consent and an address for the channel). |
+| "Messages sent" shows *Simulated* | No SMTP server is configured (email) or WhatsApp isn't integrated (always simulated). The message was recorded but not delivered. |
+| A message shows *Blocked* | Governance refused it — the reason is shown (no consent, unregistered WhatsApp template, or no email address on the lead). |
+| A link the lead received says it has expired / was already used | Links expire (30 days for follow-ups) and are single-use. Send a new follow-up. |
 | A lead shows "Not scored yet" | It hasn't been contacted yet (New or Contact Attempted). Scores appear after the first real conversation. |
 | The agent run says **Blocked by Governance** (older simulated agent) | Same causes as above: no call consent, or outside 09:00–21:00 IST. |
 | Can't create a quotation / booking | The deal needs a **unit of interest** — save the lead's Preferences so Property Matching can attach one. A **booking** also needs the deal at **Quotation Approved**, so mark the quotation as approved by the buyer first. |

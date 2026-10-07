@@ -38,8 +38,40 @@ class Settings(BaseSettings):
     estate360_groq_api_key: str = ""
     estate360_groq_model: str = "openai/gpt-oss-120b"
     estate360_openrouter_api_key: str = ""
-    estate360_openrouter_model: str = "google/gemma-4-31b-it:free"
+    estate360_openrouter_model: str = "nvidia/nemotron-3-super-120b-a12b:free"
     estate360_llm_timeout_seconds: float = 30.0
+
+    # Consent. When on, a NEW lead starts with call/WhatsApp/email consent granted
+    # (method "default_demo", visible in the UI and audit). DNC, calling hours and
+    # a lead's own opt-out still apply. Meant for demos — turn off for real use.
+    estate360_demo_consent_default: bool = True
+
+    # Public URL of the frontend, used to build links sent to leads (the lead portal).
+    estate360_public_base_url: str = "http://localhost:5173"
+
+    # Email sending. Leave the host empty to simulate (messages are recorded in the
+    # outbox but not delivered). Works with any SMTP server, e.g. Gmail with an app password.
+    estate360_smtp_host: str = ""
+    estate360_smtp_port: int = 587
+    estate360_smtp_user: str = ""
+    estate360_smtp_password: str = ""
+    estate360_smtp_from: str = ""
+    estate360_smtp_use_tls: bool = True
+
+    # Site-visit slots offered to leads (IST). Weekday numbers: Monday=0 … Sunday=6.
+    estate360_visit_slot_start_hour: int = 10
+    estate360_visit_slot_end_hour: int = 18
+    estate360_visit_slot_minutes: int = 60
+    estate360_visit_days_ahead: int = 7
+    estate360_visit_min_notice_hours: int = 4
+    estate360_visit_capacity_per_slot: int = 1
+    estate360_visit_days_off: str = "6"
+
+    # Autonomy / scheduler. The kill switch lives in the database and is toggled from
+    # the Inbox page; this is only its starting value. Interval 0 disables the loop.
+    estate360_autonomy_enabled_default: bool = False
+    estate360_scheduler_interval_seconds: int = 60
+    estate360_scheduler_max_actions_per_tick: int = 25
 
     # Voice AI
     estate360_deepgram_api_key: str = ""

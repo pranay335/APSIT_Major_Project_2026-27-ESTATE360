@@ -6,10 +6,12 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.core.config import settings
 from app.services.campaign.service import _resolve_campaign_ids, campaign_exists
 from app.services.lead.dedup import find_existing_lead, normalize_phone
 from app.services.lead.schemas import (
     Consent,
+    ConsentChannel,
     ConsentUpdate,
     CustomerState,
     Disposition,
@@ -89,6 +91,18 @@ async def _insert_pre_lead(
     return doc
 
 
+DEFAULT_CONSENT_METHOD = "default_demo"
+
+
+def _initial_consent(now: datetime) -> Consent:
+    """A new lead's starting consent. With the demo default on, every channel is
+    granted and labelled so it can be told apart from consent a person gave."""
+    if not settings.estate360_demo_consent_default:
+        return Consent()
+    granted = lambda: ConsentChannel(granted=True, captured_at=now, method=DEFAULT_CONSENT_METHOD)  # noqa: E731
+    return Consent(call=granted(), whatsapp=granted(), email=granted())
+
+
 async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
     if not await campaign_exists(db, payload.campaign_id):
         raise InvalidCampaignError(f"campaign_id {payload.campaign_id!r} does not reference an existing campaign")
@@ -130,7 +144,7 @@ async def create_lead(db: AsyncIOMotorDatabase, payload: LeadCreate) -> LeadOut:
         "original_campaign_id": payload.campaign_id,
         "latest_campaign_id": payload.campaign_id,
         "customer_state": CustomerState(last_interaction_at=now).model_dump(),
-        "consent": Consent().model_dump(),
+        "consent": _initial_consent(now).model_dump(),
         "lead_score": compute_lead_score(
             LeadStage.NEW, has_any_consent=False, has_any_preference=False, pre_lead_count=1
         ),
@@ -172,7 +186,12 @@ async def _score_inputs(db: AsyncIOMotorDatabase, doc: dict, feedback_interest_l
     state = doc.get("customer_state", {})
     return {
         "stage": LeadStage(state["stage"]),
-        "has_any_consent": any(isinstance(c, dict) and c.get("granted") for c in consent.values()),
+        # Consent switched on by default (demo) isn't evidence of intent, so it
+        # doesn't count toward the score — only consent someone actually gave.
+        "has_any_consent": any(
+            isinstance(c, dict) and c.get("granted") and c.get("method") != DEFAULT_CONSENT_METHOD
+            for c in consent.values()
+        ),
         "has_any_preference": any(state.get(k) not in (None, "") for k in _PREFERENCE_FIELDS),
         "pre_lead_count": await db.pre_leads.count_documents({"lead_id": doc["_id"]}),
         "intent": state.get("intent"),

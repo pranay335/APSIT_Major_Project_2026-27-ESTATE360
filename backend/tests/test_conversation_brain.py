@@ -195,6 +195,39 @@ async def test_interested_without_any_preference_is_not_qualified(client):
     assert (await _lead(client, lead_id))["customer_state"]["stage"] == "Contacted"
 
 
+async def test_full_preferences_qualify_even_if_the_model_says_interest_unknown(client):
+    """Seen on a real model: it shared config + budget + location but left interest 'unknown'."""
+    lead_id = await _make_lead(client)
+    _use_llm(FakeLLM(
+        _turn("When do you plan to buy?", interest="unknown",
+              extracted={"configuration_preference": "2BHK", "budget_min": 7000000, "budget_max": 9000000, "location_preference": "Pune"}),
+    ))
+    conv = await _start(client, lead_id)
+    await client.post(f"/api/v1/conversations/{conv}/turns", json={"text": "2BHK in Pune, 70 to 90 lakh"})
+    ended = (await client.post(f"/api/v1/conversations/{conv}/end")).json()
+    assert ended["outcome"] == "qualified"
+    assert (await _lead(client, lead_id))["customer_state"]["stage"] == "Qualified"
+
+
+async def test_a_single_preference_with_unknown_interest_is_not_enough(client):
+    lead_id = await _make_lead(client)
+    _use_llm(FakeLLM(_turn("Which area?", interest="unknown", extracted={"configuration_preference": "2BHK"})))
+    conv = await _start(client, lead_id)
+    await client.post(f"/api/v1/conversations/{conv}/turns", json={"text": "maybe a 2BHK"})
+    assert (await client.post(f"/api/v1/conversations/{conv}/end")).json()["outcome"] == "engaged"
+
+
+async def test_explicit_call_back_beats_the_preference_rule(client):
+    lead_id = await _make_lead(client)
+    _use_llm(FakeLLM(_turn(
+        "Sure, call you later.", interest="call_back", complete=True,
+        extracted={"configuration_preference": "2BHK", "location_preference": "Pune"},
+    )))
+    conv = await _start(client, lead_id)
+    resp = await client.post(f"/api/v1/conversations/{conv}/turns", json={"text": "2BHK in Pune but call me tomorrow"})
+    assert resp.json()["conversation"]["outcome"] == "engaged"
+
+
 async def test_hanging_up_without_a_reply_counts_as_contact_attempted(client):
     lead_id = await _make_lead(client)
     conv = await _start(client, lead_id)

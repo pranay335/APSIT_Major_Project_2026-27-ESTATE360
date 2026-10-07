@@ -29,6 +29,7 @@ from app.services.conversation.service import (
     start_conversation,
 )
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
+from app.services.channels.service import choose_message_channel
 from app.services.followup.service import (
     DraftPendingError,
     FollowUpBlockedError,
@@ -40,6 +41,7 @@ from app.services.governance.rules import check_calling_hours, check_consent, ch
 from app.services.lead.schemas import LeadStage
 from app.services.lead.service import LeadNotFoundError, get_lead
 from app.services.llm.client import LLMClient
+from app.services.visit_agent.service import run_autonomous as run_visit_agent
 from app.services.orchestrator.schemas import (
     Action,
     Agent,
@@ -55,7 +57,7 @@ _PREFERENCE_FIELDS = ("budget_min", "budget_max", "configuration_preference", "l
 _ROUTING: dict[Action, tuple[Agent, bool, bool]] = {
     Action.QUALIFY: (Agent.QUALIFICATION, True, True),
     Action.MATCH_PROPERTIES: (Agent.PROPERTY_MATCHING, True, True),
-    Action.SCHEDULE_SITE_VISIT: (Agent.SITE_VISIT, False, True),
+    Action.SCHEDULE_SITE_VISIT: (Agent.SITE_VISIT, True, True),
     Action.RECORD_VISIT_OUTCOME: (Agent.SITE_VISIT, False, True),
     Action.SEND_QUOTATION: (Agent.QUOTATION, False, True),
     Action.ESCALATE_TO_MANAGER: (Agent.HUMAN, False, True),
@@ -105,10 +107,17 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
             if not ctx["has_preference"]:
                 return Action.QUALIFY, "Qualified without any captured preferences — run another conversation to learn what they want."
             return Action.NO_ACTION, "No available inventory fits the preferences yet — wait for new inventory or revisit the preferences."
-        return Action.SCHEDULE_SITE_VISIT, "Qualified with a shortlist ready — book a site visit."
+        if ctx.get("visit", {}).get("pending_invitation"):
+            return Action.NO_ACTION, "Site-visit time options have been sent — waiting for the lead to pick one."
+        return Action.SCHEDULE_SITE_VISIT, "Qualified with a shortlist ready — offer the lead site-visit time slots."
 
     if stage == LeadStage.SITE_VISIT_SCHEDULED:
-        return Action.RECORD_VISIT_OUTCOME, "Visit is booked — mark attendance and capture feedback once it happens."
+        v = ctx.get("visit", {})
+        if v.get("pending_invitation"):
+            return Action.NO_ACTION, "New visit times have been sent — waiting for the lead to pick one."
+        if v.get("head_reviewed"):
+            return Action.NO_ACTION, "The site head has reviewed the visit — waiting for the lead's feedback or a decision."
+        return Action.RECORD_VISIT_OUTCOME, "Visit is booked — the site head records how it went once it happens."
 
     if stage == LeadStage.SITE_VISIT_COMPLETED:
         return Action.SEND_QUOTATION, "Visit completed — raise a quotation for the unit they liked."
@@ -130,6 +139,12 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
 def _dry_run_governance(action: Action, lead_doc: dict, now: datetime, ctx: dict | None = None) -> list[GovernanceCheck]:
     """Pure rule checks, no audit-log write. Mirrors what the real
     governance evaluation will check when the specialist actually acts."""
+    if action == Action.SCHEDULE_SITE_VISIT:
+        channel = choose_message_channel(lead_doc)
+        if channel is None:
+            return [GovernanceCheck(rule="consent_check", passed=False, reason="No consent on WhatsApp or email (or no email address)")]
+        c = check_consent(channel.value, lead_doc.get("consent", {}))
+        return [GovernanceCheck(rule=c.rule, passed=c.result, reason=c.reason)]
     if action == Action.FOLLOW_UP and ctx is not None:
         plan = ctx["followup"]
         if plan.channel is None:
@@ -169,6 +184,16 @@ async def _gather_context(db: AsyncIOMotorDatabase, lead_doc: dict, now: datetim
         "has_preference": has_preference,
         "match_count": match_count,
         "pending_manager_approval": pending,
+        "visit": await _visit_context(db, lead_doc),
+    }
+
+
+async def _visit_context(db: AsyncIOMotorDatabase, lead_doc: dict) -> dict:
+    inv = await db.visit_invitations.find_one({"lead_id": lead_doc["_id"], "status": "pending"})
+    visit = await db.site_visits.find_one({"lead_id": lead_doc["_id"]}, sort=[("created_at", -1)])
+    return {
+        "pending_invitation": inv is not None,
+        "head_reviewed": bool(visit and visit.get("site_head_review") and not visit.get("evaluation")),
     }
 
 
@@ -257,6 +282,12 @@ async def _execute(
             "Qualification conversation opened — send the lead's replies to continue it.",
             conversation_id=conv.id,
         )
+
+    if d.action == Action.SCHEDULE_SITE_VISIT:
+        status = await run_visit_agent(db, llm, lead_id, now=now)
+        if status in ("invited", "reinvited"):
+            return res(RunStatus.EXECUTED, "Site-visit time options sent to the lead — they pick one from the link.")
+        return res(RunStatus.NOTHING_TO_DO, f"Nothing was sent ({status.removeprefix('skipped:').replace('_', ' ')}).")
 
     if d.action == Action.FOLLOW_UP:
         try:

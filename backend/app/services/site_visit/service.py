@@ -17,7 +17,13 @@ from app.services.governance.schemas import ActionType, Decision, GovernanceChec
 from app.services.governance.service import evaluate
 from app.services.lead.schemas import LeadStage
 from app.services.lead.service import LeadNotFoundError, get_lead, recompute_scores
-from app.services.site_visit.schemas import SiteVisitOut, VisitFeedback
+from app.services.site_visit.schemas import (
+    LeadVisitFeedback,
+    SiteHeadReview,
+    SiteVisitOut,
+    VisitEvaluationOut,
+    VisitFeedback,
+)
 
 
 class SiteVisitNotFoundError(ValueError):
@@ -193,6 +199,18 @@ async def reschedule_site_visit(
     return _to_out(updated)
 
 
+def _visit_status(doc: dict) -> str:
+    if doc.get("evaluation"):
+        return "completed"
+    if doc.get("attended") is False:
+        return "no_show"
+    if doc.get("evaluation_draft"):
+        return "needs_decision"
+    if doc.get("site_head_review"):
+        return "awaiting_lead"
+    return "scheduled"
+
+
 def _to_out(doc: dict) -> SiteVisitOut:
     return SiteVisitOut(
         id=str(doc["_id"]),
@@ -204,6 +222,12 @@ def _to_out(doc: dict) -> SiteVisitOut:
         attended=doc.get("attended"),
         feedback=VisitFeedback(**doc["feedback"]) if doc.get("feedback") else None,
         follow_up_action_triggered=doc.get("follow_up_action_triggered"),
+        site_head_review=SiteHeadReview(**doc["site_head_review"]) if doc.get("site_head_review") else None,
+        lead_feedback=LeadVisitFeedback(**doc["lead_feedback"]) if doc.get("lead_feedback") else None,
+        feedback_requested_at=doc.get("feedback_requested_at"),
+        evaluation=VisitEvaluationOut(**doc["evaluation"]) if doc.get("evaluation") else None,
+        evaluation_draft=VisitEvaluationOut(**doc["evaluation_draft"]) if doc.get("evaluation_draft") else None,
+        status=_visit_status(doc),
         created_at=doc["created_at"],
         updated_at=doc["updated_at"],
     )

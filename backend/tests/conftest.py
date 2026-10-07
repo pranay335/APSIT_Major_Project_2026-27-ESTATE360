@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.core.config import settings
+
 from app.services.agent_runtime import service as agent_service
 from app.services.conversation import service as conversation_service
 from app.services.orchestrator import service as orchestrator_service
@@ -23,6 +25,8 @@ class _NoonISTDatetime(datetime):
 
 @pytest.fixture(autouse=True)
 def _pin_agent_clock(monkeypatch):
+    # Most tests set consent explicitly; the demo default has its own tests.
+    monkeypatch.setattr(settings, "estate360_demo_consent_default", False)
     monkeypatch.setattr(agent_service, "datetime", _NoonISTDatetime)
     monkeypatch.setattr(conversation_service, "datetime", _NoonISTDatetime)
     monkeypatch.setattr(orchestrator_service, "datetime", _NoonISTDatetime)

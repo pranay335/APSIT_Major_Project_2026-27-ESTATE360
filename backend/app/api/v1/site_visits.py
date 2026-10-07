@@ -5,7 +5,9 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.db.mongo import get_db
 from app.services.deal.service import DealNotFoundError, InvalidDealStageTransitionError
 from app.services.lead.service import LeadNotFoundError
+from app.services.llm.client import LLMClient, get_llm
 from app.services.site_visit.schemas import (
+    SiteHeadReviewIn,
     SiteVisitAttendanceUpdate,
     SiteVisitCreate,
     SiteVisitFeedbackUpdate,
@@ -25,6 +27,20 @@ from app.services.site_visit.service import (
 )
 
 router = APIRouter()
+
+
+@router.get("/invitations")
+async def get_invitations(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Slot invitations sent to a lead (newest first)."""
+    from bson import ObjectId
+
+    cursor = db.visit_invitations.find({"lead_id": ObjectId(lead_id)}).sort("created_at", -1)
+    return [
+        {"id": str(d["_id"]), "status": d["status"], "attempt": d["attempt"], "sends": d["sends"],
+         "slots": d["slots"], "is_reschedule": bool(d.get("reschedule_visit_id")), "last_sent_at": d.get("last_sent_at"),
+         "created_at": d["created_at"]}
+        async for d in cursor
+    ]
 
 
 @router.post("", response_model=SiteVisitOut, status_code=201)
@@ -90,3 +106,22 @@ async def post_reschedule(visit_id: str, payload: SiteVisitRescheduleRequest, db
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except SiteVisitBlockedByGovernanceError as e:
         raise HTTPException(status_code=423, detail={"error": {"code": "governance_blocked", "message": str(e)}})
+
+
+@router.post("/{visit_id}/site-head-review", response_model=SiteVisitOut, status_code=201)
+async def post_site_head_review(
+    visit_id: str,
+    payload: SiteHeadReviewIn,
+    db: AsyncIOMotorDatabase = Depends(get_db),
+    llm: LLMClient | None = Depends(get_llm),
+):
+    """The site head records how the visit went. Asks the lead for feedback and
+    decides once both are in (or after the wait)."""
+    from app.services.visit_agent.service import VisitAgentError, submit_site_head_review
+
+    try:
+        return await submit_site_head_review(db, llm, visit_id, payload)
+    except SiteVisitNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+    except VisitAgentError as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "invalid_state", "message": str(e)}})

@@ -304,6 +304,14 @@ def _decide_outcome(doc: dict, wants_stop: bool) -> ConversationOutcome:
         return ConversationOutcome.NOT_INTERESTED
     if interest == Interest.INTERESTED and has_preference:
         return ConversationOutcome.QUALIFIED
+    # Models often leave `interest` as "unknown" even when the lead has just
+    # given a configuration plus a budget or location — that is itself clear
+    # interest. An explicit "not interested" or "call back" still wins.
+    has_core = bool(extracted.get("configuration_preference")) and any(
+        extracted.get(k) not in (None, "") for k in ("budget_min", "budget_max", "location_preference")
+    )
+    if interest == Interest.UNKNOWN and has_core:
+        return ConversationOutcome.QUALIFIED
     return ConversationOutcome.ENGAGED
 
 

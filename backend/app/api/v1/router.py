@@ -4,14 +4,18 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     agent_runtime,
+    autonomy,
     bookings,
     campaigns,
     conversations,
     deals,
     follow_ups,
     governance,
+    inbox,
     leads,
     orchestrator,
+    outbox,
+    portal,
     properties,
     quotations,
     site_visits,
@@ -25,6 +29,10 @@ api_router.include_router(agent_runtime.router, prefix="/agent-runtime", tags=["
 api_router.include_router(conversations.router, prefix="/conversations", tags=["conversations"])
 api_router.include_router(orchestrator.router, prefix="/orchestrator", tags=["orchestrator"])
 api_router.include_router(follow_ups.router, prefix="/follow-ups", tags=["follow-ups"])
+api_router.include_router(autonomy.router, prefix="/autonomy", tags=["autonomy"])
+api_router.include_router(inbox.router, prefix="/inbox", tags=["inbox"])
+api_router.include_router(outbox.router, prefix="/outbox", tags=["outbox"])
+api_router.include_router(portal.router, prefix="/portal", tags=["portal"])
 api_router.include_router(deals.router, prefix="/deals", tags=["deals"])
 api_router.include_router(site_visits.router, prefix="/site-visits", tags=["site-visits"])
 api_router.include_router(quotations.router, prefix="/quotations", tags=["quotations"])

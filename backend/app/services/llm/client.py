@@ -55,11 +55,15 @@ def _extract_json(text: str) -> dict:
 
 
 class OpenAICompatClient:
-    def __init__(self, *, name: str, base_url: str, api_key: str, model: str, timeout: float, extra_headers: dict | None = None):
+    def __init__(
+        self, *, name: str, base_url: str, api_key: str, model: str, timeout: float,
+        extra_headers: dict | None = None, extra_payload: dict | None = None,
+    ):
         self.name = name
         self._base_url = base_url
         self._model = model
         self._timeout = timeout
+        self._extra_payload = extra_payload or {}
         self._headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", **(extra_headers or {})}
 
     async def complete_json(self, messages: list[dict]) -> dict:
@@ -67,8 +71,12 @@ class OpenAICompatClient:
             "model": self._model,
             "messages": messages,
             "temperature": 0.3,
-            "max_tokens": 600,
+            # Generous: a reasoning model spends part of this on hidden thinking
+            # before it writes the JSON, and a too-small cap makes it fail
+            # with "max completion tokens reached before generating a valid document".
+            "max_tokens": 2000,
             "response_format": {"type": "json_object"},
+            **self._extra_payload,
         }
         try:
             async with httpx.AsyncClient(timeout=self._timeout) as http:
@@ -109,6 +117,8 @@ def get_llm() -> LLMClient | None:
         available["groq"] = OpenAICompatClient(
             name="groq", base_url=GROQ_BASE_URL, api_key=settings.estate360_groq_api_key,
             model=settings.estate360_groq_model, timeout=settings.estate360_llm_timeout_seconds,
+            # Short, structured replies don't need deep reasoning; keep it quick and within budget.
+            extra_payload={"reasoning_effort": "low"} if "gpt-oss" in settings.estate360_groq_model else None,
         )
     if settings.estate360_openrouter_api_key:
         available["openrouter"] = OpenAICompatClient(

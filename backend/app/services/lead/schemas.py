@@ -72,6 +72,8 @@ class CustomerState(BaseModel):
     last_interaction_at: datetime | None = None
     memory_summary: str | None = None
     lost_reason: str | None = None
+    # Set when a site visit is evaluated: positive | neutral | negative.
+    visit_outcome: str | None = None
     # Captured directly via PATCH /leads/{leadId}/preferences — NOT
     # LLM-extracted from raw_inquiry (FR-LEAD-004's automatic extraction
     # remains a TODO until an LLM provider key is configured). Feeds the

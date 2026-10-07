@@ -6,8 +6,9 @@ with internal module boundaries under app/services/, rather than as fully
 isolated containers. The module boundaries below mirror the HLD's Section 3
 service decomposition table so the seams are still visible in code.
 """
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
@@ -15,6 +16,8 @@ from app.api.v1.router import api_router
 from app.core.config import settings
 from app.db.mongo import get_db
 from app.services.lead.lifecycle import migrate_legacy_stages
+from app.services.llm.client import get_llm
+from app.services.scheduler.service import scheduler_loop
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -31,7 +34,20 @@ async def lifespan(_app: FastAPI):
             logger.info("Migrated legacy lead stages: %s", counts)
     except Exception:
         logger.exception("Legacy lead-stage migration skipped")
-    yield
+
+    # Background autonomy loop. It does nothing while the kill switch is off
+    # (the default), so starting it is safe. Interval 0 disables the loop entirely.
+    loop_task = None
+    interval = settings.estate360_scheduler_interval_seconds
+    if interval > 0:
+        loop_task = asyncio.create_task(scheduler_loop(get_db, get_llm, interval))
+    try:
+        yield
+    finally:
+        if loop_task:
+            loop_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await loop_task
 
 
 app = FastAPI(

@@ -46,6 +46,8 @@ import AIConversationPanel from "../components/lead/AIConversationPanel";
 import ScoreBreakdownPanel from "../components/lead/ScoreBreakdownPanel";
 import NextActionPanel from "../components/lead/NextActionPanel";
 import FollowUpPanel from "../components/lead/FollowUpPanel";
+import OutboxPanel from "../components/lead/OutboxPanel";
+import SiteVisitPanel from "../components/lead/SiteVisitPanel";
 import DecisionBadge from "../components/DecisionBadge";
 import PageHeader from "../components/ui/PageHeader";
 import Avatar from "../components/ui/Avatar";
@@ -679,6 +681,26 @@ export default function LeadDetail() {
           </Panel>
 
           {deal && (
+            <Panel id="site-visit" icon={MapPin} title="Site visit" subtitle="The system offers the lead time slots and books their choice; the site head then records how it went, the lead gives feedback, and both are read together to complete the visit">
+              <SiteVisitPanel
+                leadId={leadId}
+                dealUnitIds={deal.units_of_interest ?? []}
+                refreshKey={`${stage}|${deal.stage}|${followUpKey}|${aiReloadKey}|${lead.updated_at}`}
+                onChanged={async () => {
+                  setLead(await getLead(leadId));
+                  reloadDeal();
+                  reloadAuditLog();
+                  setFollowUpKey((k) => k + 1);
+                }}
+              />
+            </Panel>
+          )}
+
+          <Panel id="outbox" icon={Mail} title="Messages sent" subtitle="Everything the system sent, or was stopped from sending, to this lead — email goes out for real only if SMTP is configured; WhatsApp is simulated">
+            <OutboxPanel leadId={leadId} refreshKey={`${followUpKey}-${aiReloadKey}-${lead.updated_at}`} />
+          </Panel>
+
+          {deal && (
             <Panel id="deal" icon={Handshake} title="Deal" subtitle="Created automatically when this lead reached Qualified">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                 <div className="flex items-center gap-2">
@@ -1026,6 +1048,7 @@ export default function LeadDetail() {
                   <ConsentSwitch
                     label={label}
                     granted={lead.consent[channel].granted}
+                    isDefault={lead.consent[channel].method === "default_demo"}
                     updating={consentUpdating === channel}
                     onToggle={() => handleToggleConsent(channel, lead.consent[channel].granted)}
                   />
@@ -1286,7 +1309,7 @@ function MatchCard({ m, index }) {
   );
 }
 
-function ConsentSwitch({ label, granted, updating, onToggle }) {
+function ConsentSwitch({ label, granted, updating, onToggle, isDefault = false }) {
   return (
     <button
       role="switch"
@@ -1297,7 +1320,10 @@ function ConsentSwitch({ label, granted, updating, onToggle }) {
       title={granted ? "Click to revoke" : "Click to grant"}
       className="flex items-center gap-2 disabled:opacity-60"
     >
-      <span className={`text-xs font-medium ${granted ? "text-success" : "text-neutral"}`}>{updating ? "…" : granted ? "Granted" : "Not granted"}</span>
+      <span className={`text-xs font-medium ${granted ? "text-success" : "text-neutral"}`}>
+        {updating ? "…" : granted ? "Granted" : "Not granted"}
+        {granted && isDefault && !updating && <span className="ml-1 font-normal text-neutral" title="Switched on automatically (demo mode), not given by the lead">(default)</span>}
+      </span>
       <span className={`relative w-9 h-5 rounded-full transition-colors ${granted ? "bg-success" : "bg-gray-300"}`}>
         <motion.span
           layout

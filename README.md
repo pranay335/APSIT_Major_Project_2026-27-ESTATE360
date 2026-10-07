@@ -17,6 +17,8 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 - [AI conversation](#ai-conversation-the-conversation-brain)
 - [Multi-agent architecture](#multi-agent-architecture)
 - [Follow-up agent](#follow-up--nurture-agent)
+- [Autonomy foundation](#autonomy-foundation)
+- [Site-visit automation](#site-visit-automation)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
@@ -33,7 +35,7 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 
 ## What's actually implemented
 
-This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **426 tests across 46 files**.
+This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **524 tests across 49 files**.
 
 | Module | Status |
 |---|---|
@@ -49,15 +51,18 @@ This repo is deliberately honest about scope — nothing below is aspirational; 
 | Deals (auto-created on Qualified, stage transitions mirrored to the lead, stall detection) | ✅ Full |
 | Property Inventory (Projects/Units, price history, availability) | ✅ Full |
 | Property Matching (structured attribute scoring against real inventory) | ✅ Full |
-| Site Visits (booking, attendance, feedback) | ✅ Full |
+| Site Visits (booking, attendance, feedback) | ✅ Full — manual controls remain as a human override |
+| **Site-visit automation (Phase B)** — offers the lead real time slots, books their choice, reminds them, collects the site head's review and the lead's feedback, reads both together, and completes the visit with a summary | ✅ See [Site-visit automation](#site-visit-automation) |
 | Quotations (versioning, discount-approval gate, dispatch, **buyer approval**) | ✅ Full |
 | Bookings (payment schedule, installments, human dispatch-confirmation gate) | ✅ Full |
 | **AI Qualification conversation (the "Conversation Brain")** — an LLM-driven text conversation that qualifies a lead, extracts their preferences, and moves the stage on the outcome | ✅ Full as a text channel — see [AI conversation](#ai-conversation-the-conversation-brain) |
 | Preference extraction | ✅ Done inside the conversation (configuration, budget, location, timeline) — not yet from a lead's original free-text inquiry |
 | Communication timeline (every conversation, with transcript, outcome and stage change) | ✅ On the Lead page |
 | **Orchestrator** — the central agent that picks one next action per lead and routes it to a specialist | ✅ Shown as the **Next action** card on the Lead page — see [Multi-agent architecture](#multi-agent-architecture) |
+| **Autonomy foundation (Phase A)** — scheduler with a kill switch, escalation **Inbox**, secure **lead portal** links, a governed **channel layer** (email via SMTP, simulated WhatsApp), consent on by default | ✅ See [Autonomy foundation](#autonomy-foundation). Plan and status: [`docs/AUTONOMY_PLAN.md`](docs/AUTONOMY_PLAN.md) |
+| Quotation PDF + auto-send, booking automation, follow-ups at every stage | ⏳ Planned — Phases C–E in the autonomy plan |
 | Voice calls (telephony, speech-to-text, text-to-speech) | ⏳ Being built separately on another branch — the brain is channel-agnostic so it can plug in |
-| **Follow-up / Nurture Agent** — re-engages Nurturing leads on a cadence, on a consented channel, with an LLM-drafted message | ✅ Drafts only — a person sends it; see [Follow-up agent](#follow-up--nurture-agent) |
+| **Follow-up / Nurture Agent** — re-engages Nurturing leads on a cadence, on a consented channel, with an LLM-drafted message | ✅ Sends automatically when autonomy is on (otherwise drafts a person sends); see [Follow-up agent](#follow-up--nurture-agent) |
 | Old "Run Qualification Agent (mock)" button and the auto-run on lead creation | ⚠️ Still the simulated step-by-step version (kept for now); governance on it is real |
 | Property vector/semantic search | ❌ Not built — no embedding provider configured; matching is deterministic structured filtering instead |
 | CP Portal, CRM automations, Analytics service, Scheduler, MCP | ❌ Scaffolded only (`app/services/*/`, empty modules) — not wired to any route |
@@ -209,7 +214,7 @@ When a conversation ends, the extracted preferences are saved on the lead (feedi
 | **Orchestrator** | ✅ API | Rule-based policy over the lead's stage and facts |
 | **Qualification** (+ **preference extraction**) | ✅ Text channel | LLM for language; code for governance, outcomes and stage |
 | **Property Matching** | ✅ | Structured-attribute scoring |
-| **Site Visit** | ⚠️ Partial | Rules (booking, attendance, feedback); no reminders yet |
+| **Site Visit** | ✅ | Code for slots, timing, reminders and the decision; LLM only for invitation wording and the summary (template fallback) |
 | **Quotation** | ⚠️ Partial | Rules (versions, discount approval, dispatch gate); no LLM cover note |
 | **Follow-up / Nurture** | ✅ Drafts | Code for timing, channel and what may be said; LLM only phrases it, with a template fallback |
 | **Scoring** | ✅ | Deterministic, explainable |
@@ -219,17 +224,46 @@ When a conversation ends, the extracted preferences are saved on the lead (feedi
 
 ## Follow-up / Nurture agent
 
-Re-engages leads parked in **Nurturing** (`app/services/followup/`). Code decides *when*, *how* and *what may be said*; the LLM only phrases the message. It produces **drafts** — a person sends them.
+Re-engages leads parked in **Nurturing** (`app/services/followup/`). Code decides *when*, *how* and *what may be said*; the LLM only phrases the message. With **autonomy on** it sends by itself through the [channel layer](#autonomy-foundation); with it off it produces **drafts** a person sends.
 
 | Decision | How it's made |
 |---|---|
 | **When** | A fixed cadence from entering Nurturing: follow-ups at +2, +5 and +10 days (measured from the previous one being sent). A lead who asked for a call back is followed up sooner (+1/+4/+9); one who said they were not interested is given space (+7/+14/+21). **At most 3** per Nurturing spell; after that the lead is flagged to consider marking Lost. |
 | **Channel** | The lead's preferred channel if they consented to it, otherwise the first consented of WhatsApp → email → call. **No consent on any channel means no follow-up** — it is blocked, not worked around. |
 | **What it may say** | The LLM writes at most ~55 words from the lead's preferences, campaign and conversation summary. Code rejects any message that mentions money, discounts, offers, deadlines or promises, or contains placeholders, and then uses a plain template instead — so the agent also works with **no LLM at all**. WhatsApp/email drafts always get an opt-out line appended by code. |
-| **Sending** | Nothing is delivered from the system. A person sends the draft and clicks **I sent this**, which runs the real, audited governance check (consent, DLT template, and calling hours for a call) — so a consent revoked after drafting is caught here. |
+| **Sending** | *Autonomy on:* the scheduler drafts, sends through the channel layer (governance-checked, recorded in the outbox) with a **one-tap reply link**, and escalates to the Inbox after 3 unanswered follow-ups. *Autonomy off / manual:* a person sends the draft and clicks **I sent this**, which runs the real, audited governance check (consent, DLT template, and calling hours for a call) — so a consent revoked after drafting is caught here. |
 | **Outcome** | The person records how the lead responded (see the API table). A positive reply puts the lead back in the pipeline; asking us to stop revokes that channel and closes the lead. |
 
 It is also reachable from the orchestrator: when a Nurturing lead's follow-up is due, the **Next action** card offers **Run this action**, which drafts it.
+
+## Autonomy foundation
+
+Phase A of the [autonomy plan](docs/AUTONOMY_PLAN.md): the building blocks that let the system run leads with close to no human intervention, while every action stays governed and stoppable.
+
+| Piece | What it does |
+|---|---|
+| **Scheduler / kill switch** (`app/services/scheduler/`) | A background loop ticks every `ESTATE360_SCHEDULER_INTERVAL_SECONDS` and, for each open lead, runs the one thing the system may do on its own. **Off by default**; toggled from the Inbox page and stored in the database. Limits: a cap on actions per tick, one action per lead per tick, a lock so ticks never overlap, per-lead error isolation. Quiet ticks aren't stored; anything that acted or failed is written to `scheduler_runs`. **Autonomous today:** sending due follow-ups, escalating exhausted ones, attaching matched inventory to a deal, and the whole site-visit flow below. Qualification calls are *not* autonomous yet (they need the voice channel). |
+| **Channel layer** (`app/services/channels/`) | The **only** way the system messages a lead. Every send: address check → audited governance check (consent, DLT template for WhatsApp) → provider → outbox record. Refused and failed sends are recorded too. **Email** uses SMTP if configured, otherwise it is simulated; **WhatsApp** is simulated behind a swappable provider (a Twilio/Meta provider can replace it without touching callers). Shown on the Lead page as **Messages sent**. |
+| **Lead portal** (`app/services/portal/`) | Secure, login-free links for a lead to respond: unguessable tokens (only a hash is stored), expiry, single-use, answers validated against the form. The public page `/p/<token>` renders **any form the backend describes**, so each later phase only registers a handler. The first purpose is the follow-up reply (interested / not now / stop contacting me). Visit feedback, quotation response and booking form arrive in Phases B–D. |
+| **Escalation Inbox** (`app/services/inbox/`) | Everything the system won't decide on its own, with a reason and a few decisions. **Idempotent** — one item per cause, never re-raised once handled — and a failed action puts the item back open. It will also host the mandatory human confirmations (quotation PDF, booking) in Phases C–D. Today: *a lead didn't respond to 3 follow-ups* → mark Lost / keep nurturing. |
+| **Consent on by default** | New leads start with call, WhatsApp and email consent granted, labelled `default_demo` (shown as "(default)" on the Lead page). It does not count toward the lead score. DNC, calling hours and a lead's own opt-out still apply, and an opt-out is never silently restored. See the compliance note in [Known limitations](#known-limitations--roadmap). |
+
+## Site-visit automation
+
+Phase B of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/visit_agent/`). It takes a **Qualified** lead to **Site Visit Completed**. Code makes every decision; the LLM only writes the invitation wording and the visit summary (each with a template fallback and the same message guardrails as follow-ups).
+
+| Step | What happens | Who |
+|---|---|---|
+| **1. Invite** | For a Qualified lead whose deal has a shortlisted flat, the scheduler offers **3 real slots** (varied days, inside the configured window, never double-booking the site head) in a message with a secure link. It uses WhatsApp or email, whichever the lead consented to. | Automatic |
+| **2. Book** | The lead opens the link and picks a slot (or "none of these work"). The pick **books the visit** through the normal governed booking (the lead moves to Site Visit Scheduled) and a confirmation is sent. A slot taken in the meantime is refused and fresh options are sent. | Lead → automatic |
+| **3. Chase** | An unanswered invitation is re-sent with fresh slots after 2 days, up to 3 times; then it goes to the **Inbox** (send new slots / Nurturing / Lost). "None of these work" goes to the Inbox straight away. The scheduler does not start over until a person decides. | Automatic → person |
+| **4. Remind** | A reminder 24 hours before (skipped if booked at short notice) and 2 hours before. | Automatic |
+| **5. Overdue** | If the visit time passed 2 hours ago with no review, the Inbox asks: *no-show — reschedule* (sends new slots for the same visit) or *I'll record the review*. | Person |
+| **6. Review** | The **site head** records how it went on the lead's page: *loved it / went well / lukewarm / may visit again / didn't go well*, the flat the lead liked, and notes. Saving marks the visit attended and **asks the lead for feedback** (a secure form: rating, which flat they liked, likely to move forward, comments). | Person → lead |
+| **7. Decide** | Both views are read together by a fixed rule table (each mapped to −2…+2): **positive** and **negative** complete the visit automatically; **lukewarm** or **disagreeing** views go to the Inbox; **may visit again** clears the visit and offers new slots. If the lead doesn't answer, one reminder goes after 1 day and after 2 days the decision is made on the site head's review alone. | Automatic (or person) |
+| **8. Complete** | The visit is stored with the evaluation and a **summary**; the lead moves to **Site Visit Completed**; the flat the lead liked (the lead's choice wins, a mismatch is flagged) is put first on the deal for the quotation step; the win probability is updated. A **negative** visit then moves the lead to Nurturing. | Automatic |
+
+The manual *Book a site visit* / *Mark attended* controls in the Deal panel still work as a human override (marking attended by hand skips the review flow).
 
 ## Architecture
 
@@ -290,10 +324,15 @@ APSIT_Major_Project_2026-27/
 │   │   │   ├── conversation/   # AI qualification conversation (schemas, prompts, service)
 │   │   │   ├── orchestrator/   # the central next-action agent
 │   │   │   ├── followup/       # Follow-up / Nurture agent (policy, schemas, service)
+│   │   │   ├── channels/       # outbox + email (SMTP) / WhatsApp (simulated) providers
+│   │   │   ├── portal/         # secure lead links: registry, tokens, purposes
+│   │   │   ├── inbox/          # escalation inbox + resolvers
+│   │   │   ├── scheduler/      # autonomy engine (tick, kill switch, loop)
+│   │   │   ├── visit_agent/    # slots, evaluation, invitations, reviews, portal purposes, resolvers
 │   │   │   ├── agent_runtime/  knowledge/   # simulated qualification agent, matching, inventory
 │   │   │   └── cp/ crm/ analytics/ scheduler/ voice/   # scaffolded, unrouted
 │   │   └── main.py            # app + healthz + startup stage migration
-│   └── tests/                 # 46 files, 426 tests
+│   └── tests/                 # 49 files, 524 tests
 ├── frontend/
 │   └── src/
 │       ├── api/                # one axios wrapper per backend resource
@@ -379,8 +418,16 @@ All settings are environment variables prefixed `ESTATE360_`, loaded from `backe
 | `ESTATE360_GOVERNANCE_CALLING_HOUR_START` / `_END` | `9` / `21` | No — TRAI window bounds, not an override |
 | `ESTATE360_LLM_PROVIDER` | `groq` | No — which provider is tried first (`groq` or `openrouter`); the other is the fallback |
 | `ESTATE360_GROQ_API_KEY` / `ESTATE360_GROQ_MODEL` | — / `openai/gpt-oss-120b` | For the AI conversation |
-| `ESTATE360_OPENROUTER_API_KEY` / `ESTATE360_OPENROUTER_MODEL` | — / `google/gemma-4-31b-it:free` | Optional fallback |
+| `ESTATE360_OPENROUTER_API_KEY` / `ESTATE360_OPENROUTER_MODEL` | — / `nvidia/nemotron-3-super-120b-a12b:free` | Optional fallback |
 | `ESTATE360_LLM_TIMEOUT_SECONDS` | `30` | No |
+| `ESTATE360_DEMO_CONSENT_DEFAULT` | `true` | No — new leads start with consent on (labelled `default_demo`); set `false` for real use |
+| `ESTATE360_PUBLIC_BASE_URL` | `http://localhost:5173` | No — the frontend URL used in links sent to leads. **Must be reachable by the lead** (use a tunnel/host for real delivery) |
+| `ESTATE360_SMTP_HOST` / `_PORT` / `_USER` / `_PASSWORD` / `_FROM` / `_USE_TLS` | empty / `587` / … / `true` | No — leave the host empty to simulate email; set it (e.g. Gmail with an app password) for real delivery |
+| `ESTATE360_VISIT_SLOT_START_HOUR` / `_END_HOUR` / `_SLOT_MINUTES` | `10` / `18` / `60` | No — the daily window (IST) and length of a visit slot |
+| `ESTATE360_VISIT_DAYS_AHEAD` / `_MIN_NOTICE_HOURS` / `_CAPACITY_PER_SLOT` / `_DAYS_OFF` | `7` / `4` / `1` / `6` | No — how far ahead to offer, minimum notice, visits per slot, and days off (Mon=0 … Sun=6; default Sunday) |
+| `ESTATE360_AUTONOMY_ENABLED_DEFAULT` | `false` | No — starting value of the kill switch (it is then toggled from the Inbox page and stored in the database) |
+| `ESTATE360_SCHEDULER_INTERVAL_SECONDS` | `60` | No — `0` disables the background loop |
+| `ESTATE360_SCHEDULER_MAX_ACTIONS_PER_TICK` | `25` | No |
 | Everything else (`REDIS_*`, `QDRANT_*`, `JWT_*`, `ANTHROPIC_*`, `OPENAI_*`, `DEEPGRAM_*`, `ELEVENLABS_*`, `TELEPHONY_*`, `WHATSAPP_*`, `SENDGRID_*`) | — | No — reserved for unbuilt modules |
 
 Both LLM providers are free-tier and speak the OpenAI-compatible API, so one client covers both. Free-tier model names change; if the AI conversation returns `503`, check that the model name is still offered by the provider. Keys live only in `backend/.env`, which is git-ignored — never commit it.
@@ -393,7 +440,7 @@ cd backend
 pytest
 ```
 
-426 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, the qualification agent, the AI conversation brain (with a scripted fake LLM — no network), explainable scoring, the orchestrator, and the follow-up agent. Tests run against `mongomock`, so no live MongoDB is required.
+524 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, the qualification agent, the AI conversation brain (with a scripted fake LLM — no network), explainable scoring, the orchestrator, the follow-up agent, the autonomy foundation (channel layer, lead portal, inbox, scheduler), and the site-visit automation. Tests run against `mongomock`, so no live MongoDB is required.
 
 ## API overview
 
@@ -407,6 +454,11 @@ Base URL: `http://localhost:8000/api/v1`. Full interactive docs at `/docs` (Swag
 | Agent Runtime | `/agent-runtime` (simulated qualification agent, property matches) |
 | Conversations | `/conversations` — the AI qualification conversation |
 | Orchestrator | `/orchestrator/leads/{id}/next-action`, `/orchestrator/leads/{id}/run` |
+| Site visits (automation) | `POST /site-visits/{id}/site-head-review`, `GET /site-visits/invitations?lead_id=` |
+| Autonomy | `/autonomy/status`, `/autonomy/toggle`, `/autonomy/tick`, `/autonomy/runs` |
+| Inbox | `/inbox`, `/inbox/count`, `/inbox/{id}/resolve`, `/inbox/{id}/dismiss` |
+| Outbox | `/outbox?lead_id=`, `/outbox/{id}` |
+| Lead portal (public) | `/portal/{token}`, `/portal/{token}/submit` |
 | Follow-ups | `/follow-ups/leads/{id}/plan`, `/follow-ups/leads/{id}`, `/follow-ups/leads/{id}/draft`, `/follow-ups/{id}/send`, `/follow-ups/{id}/discard`, `/follow-ups/{id}/response` |
 | Deals | `/deals` |
 | Site Visits | `/site-visits` |
@@ -459,12 +511,15 @@ The frontend (`frontend/src`) is a single design system: shared tokens (`src/ind
 
 - **Auth** is a client-side session flag, not real authentication — do not deploy this as-is.
 - **The AI conversation is text-only.** Voice (telephony, speech-to-text, text-to-speech) is being built separately; the conversation endpoints are channel-agnostic so a voice layer can call them as they are. There is **no automatic first call within minutes** of a new lead yet.
-- **Free-tier LLMs** have rate limits, occasionally rename models, and may retain prompts. Use dummy lead data in demos. English only. Only the Groq model has been exercised against a real provider; the OpenRouter fallback and the opt-out / call-back paths are covered by tests with a scripted fake model, not a live one.
+- **Free-tier LLMs** have rate limits, occasionally rename models, and may retain prompts. Use dummy lead data in demos. English only. The conversation (qualify, not-interested, call-back, price question, opt-out, prompt-injection attempts) and follow-up drafting were exercised against the real Groq model, and the OpenRouter fallback was checked separately; OpenRouter's free models are often rate-limited upstream (HTTP 429), so treat that fallback as best-effort. A reasoning model needs a generous token budget — the client sends `max_tokens` 2000 and `reasoning_effort: low` to `gpt-oss` models, because a small cap made it fail intermittently.
 - **The Orchestrator is rule-based by design** — no LLM chooses the action.
-- **Follow-ups are drafts, not deliveries.** No WhatsApp, email or telephony provider is integrated, so a person sends the message and confirms it. The WhatsApp governance check uses a *mock* DLT template id (`nurture_followup_v1`), as with the other mock registries.
-- **Not built:** reminders and slot proposals for site visits; LLM-drafted quotation notes; extraction of preferences from a lead's original free-text inquiry; automatic scheduling of follow-ups (a person or the orchestrator's Run button triggers a draft — there is no background timer).
+- **WhatsApp is simulated** (recorded in the outbox, not delivered) and **email is simulated unless SMTP is configured**; no telephony provider is integrated. Follow-ups use the same layer. The WhatsApp governance check uses a *mock* DLT template id (`nurture_followup_v1`), as with the other mock registries.
+- **Not built:** reminders and slot proposals for site visits; LLM-drafted quotation notes; extraction of preferences from a lead's original free-text inquiry; autonomous qualification calls (they need the voice channel — the scheduler skips them).
 - **Score visibility is stage-based:** scores are hidden at New and Contact Attempted only, so a lead moved to Nurturing by hand without any contact will show a score.
-- **Planned next:** a background scheduler so due follow-ups and calls are triggered without a click; the voice channel (separate branch).
+- **Planned next (see `docs/AUTONOMY_PLAN.md`):** C quotation PDF with human confirmation → D booking → E follow-ups at every stage. Voice is a separate branch.
+- **Site visits have no voice yet:** the invitation is a message with a link, not a call. The site head's review is entered in the app (there is no separate site-head login — auth is a single admin). Slot availability comes from settings (a daily window, working days, notice, one visit per slot), not from a real calendar.
+- **Consent is on by default** (`ESTATE360_DEMO_CONSENT_DEFAULT`) so the demo flows without manual toggling. It is labelled `default_demo`, does not count toward the lead score, and DNC, calling hours and a lead's opt-out still apply. **Turn it off for real use** — assuming consent is not compliant with India's data-protection and TRAI rules.
+- **Auth is still a single hardcoded admin**, so "manager" vs "rep" vs "site head" permissions are not enforced.
 - **No automatic Nurturing yet** — a lead only enters it by a manual move. A visit no-show leaves the lead at Site Visit Scheduled.
 - **"Qualified" counts are stage-based**, so a lead that was qualified and later moved to Nurturing drops out of campaign qualified counts.
 - **Property matching is structured-attribute scoring**, not semantic/vector search (`Qdrant` is provisioned but unused).

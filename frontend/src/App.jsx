@@ -22,6 +22,8 @@ const CampaignDetail = lazy(() => import("./pages/CampaignDetail"));
 const PropertyInventory = lazy(() => import("./pages/PropertyInventory"));
 const SiteVisitList = lazy(() => import("./pages/SiteVisitList"));
 const QuotationList = lazy(() => import("./pages/QuotationList"));
+const Inbox = lazy(() => import("./pages/Inbox"));
+const PortalPage = lazy(() => import("./pages/PortalPage"));
 
 // Site map per UIUX_Design_V1.md §2.1 — routes are added incrementally per
 // sprint (Project_Plan_V1.md), not stubbed empty ahead of need.
@@ -34,6 +36,8 @@ export default function App() {
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/login" element={<Login />} />
+              {/* Public: a lead opens this from a link we sent — no login. */}
+              <Route path="/p/:token" element={<PortalPage />} />
               <Route path="/*" element={<AuthenticatedApp />} />
             </Routes>
           </Suspense>
@@ -63,6 +67,7 @@ function AuthenticatedApp() {
               <Route path="/campaigns" element={<CampaignList />} />
               <Route path="/campaigns/new" element={<CampaignForm />} />
               <Route path="/campaigns/:campaignId" element={<CampaignDetail />} />
+              <Route path="/inbox" element={<Inbox />} />
               <Route path="/leads" element={<LeadList />} />
               <Route path="/leads/new" element={<LeadIntakeForm />} />
               <Route path="/leads/:leadId" element={<LeadDetail />} />

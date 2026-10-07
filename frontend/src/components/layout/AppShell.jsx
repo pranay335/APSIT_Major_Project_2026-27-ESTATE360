@@ -7,6 +7,7 @@ import CommandPalette from "./CommandPalette";
 import { NAV_ITEMS } from "./navItems";
 import { logout } from "../../auth";
 import { useTheme } from "../../theme";
+import { getInboxCount } from "../../api/inbox";
 
 // Authenticated application shell — sticky top navigation, mobile drawer,
 // and the Ctrl/⌘+K command palette. Wraps every in-app page.
@@ -17,6 +18,19 @@ export default function AppShell({ children }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const [inboxCount, setInboxCount] = useState(0);
+
+  // How many items need a person — shown as a badge on the Inbox link.
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => getInboxCount().then((n) => !cancelled && setInboxCount(n)).catch(() => {});
+    load();
+    const id = setInterval(load, 20000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [location.pathname]);
 
   const handleLogout = useCallback(() => {
     logout();
@@ -87,6 +101,9 @@ export default function AppShell({ children }) {
                   )}
                   <Icon size={15} className={`relative hidden 2xl:block ${active ? "text-primary" : ""}`} strokeWidth={1.9} />
                   <span className="relative">{item.label}</span>
+                  {item.badge === "inbox" && inboxCount > 0 && (
+                    <span className="relative min-w-[18px] h-[18px] px-1 rounded-full bg-danger text-white text-[10px] font-semibold flex items-center justify-center">{inboxCount}</span>
+                  )}
                 </Link>
               );
             })}
@@ -125,7 +142,7 @@ export default function AppShell({ children }) {
         </div>
       </header>
 
-      <MobileDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} onLogout={handleLogout} />
+      <MobileDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} onLogout={handleLogout} inboxCount={inboxCount} />
 
       <CommandPalette
         open={paletteOpen}
@@ -215,7 +232,7 @@ function UserMenu({ onLogout, onShortcuts }) {
   );
 }
 
-function MobileDrawer({ open, onClose, onLogout }) {
+function MobileDrawer({ open, onClose, onLogout, inboxCount = 0 }) {
   const location = useLocation();
   return (
     <AnimatePresence>
@@ -252,6 +269,9 @@ function MobileDrawer({ open, onClose, onLogout }) {
                   >
                     <Icon size={17} strokeWidth={1.9} />
                     {item.label}
+                    {item.badge === "inbox" && inboxCount > 0 && (
+                      <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-danger text-white text-[11px] font-semibold flex items-center justify-center">{inboxCount}</span>
+                    )}
                   </Link>
                 );
               })}

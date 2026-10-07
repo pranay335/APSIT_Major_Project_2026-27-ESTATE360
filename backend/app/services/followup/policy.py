@@ -31,10 +31,13 @@ def due_at(anchor: datetime, touches_sent: int, intent: str | None) -> datetime:
     return anchor + timedelta(days=delay_days(touches_sent, intent))
 
 
-def choose_channel(consent: dict, preferred: str | None) -> FollowUpChannel | None:
+def choose_channel(consent: dict, preferred: str | None, *, has_email: bool = True) -> FollowUpChannel | None:
     """The preferred channel if the lead consented to it, else the first
-    consented channel in a fixed order. None means we may not contact them."""
+    consented channel in a fixed order. None means we may not contact them.
+    Email is only usable if we actually hold an address."""
     def granted(ch: FollowUpChannel) -> bool:
+        if ch == FollowUpChannel.EMAIL and not has_email:
+            return False
         c = consent.get(ch.value)
         return isinstance(c, dict) and bool(c.get("granted"))
 
