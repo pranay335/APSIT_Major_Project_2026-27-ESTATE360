@@ -1,21 +1,78 @@
-"""LLM factory — Agent_Architecture_V1.md §5.
-Lazily constructs the ChatGroq client. Cached so repeated imports reuse the same
-connection. All agent code imports from here — never from langchain_groq directly.
-"""
+import asyncio
 from functools import lru_cache
+import os
+from typing import Any, AsyncIterator
 from langchain_groq import ChatGroq
 from app.core.config import settings
 
 
-@lru_cache(maxsize=None)
-def get_llm(temperature: float = 0.3) -> ChatGroq:
-    """Returns a cached ChatGroq instance.
-
-    Model: qwen/qwen3.8-27b  ← fast Groq model, good for structured tasks.
-    Upgrade if dialogue quality is insufficient.
-    """
+@lru_cache(maxsize=16)
+def _create_cached_llm(model: str, temperature: float, api_key: str, request_timeout: float) -> ChatGroq:
+    """Internal cached ChatGroq instance constructor."""
     return ChatGroq(
-        model="qwen/qwen3.8-27b",
+        model=model,
         temperature=temperature,
-        api_key=settings.estate360_groq_api_key,
+        api_key=api_key,
+        request_timeout=request_timeout,
     )
+
+
+def get_llm(
+    temperature: float = 0.3,
+    api_key: str | None = None,
+    model: str | None = None,
+    request_timeout: float | None = None,
+) -> ChatGroq:
+    """Returns a ChatGroq instance.
+
+    Model: qwen/qwen3.8-27b (or configured via ESTATE360_GROQ_MODEL / GROQ_MODEL).
+    Raises ValueError with a sanitized error message if no API key is configured.
+    """
+    key = (api_key or settings.estate360_groq_api_key or os.environ.get("GROQ_API_KEY", "")).strip()
+    if not key:
+        raise ValueError("Groq API key is not configured. Set ESTATE360_GROQ_API_KEY or GROQ_API_KEY.")
+
+    mdl = model or getattr(settings, "estate360_groq_model", "qwen/qwen3.8-27b")
+    timeout = request_timeout if request_timeout is not None else getattr(settings, "estate360_external_timeout_seconds", 5.0)
+
+    return _create_cached_llm(model=mdl, temperature=temperature, api_key=key, request_timeout=timeout)
+
+
+get_llm.cache_clear = _create_cached_llm.cache_clear
+
+
+async def stream_response(
+    messages: list[Any],
+    temperature: float = 0.3,
+    client: Any = None,
+) -> AsyncIterator[str]:
+    """Streams token strings from Groq LLM, isolating LangChain-specific types.
+
+    Preserves cancellation and handles <think> reasoning tag filtering.
+    """
+    llm = client or get_llm(temperature=temperature)
+    in_think_block = False
+    think_buffer = ""
+
+    try:
+        async for chunk in llm.astream(messages):
+            text = chunk.content if hasattr(chunk, "content") else str(chunk)
+            if not text:
+                continue
+
+            if "<think>" in text:
+                in_think_block = True
+            if in_think_block:
+                think_buffer += text
+                if "</think>" in think_buffer:
+                    in_think_block = False
+                    text = think_buffer.split("</think>", 1)[-1]
+                    think_buffer = ""
+                else:
+                    continue
+
+            if text:
+                yield text
+    except asyncio.CancelledError:
+        raise
+

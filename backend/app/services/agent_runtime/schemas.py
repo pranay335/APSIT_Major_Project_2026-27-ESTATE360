@@ -31,6 +31,11 @@ class CallOutcome(str, Enum):
     MOCK_QUALIFICATION_COMPLETED = "mock_qualification_completed"
     BLOCKED_BY_GOVERNANCE = "blocked_by_governance"
     ESCALATED_BY_GOVERNANCE = "escalated_by_governance"
+    COMPLETED = "completed"
+    CALLER_DISCONNECTED = "caller_disconnected"
+    AGENT_ERROR = "agent_error"
+    TRANSFER_REQUESTED = "transfer_requested"
+    FAILED = "failed"
 
 
 class MatchedUnit(BaseModel):
@@ -49,19 +54,25 @@ class MatchedUnit(BaseModel):
 
 
 class CallRecord(BaseModel):
-    """A narrowed CallRecord (Database_Design_V1.md §4.12) — fields that
-    require a real voice pipeline (recordingRef, transcript, sentiment,
-    extractedFields, qaSampled) are omitted rather than faked."""
+    """A CallRecord (Database_Design_V1.md §4.12) representing mock or real voice calls."""
 
     id: str
-    lead_id: str
+    lead_id: str | None = None
+    call_id: str | None = None
+    call_sid: str | None = None
+    stream_sid: str | None = None
+    phone: str | None = None
     direction: str = "outbound"
-    nba_action: NBAAction
-    disclosure_confirmed: bool
+    nba_action: NBAAction | None = None
+    disclosure_confirmed: bool = False
     outcome: CallOutcome
     mocked: bool = True
-    governance_decision: str
+    governance_decision: str = "allowed"
     matched_units: list[MatchedUnit] = []
     started_at: datetime
-    ended_at: datetime
+    ended_at: datetime | None = None
+    duration_seconds: float | None = None
+    transcript: list[dict] = []
+    qualification_state: dict | None = None
+    metrics: dict | None = None
     created_at: datetime
