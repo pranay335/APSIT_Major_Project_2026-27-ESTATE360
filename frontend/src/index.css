@@ -1,0 +1,377 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   Estate360 design tokens. Space-separated RGB so Tailwind's /<alpha>
+   modifiers keep working (see tailwind.config.js). Light is the default;
+   `.dark` on <html> swaps the whole palette.
+   ========================================================================== */
+@layer base {
+  :root {
+    --canvas: 248 250 252;
+    --surface: 255 255 255;
+    --white: 255 255 255;
+    --muted: 100 116 139;
+
+    --gray-50: 248 250 252;
+    --gray-100: 241 245 249;
+    --gray-200: 226 232 240;
+    --gray-300: 203 213 225;
+    --gray-400: 148 163 184;
+    --gray-500: 100 116 139;
+    --gray-600: 71 85 105;
+    --gray-700: 51 65 85;
+    --gray-800: 30 41 59;
+    --gray-900: 15 23 42;
+    --gray-950: 2 6 23;
+
+    --primary: 37 99 235;
+    --accent: 79 70 229;
+    --violet: 124 58 237;
+    --success: 22 163 74;
+    --warning: 217 119 6;
+    --danger: 239 68 68;
+
+    --glass: 255 255 255 / 0.72;
+    --glass-border: 148 163 184 / 0.22;
+    --ambient-a: 37 99 235 / 0.07;
+    --ambient-b: 124 58 237 / 0.06;
+    --grid-line: 15 23 42 / 0.035;
+
+    color-scheme: light;
+  }
+
+  .dark {
+    --canvas: 8 11 18;
+    --surface: 17 24 39;
+    --white: 17 24 39;
+    --muted: 148 163 184;
+
+    --gray-50: 15 23 42;
+    --gray-100: 30 39 56;
+    --gray-200: 38 47 64;
+    --gray-300: 55 66 86;
+    --gray-400: 100 116 139;
+    --gray-500: 148 163 184;
+    --gray-600: 172 184 202;
+    --gray-700: 203 213 225;
+    --gray-800: 226 232 240;
+    --gray-900: 248 250 252;
+    --gray-950: 255 255 255;
+
+    --primary: 59 130 246;
+    --accent: 99 102 241;
+    --violet: 139 92 246;
+    --success: 34 197 94;
+    --warning: 245 158 11;
+    --danger: 248 113 113;
+
+    --glass: 17 24 39 / 0.78;
+    --glass-border: 255 255 255 / 0.08;
+    --ambient-a: 59 130 246 / 0.10;
+    --ambient-b: 139 92 246 / 0.08;
+    --grid-line: 255 255 255 / 0.03;
+
+    color-scheme: dark;
+  }
+
+  html {
+    scrollbar-gutter: stable;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    @apply font-sans text-gray-900;
+    background-color: rgb(var(--canvas));
+    font-feature-settings: "cv11", "ss01", "ss03";
+    min-height: 100vh;
+  }
+
+  /* Ambient background — two very soft radial glows, fixed behind content. */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(900px 520px at 0% 0%, rgb(var(--ambient-a)), transparent 70%),
+      radial-gradient(800px 480px at 100% 0%, rgb(var(--ambient-b)), transparent 70%);
+  }
+
+  ::selection {
+    background: rgb(var(--primary) / 0.18);
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(var(--primary) / 0.7);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  h1, h2, h3, h4 {
+    letter-spacing: -0.015em;
+  }
+
+  /* Form controls — every existing page gets consistent fields without
+     per-page edits; any utility class on the element still wins. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea {
+    background-color: rgb(var(--surface));
+    border-color: rgb(var(--gray-200));
+    border-radius: 10px;
+    color: rgb(var(--gray-900));
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: rgb(var(--primary) / 0.7);
+    box-shadow: 0 0 0 4px rgb(var(--primary) / 0.12);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: rgb(var(--gray-400));
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    accent-color: rgb(var(--primary));
+  }
+
+  thead th {
+    font-size: 0.72rem;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: rgb(var(--muted));
+    white-space: nowrap;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgb(var(--gray-300));
+    border-radius: 999px;
+    border: 3px solid rgb(var(--canvas));
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* ==========================================================================
+   Components — the shared vocabulary every page is built from.
+   ========================================================================== */
+@layer components {
+  .page {
+    @apply max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8;
+  }
+
+  .card {
+    @apply bg-surface rounded-2xl border border-gray-200/80 shadow-card;
+  }
+  .card-hover {
+    @apply transition-[box-shadow,border-color,transform] duration-200 hover:shadow-lift hover:border-gray-300/80;
+  }
+  .glass {
+    background: rgb(var(--glass));
+    border: 1px solid rgb(var(--glass-border));
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+  }
+
+  .btn {
+    @apply relative inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl text-sm font-medium
+      h-9 px-4 transition-all duration-150 select-none active:scale-[0.98]
+      disabled:opacity-50 disabled:pointer-events-none;
+  }
+  .btn-primary {
+    @apply btn text-white shadow-sm hover:-translate-y-px hover:shadow-glow overflow-hidden;
+    background-image: linear-gradient(135deg, rgb(var(--primary)), rgb(var(--accent)));
+  }
+  .btn-secondary {
+    @apply btn bg-surface text-gray-800 border border-gray-200 shadow-xs hover:border-gray-300 hover:bg-gray-50;
+  }
+  .btn-ghost {
+    @apply btn text-gray-600 hover:text-gray-900 hover:bg-gray-100;
+  }
+  .btn-sm {
+    @apply h-8 px-3 text-xs rounded-lg;
+  }
+  .btn-lg {
+    @apply h-11 px-5 text-[15px];
+  }
+  .icon-btn {
+    @apply inline-flex items-center justify-center w-9 h-9 rounded-xl text-gray-500 hover:text-gray-900 hover:bg-gray-100 transition-colors;
+  }
+
+  .field {
+    @apply w-full h-10 px-3 text-sm border;
+  }
+  .field-label {
+    @apply block text-xs font-medium text-gray-600 mb-1.5;
+  }
+
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium whitespace-nowrap;
+  }
+  .pill-neutral { @apply pill bg-gray-100 text-gray-700; }
+  .pill-primary { @apply pill bg-primary/10 text-primary; }
+  .pill-success { @apply pill bg-success/10 text-success; }
+  .pill-warning { @apply pill bg-warning/10 text-warning; }
+  .pill-danger  { @apply pill bg-danger/10 text-danger; }
+  .pill-violet  { @apply pill bg-info/10 text-info; }
+
+  .kbd {
+    @apply inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1 rounded-md border border-gray-200 bg-gray-50
+      text-[10px] font-medium text-gray-500 font-sans;
+  }
+
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.08em] text-neutral;
+  }
+
+  .gradient-text {
+    background-image: linear-gradient(100deg, rgb(var(--primary)) 0%, rgb(var(--accent)) 50%, rgb(var(--violet)) 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+
+  .bg-grid {
+    background-image:
+      linear-gradient(rgb(var(--grid-line)) 1px, transparent 1px),
+      linear-gradient(90deg, rgb(var(--grid-line)) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+
+  /* Enterprise table — wrap in .table-wrap for horizontal scroll on mobile. */
+  .table-wrap {
+    @apply w-full overflow-x-auto;
+  }
+  .table-e {
+    @apply w-full text-sm border-collapse;
+  }
+  .table-e thead th {
+    @apply text-left px-4 py-2.5 border-b border-gray-200 bg-gray-50/60;
+  }
+  .table-e tbody td {
+    @apply px-4 py-3 border-b border-gray-100 align-middle;
+  }
+  .table-e tbody tr:last-child td {
+    @apply border-b-0;
+  }
+  .table-e tbody tr {
+    @apply transition-colors hover:bg-gray-50/80;
+  }
+
+  .skeleton {
+    @apply relative overflow-hidden rounded-lg bg-gray-100;
+  }
+  .skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgb(var(--surface) / 0.6), transparent);
+    animation: shimmer 1.6s infinite;
+  }
+}
+
+@keyframes shimmer {
+  100% { transform: translateX(100%); }
+}
+/* Primary CTA shine — a single light sweep on hover. */
+.btn-shine::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.32), transparent);
+  transform: translateX(-120%) skewX(-20deg);
+  pointer-events: none;
+}
+.btn-shine:hover::after {
+  animation: shine 0.9s ease-out;
+}
+@keyframes shine {
+  to { transform: translateX(260%) skewX(-20deg); }
+}
+@keyframes dash-flow {
+  to { stroke-dashoffset: -40; }
+}
+/* Governance flow connectors — a slow travelling dash. In the utilities
+   layer so responsive variants (md:flow-x) work. */
+@layer utilities {
+  .flow-x, .flow-y {
+    background-color: rgb(var(--gray-200));
+    position: relative;
+    overflow: hidden;
+  }
+  .flow-x::after, .flow-y::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-repeat: no-repeat;
+  }
+  .flow-x::after {
+    background-image: linear-gradient(90deg, transparent 0%, rgb(var(--primary)) 50%, transparent 100%);
+    background-size: 50% 100%;
+    animation: flow-x 2.4s linear infinite;
+  }
+  .flow-y::after {
+    background-image: linear-gradient(180deg, transparent 0%, rgb(var(--primary)) 50%, transparent 100%);
+    background-size: 100% 50%;
+    animation: flow-y 2.4s linear infinite;
+  }
+}
+@keyframes flow-x {
+  from { background-position: -100% 0; }
+  to { background-position: 200% 0; }
+}
+@keyframes flow-y {
+  from { background-position: 0 -100%; }
+  to { background-position: 0 200%; }
+}
+@keyframes progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+/* ==========================================================================
+   Dark-mode tints for the colored badge utilities pre-existing pages use
+   (bg-blue-50/100, text-purple-700, …) — translucent instead of pastel.
+   ========================================================================== */
+.dark .bg-blue-50, .dark .bg-blue-100 { background-color: rgb(59 130 246 / 0.14); }
+.dark .bg-indigo-50, .dark .bg-indigo-100 { background-color: rgb(99 102 241 / 0.14); }
+.dark .bg-purple-50, .dark .bg-purple-100 { background-color: rgb(139 92 246 / 0.14); }
+.dark .bg-emerald-50, .dark .bg-emerald-100, .dark .bg-green-50, .dark .bg-green-100 { background-color: rgb(16 185 129 / 0.14); }
+.dark .bg-amber-50, .dark .bg-amber-100 { background-color: rgb(245 158 11 / 0.14); }
+.dark .bg-rose-50, .dark .bg-rose-100, .dark .bg-pink-50, .dark .bg-pink-100 { background-color: rgb(244 63 94 / 0.14); }
+.dark .bg-teal-50, .dark .bg-teal-100 { background-color: rgb(20 184 166 / 0.14); }
+.dark .text-blue-600, .dark .text-blue-700 { color: #93c5fd; }
+.dark .text-indigo-600, .dark .text-indigo-700 { color: #a5b4fc; }
+.dark .text-purple-600, .dark .text-purple-700 { color: #c4b5fd; }
+.dark .text-emerald-600, .dark .text-emerald-700 { color: #6ee7b7; }
+.dark .text-amber-600, .dark .text-amber-700 { color: #fcd34d; }
+.dark .text-rose-600, .dark .text-rose-700 { color: #fda4af; }
+.dark .text-teal-600, .dark .text-teal-700 { color: #5eead4; }
+
+/* Accessibility — honour reduced motion everywhere, including CSS animation. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,1411 @@
+import { useEffect, useState } from "react";
+import { Link, useLocation, useParams } from "react-router-dom";
+import { motion } from "framer-motion";
+import {
+  Phone,
+  Mail,
+  MessageCircle,
+  Globe,
+  FileText,
+  Footprints,
+  Handshake,
+  UserRound,
+  Target,
+  Bot,
+  Building2,
+  ShieldCheck,
+  History,
+  Sparkles,
+  CalendarPlus,
+  Check,
+  X,
+  Send,
+  Receipt,
+  BadgeIndianRupee,
+  MapPin,
+  CalendarDays,
+  Inbox,
+  AlertTriangle,
+  Save,
+  Play,
+  ChevronRight,
+  ArrowRight,
+  Info,
+} from "lucide-react";
+import { changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences } from "../api/leads";
+import { getAuditLog } from "../api/governance";
+import { getCampaign } from "../api/campaigns";
+import { getCallRecords, getMatches, runQualificationAgent } from "../api/agentRuntime";
+import { listDeals, updateDealValue } from "../api/deals";
+import { bookSiteVisit, listSiteVisits, markAttendance } from "../api/siteVisits";
+import { acceptQuotation, approveQuotation, cancelQuotation, confirmQuotation, createQuotation, dispatchQuotation, listQuotations, quotationPdfUrl } from "../api/quotations";
+import { confirmDispatch, createBooking, getPaymentSchedule, listBookings, recordPayment } from "../api/bookings";
+import { formatCurrency, formatRelativeTime, humanizeStage } from "../utils/format";
+import StatusBadge from "../components/StatusBadge";
+import AIConversationPanel from "../components/lead/AIConversationPanel";
+import ScoreBreakdownPanel from "../components/lead/ScoreBreakdownPanel";
+import NextActionPanel from "../components/lead/NextActionPanel";
+import FollowUpPanel from "../components/lead/FollowUpPanel";
+import OutboxPanel from "../components/lead/OutboxPanel";
+import SiteVisitPanel from "../components/lead/SiteVisitPanel";
+import BookingAgentPanel from "../components/lead/BookingAgentPanel";
+import DecisionBadge from "../components/DecisionBadge";
+import PageHeader from "../components/ui/PageHeader";
+import Avatar from "../components/ui/Avatar";
+import ConfirmDialog from "../components/ui/ConfirmDialog";
+import { ErrorState, InlineError, Skeleton } from "../components/ui/States";
+import { StatusRing } from "../components/dashboard/GovernanceHealth";
+import { EASE } from "../components/animations/motion";
+import { BOOKABLE_STAGES, MANUAL_MOVES, MOVE_LABELS, QUALIFIABLE_STAGES, QUOTABLE_STAGES, STAGE_PATH, scoresUnlocked } from "../config/leadStages";
+
+const CONFIGURATIONS = ["1BHK", "2BHK", "3BHK", "Villa", "Studio"];
+const PAYMENT_PLAN_TYPES = ["DownPayment", "CLP", "Flexi"];
+
+// Stage lists and the manual moves offered on this page come from the shared
+// lifecycle definition (config/leadStages.js). The backend remains the source
+// of truth and re-validates every move; the UI only ever offers moves that
+// don't have a real flow of their own (booking a visit, attendance, creating
+// a quotation or booking, a qualification call).
+
+const CALL_OUTCOME_LABELS = {
+  mock_qualification_completed: "Qualification Completed (mocked)",
+  blocked_by_governance: "Blocked by Governance",
+  escalated_by_governance: "Escalated by Governance",
+};
+
+// Property Matching's fit score: configuration 2 + budget 2 + location 1
+// (backend/app/services/agent_runtime/matching.py) — shown as % of 5.
+const MAX_MATCH_SCORE = 5;
+
+// Lead Detail — UIUX_Design_V1.md §4.2. Shows Customer State, Attribution,
+// Pre-Lead contact history (Database_Design_V1.md §4.3), the Deal lifecycle,
+// property matches, the Qualification Agent and governance events
+// concerning this lead — all of which are real today.
+const CHANNEL_ICON = {
+  portal: { icon: Globe, cls: "bg-success/10 text-success" },
+  webform: { icon: FileText, cls: "bg-primary/10 text-primary" },
+  instant_form: { icon: Sparkles, cls: "bg-info/10 text-info" },
+  call: { icon: Phone, cls: "bg-info/10 text-info" },
+  whatsapp: { icon: MessageCircle, cls: "bg-success/10 text-success" },
+  walkin: { icon: Footprints, cls: "bg-warning/10 text-warning" },
+  cp_referral: { icon: Handshake, cls: "bg-info/10 text-info" },
+};
+
+const DISPOSITION_STYLES = {
+  first_contact: "pill-success",
+  repeat_contact: "pill-primary",
+  reengagement: "pill-warning",
+};
+
+const DISPOSITION_LABELS = {
+  first_contact: "First Contact",
+  repeat_contact: "Repeat Contact",
+  reengagement: "Re-engagement",
+};
+
+export default function LeadDetail() {
+  const { leadId } = useParams();
+  const { hash } = useLocation();
+  const [lead, setLead] = useState(null);
+  const [preLeads, setPreLeads] = useState([]);
+  const [auditLog, setAuditLog] = useState([]);
+  const [originalCampaign, setOriginalCampaign] = useState(null);
+  const [latestCampaign, setLatestCampaign] = useState(null);
+  const [campaignNames, setCampaignNames] = useState({});
+  const [error, setError] = useState(null);
+  const [callRecords, setCallRecords] = useState([]);
+  const [consentUpdating, setConsentUpdating] = useState(null);
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [aiReloadKey, setAiReloadKey] = useState(0);
+  const [followUpKey, setFollowUpKey] = useState(0);
+  const [agentError, setAgentError] = useState(null);
+  const [matches, setMatches] = useState([]);
+  const [prefsForm, setPrefsForm] = useState({ budgetMin: "", budgetMax: "", configuration: "", location: "" });
+  const [prefsSaving, setPrefsSaving] = useState(false);
+  const [prefsError, setPrefsError] = useState(null);
+  const [deal, setDeal] = useState(null);
+  const [dealValueInput, setDealValueInput] = useState("");
+  const [dealSaving, setDealSaving] = useState(false);
+  const [dealError, setDealError] = useState(null);
+  const [siteVisit, setSiteVisit] = useState(null);
+  const [visitDateInput, setVisitDateInput] = useState("");
+  const [visitSaving, setVisitSaving] = useState(false);
+  const [visitError, setVisitError] = useState(null);
+  const [quotations, setQuotations] = useState([]);
+  const [quoteForm, setQuoteForm] = useState({ basePrice: "", discountPct: "" });
+  const [quoteSaving, setQuoteSaving] = useState(false);
+  const [quoteError, setQuoteError] = useState(null);
+  const [booking, setBooking] = useState(null);
+  const [paymentSchedule, setPaymentSchedule] = useState([]);
+  const [bookingForm, setBookingForm] = useState({ paymentPlanType: "DownPayment", bookingAmountPaid: "", installmentDueDate: "", installmentAmount: "" });
+  const [bookingSaving, setBookingSaving] = useState(false);
+  const [bookingError, setBookingError] = useState(null);
+
+  function reloadBooking(dealId) {
+    listBookings({ dealId: dealId ?? deal?.id }).then((bookings) => {
+      const b = bookings[0] ?? null;
+      setBooking(b);
+      if (b) getPaymentSchedule(b.id).then(setPaymentSchedule).catch(() => {});
+      else setPaymentSchedule([]);
+    }).catch(() => {});
+  }
+
+  async function handleCreateBooking(e) {
+    e.preventDefault();
+    setBookingSaving(true);
+    setBookingError(null);
+    try {
+      const unitId = deal.units_of_interest[0] ?? null;
+      const installments = bookingForm.installmentDueDate && bookingForm.installmentAmount
+        ? [{ due_date: bookingForm.installmentDueDate, amount_due: Number(bookingForm.installmentAmount) }]
+        : [];
+      await createBooking({
+        deal_id: deal.id, lead_id: leadId, unit_id: unitId,
+        payment_plan_type: bookingForm.paymentPlanType,
+        booking_amount_paid: Number(bookingForm.bookingAmountPaid),
+        installments,
+      });
+      reloadBooking(deal.id);
+      reloadDeal();
+    } catch (err) {
+      setBookingError(err.response?.data?.error?.message ?? "Failed to create booking");
+    } finally {
+      setBookingSaving(false);
+    }
+  }
+
+  async function handleRecordPayment(installmentId) {
+    setBookingSaving(true);
+    setBookingError(null);
+    try {
+      const installment = paymentSchedule.find((i) => i.id === installmentId);
+      const updated = await recordPayment(booking.id, installmentId, { paidAmount: installment.amount_due });
+      setPaymentSchedule((s) => s.map((i) => (i.id === installmentId ? updated : i)));
+    } catch (err) {
+      setBookingError(err.response?.data?.error?.message ?? "Failed to record payment");
+    } finally {
+      setBookingSaving(false);
+    }
+  }
+
+  async function handleConfirmDispatch() {
+    setBookingSaving(true);
+    setBookingError(null);
+    try {
+      const updated = await confirmDispatch(booking.id, "Manager");
+      setBooking(updated);
+    } catch (err) {
+      setBookingError(err.response?.data?.error?.message ?? "Failed to confirm dispatch");
+    } finally {
+      setBookingSaving(false);
+    }
+  }
+
+  function reloadQuotations(dealId) {
+    listQuotations({ dealId: dealId ?? deal?.id }).then(setQuotations).catch(() => {});
+  }
+
+  async function handleCreateQuotation(e) {
+    e.preventDefault();
+    setQuoteSaving(true);
+    setQuoteError(null);
+    try {
+      const unitId = deal.units_of_interest[0] ?? null;
+      await createQuotation({
+        deal_id: deal.id, lead_id: leadId, unit_id: unitId,
+        base_price: Number(quoteForm.basePrice),
+        discount_pct: quoteForm.discountPct === "" ? 0 : Number(quoteForm.discountPct),
+      });
+      reloadQuotations(deal.id);
+      reloadDeal();
+    } catch (err) {
+      setQuoteError(err.response?.data?.error?.message ?? "Failed to create quotation");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
+  async function handleApproveQuotation(quotationId) {
+    setQuoteSaving(true);
+    setQuoteError(null);
+    try {
+      await approveQuotation(quotationId, "Manager");
+      reloadQuotations();
+      reloadDeal();
+    } catch (err) {
+      setQuoteError(err.response?.data?.error?.message ?? "Failed to approve quotation");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
+  async function handleDispatchQuotation(quotationId) {
+    setQuoteSaving(true);
+    setQuoteError(null);
+    try {
+      await dispatchQuotation(quotationId);
+      reloadQuotations();
+      reloadDeal();
+    } catch (err) {
+      setQuoteError(err.response?.data?.error?.message ?? "Failed to dispatch quotation");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
+  // The agent drafted a quotation and a person decides: confirm sends it to the
+  // lead (WhatsApp + email) automatically; cancel hands the deal back to people.
+  async function handleDecideDraft(quotationId, confirm) {
+    setQuoteSaving(true);
+    setQuoteError(null);
+    try {
+      await (confirm ? confirmQuotation(quotationId) : cancelQuotation(quotationId));
+      reloadQuotations();
+      reloadDeal();
+      setFollowUpKey((k) => k + 1);
+    } catch (err) {
+      setQuoteError(err.response?.data?.detail?.error?.message ?? "That didn't work. Please try again.");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
+  // The buyer approved the quotation we sent — the deal moves to Quotation
+  // Approved, which unlocks booking.
+  async function handleAcceptQuotation(quotationId) {
+    setQuoteSaving(true);
+    setQuoteError(null);
+    try {
+      await acceptQuotation(quotationId);
+      reloadQuotations();
+      reloadDeal();
+    } catch (err) {
+      setQuoteError(err.response?.data?.error?.message ?? "Failed to record the buyer's approval");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
+  // A deal change is a lead stage change ("Deal.stage mirrors the lead's"),
+  // so the lead is refreshed alongside it — otherwise the stage shown in the
+  // header would lag behind what just happened.
+  function reloadDeal() {
+    listDeals({ leadId }).then((deals) => {
+      const d = deals[0] ?? null;
+      setDeal(d);
+      setDealValueInput(d?.deal_value ?? "");
+    }).catch(() => {});
+    getLead(leadId).then(setLead).catch(() => {});
+  }
+
+  function reloadSiteVisit() {
+    listSiteVisits({ leadId }).then((visits) => setSiteVisit(visits[visits.length - 1] ?? null)).catch(() => {});
+  }
+
+  async function handleBookSiteVisit(e) {
+    e.preventDefault();
+    setVisitSaving(true);
+    setVisitError(null);
+    try {
+      const unitId = deal.units_of_interest[0] ?? null;
+      const visit = await bookSiteVisit({
+        leadId, dealId: deal.id, unitId, scheduledAt: new Date(visitDateInput).toISOString(),
+      });
+      setSiteVisit(visit);
+      reloadDeal();
+    } catch (err) {
+      setVisitError(err.response?.data?.error?.message ?? "Failed to book site visit");
+    } finally {
+      setVisitSaving(false);
+    }
+  }
+
+  async function handleMarkAttendance(attended) {
+    setVisitSaving(true);
+    setVisitError(null);
+    try {
+      const updated = await markAttendance(siteVisit.id, attended);
+      setSiteVisit(updated);
+      reloadDeal();
+    } catch (err) {
+      setVisitError(err.response?.data?.error?.message ?? "Failed to update attendance");
+    } finally {
+      setVisitSaving(false);
+    }
+  }
+
+  async function handleSaveDealValue(e) {
+    e.preventDefault();
+    setDealSaving(true);
+    setDealError(null);
+    try {
+      const updated = await updateDealValue(deal.id, Number(dealValueInput));
+      setDeal(updated);
+    } catch (err) {
+      setDealError(err.response?.data?.error?.message ?? "Failed to save deal value");
+    } finally {
+      setDealSaving(false);
+    }
+  }
+
+  // Manual lifecycle move. The backend routes it through the open deal when
+  // there is one, so the deal and the lead can't disagree.
+  async function handleAdvanceDealStage(stage) {
+    setDealSaving(true);
+    setDealError(null);
+    try {
+      setLead(await changeLeadStage(leadId, stage));
+      reloadDeal();
+      reloadMatches();
+    } catch (err) {
+      setDealError(err.response?.data?.error?.message ?? "Failed to update deal stage");
+    } finally {
+      setDealSaving(false);
+    }
+  }
+
+  function reloadCallRecords() {
+    getCallRecords(leadId).then(setCallRecords).catch(() => {});
+  }
+
+  function reloadAuditLog() {
+    getAuditLog({ leadId }).then(setAuditLog).catch(() => {});
+  }
+
+  function reloadMatches() {
+    getMatches(leadId).then(setMatches).catch(() => {});
+  }
+
+  async function handleSavePreferences(e) {
+    e.preventDefault();
+    setPrefsSaving(true);
+    setPrefsError(null);
+    try {
+      const updated = await updatePreferences(leadId, {
+        budget_min: prefsForm.budgetMin === "" ? null : Number(prefsForm.budgetMin),
+        budget_max: prefsForm.budgetMax === "" ? null : Number(prefsForm.budgetMax),
+        configuration_preference: prefsForm.configuration || null,
+        location_preference: prefsForm.location || null,
+      });
+      setLead(updated);
+      reloadMatches();
+    } catch (err) {
+      setPrefsError(err.response?.data?.error?.message ?? "Failed to save preferences");
+    } finally {
+      setPrefsSaving(false);
+    }
+  }
+
+  async function handleToggleConsent(channel, currentlyGranted) {
+    setConsentUpdating(channel);
+    try {
+      const updated = await updateConsent(leadId, { channel, granted: !currentlyGranted });
+      setLead(updated);
+    } catch (err) {
+      setAgentError(err.response?.data?.error?.message ?? "Failed to update consent");
+    } finally {
+      setConsentUpdating(null);
+    }
+  }
+
+  async function handleNextActionRan(res) {
+    setLead(await getLead(leadId));
+    reloadAuditLog();
+    reloadMatches();
+    reloadDeal();
+    setFollowUpKey((k) => k + 1);
+    if (res.conversation_id) {
+      // The orchestrator opened a conversation — show it and take the person to it.
+      setAiReloadKey((k) => k + 1);
+      document.getElementById("ai-conversation")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  async function handleConversationFinished() {
+    setLead(await getLead(leadId));
+    reloadAuditLog();
+    reloadMatches();
+    reloadDeal();
+  }
+
+  async function handleRunQualificationAgent() {
+    setAgentRunning(true);
+    setAgentError(null);
+    try {
+      await runQualificationAgent(leadId);
+      const refreshed = await getLead(leadId);
+      setLead(refreshed);
+      reloadCallRecords();
+      reloadAuditLog();
+      reloadMatches();
+      reloadDeal();
+    } catch (err) {
+      setAgentError(err.response?.data?.error?.message ?? "Failed to run Qualification Agent");
+    } finally {
+      setAgentRunning(false);
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([getLead(leadId), getPreLeads(leadId), getAuditLog({ leadId }), getCallRecords(leadId), getMatches(leadId), listDeals({ leadId }), listSiteVisits({ leadId })])
+      .then(([leadData, preLeadData, auditData, callRecordData, matchData, dealData, visitData]) => {
+        if (cancelled) return;
+        setLead(leadData);
+        setPreLeads(preLeadData);
+        setAuditLog(auditData);
+        setCallRecords(callRecordData);
+        setMatches(matchData);
+        const d = dealData[0] ?? null;
+        setDeal(d);
+        setDealValueInput(d?.deal_value ?? "");
+        setSiteVisit(visitData[visitData.length - 1] ?? null);
+        setPrefsForm({
+          budgetMin: leadData.customer_state.budget_min ?? "",
+          budgetMax: leadData.customer_state.budget_max ?? "",
+          configuration: leadData.customer_state.configuration_preference ?? "",
+          location: leadData.customer_state.location_preference ?? "",
+        });
+
+        getCampaign(leadData.original_campaign_id).then((c) => {
+          if (!cancelled) setOriginalCampaign(c);
+        }).catch(() => {});
+
+        if (leadData.latest_campaign_id === leadData.original_campaign_id) {
+          setLatestCampaign(null);
+        } else {
+          getCampaign(leadData.latest_campaign_id).then((c) => {
+            if (!cancelled) setLatestCampaign(c);
+          }).catch(() => {});
+        }
+
+        const uniqueCampaignIds = [...new Set(preLeadData.map((pl) => pl.campaign_id))];
+        Promise.all(uniqueCampaignIds.map((id) => getCampaign(id).then((c) => [id, c.name]).catch(() => [id, null])))
+          .then((pairs) => {
+            if (!cancelled) setCampaignNames(Object.fromEntries(pairs));
+          });
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.response?.data?.error?.message ?? "Failed to load lead");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [leadId]);
+
+  useEffect(() => {
+    if (!lead || !hash) return;
+    document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [lead, hash]);
+
+  useEffect(() => {
+    if (deal) {
+      reloadQuotations(deal.id);
+      reloadBooking(deal.id);
+    }
+  }, [deal?.id]);
+
+
+  const [pendingTransition, setPendingTransition] = useState(null);
+
+  if (error) {
+    return (
+      <div className="page">
+        <PageHeader breadcrumbs={[{ label: "Leads", to: "/leads" }, { label: "Lead" }]} title="Lead" />
+        <ErrorState title="Unable to load this lead" description="It may have been removed, or the API is unavailable." />
+      </div>
+    );
+  }
+  if (!lead) return <LeadDetailSkeleton />;
+
+  const stage = lead.customer_state.stage;
+
+  return (
+    <div className="page">
+      <nav aria-label="Breadcrumb" className="flex items-center gap-1 text-xs text-neutral mb-4">
+        <Link to="/leads" className="hover:text-gray-900 transition-colors">
+          Leads
+        </Link>
+        <ChevronRight size={12} className="text-gray-400" />
+        <span className="text-gray-700 truncate">{lead.name}</span>
+      </nav>
+
+      {/* Hero */}
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: EASE }}
+        className="relative card overflow-hidden mb-5"
+      >
+        <div className="absolute -top-24 -right-16 w-72 h-72 rounded-full bg-gradient-to-br from-primary/15 to-info/15 blur-3xl" aria-hidden="true" />
+        <div className="relative p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center gap-6">
+          <div className="flex items-center gap-4 flex-1 min-w-0">
+            <Avatar name={lead.name} size={60} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-gray-900 truncate">{lead.name}</h1>
+                <StatusBadge stage={stage} />
+                {lead.deduplicated && <span className="pill-violet">Deduplicated</span>}
+                {deal?.stalled_since && <span className="pill-warning" title="No activity for a week">Stalled {formatRelativeTime(deal.stalled_since)}</span>}
+              </div>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral">
+                <span className="flex items-center gap-1.5 tabular-nums">
+                  <Phone size={13} /> {lead.phone}
+                </span>
+                {lead.email && (
+                  <span className="flex items-center gap-1.5 truncate">
+                    <Mail size={13} /> {lead.email}
+                  </span>
+                )}
+                <span className="flex items-center gap-1.5">
+                  <CalendarDays size={13} /> Created {formatRelativeTime(lead.created_at)}
+                </span>
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-5 shrink-0">
+            {scoresUnlocked(stage) ? (
+              <>
+                <a href="#score-breakdown" className="flex items-center gap-3" title="See how this score is built">
+                  <StatusRing value={(lead.lead_score ?? 0) / 100} size={72} stroke={7} label={lead.lead_score ?? 0} />
+                  <div>
+                    <p className="text-xs text-neutral">Lead score</p>
+                    <p className="text-sm font-medium text-gray-900">out of 100</p>
+                  </div>
+                </a>
+                <div className="w-px h-12 bg-gray-200" />
+                <div>
+                  <p className="text-xs text-neutral">Win probability</p>
+                  <p className="text-2xl font-semibold text-gray-900 tabular-nums">{lead.win_probability != null ? `${lead.win_probability}%` : "—"}</p>
+                </div>
+              </>
+            ) : (
+              <div className="max-w-[200px]">
+                <p className="text-sm font-medium text-gray-900">Not scored yet</p>
+                <p className="text-xs text-neutral">Score and win probability appear after the first contact.</p>
+              </div>
+            )}
+          </div>
+        </div>
+        <StageStepper stage={stage} />
+        <StageActions
+          stage={stage}
+          resumeTo={deal?.stage === "Nurturing" ? "Qualified" : "Contacted"}
+          busy={dealSaving}
+          error={dealError}
+          onMove={handleAdvanceDealStage}
+          onAskLost={() => setPendingTransition("Lost")}
+        />
+      </motion.section>
+
+      <div className="grid lg:grid-cols-3 gap-5 items-start">
+        <div className="lg:col-span-2 space-y-5">
+          <Panel id="score-breakdown" icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
+            <ScoreBreakdownPanel leadId={leadId} refreshKey={`${stage}-${lead.lead_score}-${lead.win_probability}`} />
+          </Panel>
+
+          <Panel id="preferences" icon={UserRound} title="Preferences" subtitle="What the lead wants — filled in by the AI conversation, or by hand here">
+            <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
+              <input
+                type="number"
+                min="0"
+                placeholder="Budget min (₹)"
+                aria-label="Budget minimum"
+                className="field !h-9"
+                value={prefsForm.budgetMin}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMin: e.target.value }))}
+              />
+              <input
+                type="number"
+                min="0"
+                placeholder="Budget max (₹)"
+                aria-label="Budget maximum"
+                className="field !h-9"
+                value={prefsForm.budgetMax}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMax: e.target.value }))}
+              />
+              <select
+                aria-label="Configuration"
+                className="field !h-9"
+                value={prefsForm.configuration}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, configuration: e.target.value }))}
+              >
+                <option value="">Configuration</option>
+                {CONFIGURATIONS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <input
+                placeholder="Preferred location"
+                aria-label="Preferred location"
+                className="field !h-9"
+                value={prefsForm.location}
+                onChange={(e) => setPrefsForm((f) => ({ ...f, location: e.target.value }))}
+              />
+              <div className="col-span-2 md:col-span-4 flex items-center justify-between gap-3">
+                <p className="text-[11px] text-neutral">Updated automatically when an AI conversation captures them — or enter them yourself.</p>
+                <button type="submit" disabled={prefsSaving} className="btn-primary btn-sm shrink-0">
+                  {prefsSaving ? "Saving…" : "Save preferences"}
+                </button>
+              </div>
+            </form>
+            {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
+          </Panel>
+
+          <Panel id="matches" icon={Building2} title="Matched properties" subtitle="Real inventory ranked by how well it fits the preferences">
+            {matches.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-neutral">
+                No matches yet — set at least one preference above, or start an AI conversation below.
+              </div>
+            ) : (
+              <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                {matches.map((m, i) => (
+                  <MatchCard key={m.unit_id} m={m} index={i} />
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel id="ai-conversation" icon={MessageCircle} title="AI conversation & communication timeline" subtitle="Aarav qualifies the lead in a live chat — preferences are extracted and the stage moves on the outcome. Governance runs first.">
+            <AIConversationPanel
+              leadId={leadId}
+              eligible={QUALIFIABLE_STAGES.has(stage)}
+              ineligibleReason={`Not eligible — stage is ${humanizeStage(stage)}.`}
+              onFinished={handleConversationFinished}
+              reloadKey={aiReloadKey}
+            />
+          </Panel>
+
+          <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen by the orchestrator from this lead's stage and facts. Governance is checked first.">
+            <NextActionPanel
+              leadId={leadId}
+              refreshKey={`${stage}|${deal?.stage}|${deal?.units_of_interest?.length ?? 0}|${matches.length}|${lead.consent?.call?.granted}|${aiReloadKey}|${followUpKey}`}
+              onRan={handleNextActionRan}
+            />
+          </Panel>
+
+          <Panel id="follow-up" icon={Send} title="Follow-ups" subtitle="Re-engaging Nurturing leads — the agent drafts on a cadence, only on a channel the lead agreed to; a person sends it">
+            <FollowUpPanel
+              leadId={leadId}
+              refreshKey={followUpKey}
+              onChanged={async () => {
+                setLead(await getLead(leadId));
+                reloadAuditLog();
+                reloadDeal();
+                setFollowUpKey((k) => k + 1);
+              }}
+            />
+          </Panel>
+
+          {deal && (
+            <Panel id="site-visit" icon={MapPin} title="Site visit" subtitle="The system offers the lead time slots and books their choice; the site head then records how it went, the lead gives feedback, and both are read together to complete the visit">
+              <SiteVisitPanel
+                leadId={leadId}
+                dealUnitIds={deal.units_of_interest ?? []}
+                refreshKey={`${stage}|${deal.stage}|${followUpKey}|${aiReloadKey}|${lead.updated_at}`}
+                onChanged={async () => {
+                  setLead(await getLead(leadId));
+                  reloadDeal();
+                  reloadAuditLog();
+                  setFollowUpKey((k) => k + 1);
+                }}
+              />
+            </Panel>
+          )}
+
+          {deal && (
+            <Panel id="booking-agent" icon={BadgeIndianRupee} title="Booking" subtitle="After the buyer approves a quotation the system sends a booking form; you confirm the booking, and payment reminders then go out automatically">
+              <BookingAgentPanel
+                leadId={leadId}
+                refreshKey={`${stage}|${deal.stage}|${followUpKey}|${lead.updated_at}`}
+                onChanged={async () => {
+                  setLead(await getLead(leadId));
+                  reloadDeal();
+                  reloadAuditLog();
+                  setFollowUpKey((k) => k + 1);
+                }}
+              />
+            </Panel>
+          )}
+
+          <Panel id="outbox" icon={Mail} title="Messages sent" subtitle="Everything the system sent, or was stopped from sending, to this lead — email goes out for real only if SMTP is configured; WhatsApp is simulated">
+            <OutboxPanel leadId={leadId} refreshKey={`${followUpKey}-${aiReloadKey}-${lead.updated_at}`} />
+          </Panel>
+
+          {deal && (
+            <Panel id="deal" icon={Handshake} title="Deal" subtitle="Created automatically when this lead reached Qualified">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-2">
+                  <StatusBadge stage={deal.stage} />
+                  {deal.units_of_interest.length > 0 && (
+                    <span className="text-xs text-neutral">
+                      {deal.units_of_interest.length} unit{deal.units_of_interest.length === 1 ? "" : "s"} of interest (from Property Matching)
+                    </span>
+                  )}
+                </div>
+                <form onSubmit={handleSaveDealValue} className="flex items-center gap-2">
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">₹</span>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Deal value"
+                      aria-label="Deal value in rupees"
+                      className="field !h-9 pl-7 w-44 tabular-nums"
+                      value={dealValueInput}
+                      onChange={(e) => setDealValueInput(e.target.value)}
+                    />
+                  </div>
+                  <button type="submit" disabled={dealSaving} className="btn-secondary btn-sm h-9">
+                    <Save size={13} /> Save
+                  </button>
+                </form>
+              </div>
+              <p className="text-xs text-neutral mb-4 flex items-start gap-1.5">
+                <ShieldCheck size={13} className="text-primary shrink-0 mt-px" />
+                Sending a quotation on a deal over ₹1 Cr is Governance-gated (FR-GOV-008) — the deal waits at Site Visit Completed for manager review.
+              </p>
+
+              {dealError && <div className="mb-3"><InlineError>{dealError}</InlineError></div>}
+
+              {deal.stage === "Qualified" && (
+                <SubSection title="Book a site visit" icon={CalendarPlus}>
+                  <form onSubmit={handleBookSiteVisit} className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <input
+                      type="datetime-local"
+                      aria-label="Site visit date and time"
+                      className="field !h-9 sm:!w-60"
+                      value={visitDateInput}
+                      onChange={(e) => setVisitDateInput(e.target.value)}
+                      required
+                    />
+                    <button type="submit" disabled={visitSaving || !visitDateInput} className="btn-primary btn-sm h-9">
+                      {visitSaving ? "Booking…" : "Book site visit"}
+                    </button>
+                  </form>
+                </SubSection>
+              )}
+
+              {deal.stage === "SiteVisitScheduled" && siteVisit && (
+                <SubSection title="Site visit" icon={MapPin}>
+                  <p className="text-sm text-gray-700 mb-3">
+                    Scheduled for <span className="font-medium">{new Date(siteVisit.scheduled_at).toLocaleString()}</span>
+                  </p>
+                  <div className="flex gap-2">
+                    <button onClick={() => handleMarkAttendance(true)} disabled={visitSaving} className="btn btn-sm bg-success text-white hover:bg-success/90">
+                      <Check size={13} /> Mark attended
+                    </button>
+                    <button onClick={() => handleMarkAttendance(false)} disabled={visitSaving} className="btn-secondary btn-sm">
+                      <X size={13} /> Not attended
+                    </button>
+                  </div>
+                </SubSection>
+              )}
+
+              {visitError && <div className="mb-3"><InlineError>{visitError}</InlineError></div>}
+
+              {QUOTABLE_STAGES.has(deal.stage) && (
+                <SubSection title="Quotations" icon={FileText}>
+                  {deal.units_of_interest.length === 0 ? (
+                    <p className="text-xs text-neutral">No unit of interest on this Deal yet — set Preferences below so Property Matching can attach one.</p>
+                  ) : (
+                    <form onSubmit={handleCreateQuotation} className="flex flex-col sm:flex-row gap-2 mb-3">
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Base price (₹)"
+                        aria-label="Base price"
+                        className="field !h-9 sm:!w-40"
+                        value={quoteForm.basePrice}
+                        onChange={(e) => setQuoteForm((f) => ({ ...f, basePrice: e.target.value }))}
+                        required
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        placeholder="Discount %"
+                        aria-label="Discount percent"
+                        className="field !h-9 sm:!w-32"
+                        value={quoteForm.discountPct}
+                        onChange={(e) => setQuoteForm((f) => ({ ...f, discountPct: e.target.value }))}
+                      />
+                      <button type="submit" disabled={quoteSaving} className="btn-primary btn-sm h-9">
+                        {quoteSaving ? "Creating…" : "Create quotation"}
+                      </button>
+                    </form>
+                  )}
+                  {quoteError && <div className="mb-2"><InlineError>{quoteError}</InlineError></div>}
+
+                  {quotations.length > 0 && (
+                    <ul className="space-y-2">
+                      {quotations.map((q) => (
+                        <li key={q.id} className="rounded-xl border border-gray-200 bg-surface px-3.5 py-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex items-center gap-2 text-sm">
+                              <FileText size={14} className="text-primary" />
+                              <span className="font-medium text-gray-900">v{q.version}</span>
+                              <span className="tabular-nums text-gray-700">{formatCurrency(q.total_amount)}</span>
+                              {q.discount_pct > 0 && <span className="text-xs text-neutral">({q.discount_pct}% off)</span>}
+                            </span>
+                            <span className="flex items-center gap-2">
+                              {q.has_pdf && <a href={quotationPdfUrl(q.id)} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline">PDF</a>}
+                              {q.awaiting_confirmation ? <span className="pill-warning">Awaiting your confirmation</span> : <span className="pill-neutral">{q.status}</span>}
+                            </span>
+                          </div>
+                          {q.change_note && <p className="mt-1.5 text-xs text-neutral">Lead asked for: {q.change_note}</p>}
+                          {q.delivered_at && <p className="mt-1.5 text-xs text-neutral">Sent to the lead {formatRelativeTime(q.delivered_at)}.</p>}
+                          {q.awaiting_confirmation && (
+                            <div className="mt-2.5">
+                              <p className="text-xs text-neutral mb-2">Check the PDF, then confirm — it is forwarded to the lead on WhatsApp and email automatically.</p>
+                              <div className="flex flex-wrap gap-2">
+                                <button onClick={() => handleDecideDraft(q.id, true)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                  <Send size={13} /> {q.human_approval_required && !q.approved ? "Approve discount & send" : "Confirm & send"}
+                                </button>
+                                <button onClick={() => handleDecideDraft(q.id, false)} disabled={quoteSaving} className="btn-ghost btn-sm text-danger">
+                                  <X size={13} /> Cancel — I'll handle it
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                          {!q.awaiting_confirmation && ((q.human_approval_required && !q.approved) || q.status === "Sent" || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
+                            <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                              {q.status === "Sent" && (
+                                <button onClick={() => handleAcceptQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                  <Check size={13} /> Mark approved by buyer
+                                </button>
+                              )}
+                              {q.human_approval_required && !q.approved && (
+                                <button onClick={() => handleApproveQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                  <ShieldCheck size={13} /> Approve discount
+                                </button>
+                              )}
+                              {q.status === "Draft" && (!q.human_approval_required || q.approved) && (
+                                <button onClick={() => handleDispatchQuotation(q.id)} disabled={quoteSaving} className="btn-secondary btn-sm">
+                                  <Send size={13} /> Dispatch
+                                </button>
+                              )}
+                              {q.human_approval_required && !q.approved && (
+                                <span className="text-xs text-warning">Awaiting manager approval (FR-GOV-007)</span>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </SubSection>
+              )}
+
+              {BOOKABLE_STAGES.has(deal.stage) && !booking && (
+                <SubSection title="Booking" icon={BadgeIndianRupee}>
+                  {deal.units_of_interest.length === 0 ? (
+                    <p className="text-xs text-neutral">No unit of interest on this Deal yet.</p>
+                  ) : (
+                    <form onSubmit={handleCreateBooking} className="grid sm:grid-cols-2 gap-2">
+                      <select
+                        aria-label="Payment plan"
+                        className="field !h-9"
+                        value={bookingForm.paymentPlanType}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, paymentPlanType: e.target.value }))}
+                      >
+                        {PAYMENT_PLAN_TYPES.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Booking amount paid (₹)"
+                        aria-label="Booking amount paid"
+                        className="field !h-9"
+                        value={bookingForm.bookingAmountPaid}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, bookingAmountPaid: e.target.value }))}
+                        required
+                      />
+                      <input
+                        type="date"
+                        aria-label="Balance installment due date"
+                        className="field !h-9"
+                        value={bookingForm.installmentDueDate}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, installmentDueDate: e.target.value }))}
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Balance installment (₹, optional)"
+                        aria-label="Balance installment amount"
+                        className="field !h-9"
+                        value={bookingForm.installmentAmount}
+                        onChange={(e) => setBookingForm((f) => ({ ...f, installmentAmount: e.target.value }))}
+                      />
+                      <div className="sm:col-span-2">
+                        <button type="submit" disabled={bookingSaving} className="btn-primary btn-sm h-9">
+                          {bookingSaving ? "Creating…" : "Create booking"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </SubSection>
+              )}
+
+              {booking && (
+                <SubSection title={`Booking · ${booking.payment_plan_type} · ${formatCurrency(booking.booking_amount_paid)} paid`} icon={Receipt}>
+                  <div className="mb-3">
+                    {booking.dispatch_confirmed_by ? (
+                      <span className="pill-success">
+                        <Check size={12} /> Dispatch confirmed by {booking.dispatch_confirmed_by}
+                      </span>
+                    ) : (
+                      <button onClick={handleConfirmDispatch} disabled={bookingSaving} className="btn-secondary btn-sm">
+                        <ShieldCheck size={13} /> Confirm dispatch (FR-PAY-007)
+                      </button>
+                    )}
+                  </div>
+                  {paymentSchedule.length > 0 && (
+                    <div className="table-wrap rounded-xl border border-gray-200">
+                      <table className="table-e">
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Amount</th>
+                            <th>Due</th>
+                            <th>Status</th>
+                            <th className="sr-only">Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {paymentSchedule.map((inst) => (
+                            <tr key={inst.id}>
+                              <td className="tabular-nums">{inst.installment_number}</td>
+                              <td className="tabular-nums font-medium">{formatCurrency(inst.amount_due)}</td>
+                              <td className="text-neutral whitespace-nowrap">
+                                {inst.due_date}
+                                {inst.trigger_event && <span className="block text-[11px]">{inst.trigger_event}</span>}
+                              </td>
+                              <td>
+                                <span className="flex items-center gap-1.5">
+                                  <span className={inst.status === "Paid" ? "pill-success" : "pill-neutral"}>{inst.status}</span>
+                                  {inst.is_overdue && <span className="pill-danger">Overdue</span>}
+                                </span>
+                              </td>
+                              <td className="text-right">
+                                {inst.status !== "Paid" && (
+                                  <button onClick={() => handleRecordPayment(inst.id)} disabled={bookingSaving} className="btn-ghost btn-sm whitespace-nowrap">
+                                    Record payment
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </SubSection>
+              )}
+
+              {bookingError && <div className="mb-3"><InlineError>{bookingError}</InlineError></div>}
+            </Panel>
+          )}
+
+          <Panel icon={Bot} title="Qualification Agent" subtitle="Mocked call — the Governance check (DNC, calling hours, consent) is real and mandatory before every run">
+            <div className="flex flex-wrap items-center gap-3 mb-4">
+              <button onClick={handleRunQualificationAgent} disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)} className="btn-primary btn-shine">
+                {agentRunning ? (
+                  <>
+                    <span className="w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin" /> Running…
+                  </>
+                ) : (
+                  <>
+                    <Play size={14} /> Run Qualification Agent (mock)
+                  </>
+                )}
+              </button>
+              {!QUALIFIABLE_STAGES.has(stage) && <span className="text-xs text-neutral">Not eligible — stage is {humanizeStage(stage)}.</span>}
+            </div>
+            {agentError && <div className="mb-3"><InlineError>{agentError}</InlineError></div>}
+
+            {callRecords.length === 0 ? (
+              <p className="text-sm text-neutral">No qualification calls run yet.</p>
+            ) : (
+              <ul className="divide-y divide-gray-100 -mx-1">
+                {callRecords.map((rec) => (
+                  <li key={rec.id} className="px-1 py-3 text-sm flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-gray-900">
+                      <Sparkles size={14} className="text-info" />
+                      {CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <DecisionBadge decision={rec.governance_decision} />
+                      <span className="text-xs text-neutral">{new Date(rec.created_at).toLocaleString()}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+
+          <Panel id="contact-history" icon={History} title={`Contact history (${preLeads.length})`} subtitle="Every tagged touchpoint (Pre-Lead) for this lead">
+            {preLeads.length === 0 && <p className="text-sm text-neutral">No touchpoints logged yet.</p>}
+            <ol className="relative space-y-5 before:absolute before:left-[17px] before:top-2 before:bottom-2 before:w-px before:bg-gray-200">
+              {preLeads.map((pl) => {
+                const channelStyle = CHANNEL_ICON[pl.channel] ?? { icon: UserRound, cls: "bg-gray-100 text-gray-500" };
+                const ChannelIcon = channelStyle.icon;
+                return (
+                  <li key={pl.id} className="relative flex items-start gap-3">
+                    <span className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center shrink-0 ring-4 ring-surface ${channelStyle.cls}`}>
+                      <ChannelIcon size={15} />
+                    </span>
+                    <div className="flex-1 min-w-0 pt-0.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="capitalize font-medium text-gray-900">{pl.channel.replace("_", " ")}</span>
+                        <span className={DISPOSITION_STYLES[pl.disposition] ?? "pill-neutral"}>{DISPOSITION_LABELS[pl.disposition] ?? pl.disposition}</span>
+                      </div>
+                      <p className="text-sm mt-0.5">
+                        {campaignNames[pl.campaign_id] ? (
+                          <Link to={`/campaigns/${pl.campaign_id}`} className="text-primary hover:underline">
+                            {campaignNames[pl.campaign_id]}
+                          </Link>
+                        ) : (
+                          <span className="text-neutral">—</span>
+                        )}
+                      </p>
+                      {pl.raw_inquiry && <p className="text-sm text-gray-600 mt-1.5 rounded-lg bg-gray-50 border border-gray-100 px-3 py-2">“{pl.raw_inquiry}”</p>}
+                      <p className="text-xs text-neutral mt-1.5">{new Date(pl.contacted_at).toLocaleString()}</p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </Panel>
+        </div>
+
+        <aside className="space-y-5 lg:sticky lg:top-24">
+          <Panel icon={ShieldCheck} title="Consent" subtitle="Granular, per channel — checked before any outreach">
+            <ul className="space-y-1">
+              {[
+                ["call", "Calls", Phone],
+                ["whatsapp", "WhatsApp", MessageCircle],
+                ["email", "Email", Mail],
+              ].map(([channel, label, Icon]) => (
+                <li key={channel} className="flex items-center justify-between py-2">
+                  <span className="flex items-center gap-2.5 text-sm text-gray-700">
+                    <Icon size={15} className="text-gray-400" /> {label}
+                  </span>
+                  <ConsentSwitch
+                    label={label}
+                    granted={lead.consent[channel].granted}
+                    isDefault={lead.consent[channel].method === "default_demo"}
+                    updating={consentUpdating === channel}
+                    onToggle={() => handleToggleConsent(channel, lead.consent[channel].granted)}
+                  />
+                </li>
+              ))}
+            </ul>
+          </Panel>
+
+          <Panel icon={Target} title="Attribution">
+            <dl className="text-sm divide-y divide-gray-100">
+              <div className="flex justify-between items-center gap-3 py-2.5">
+                <dt className="text-neutral">First touch</dt>
+                <dd className="text-right truncate">
+                  {originalCampaign ? (
+                    <Link to={`/campaigns/${originalCampaign.id}`} className="text-primary font-medium hover:underline">
+                      {originalCampaign.name}
+                    </Link>
+                  ) : (
+                    "—"
+                  )}
+                </dd>
+              </div>
+              <div className="flex justify-between items-center gap-3 py-2.5">
+                <dt className="text-neutral">Latest touch</dt>
+                <dd className="text-right truncate">
+                  {latestCampaign ? (
+                    <Link to={`/campaigns/${latestCampaign.id}`} className="text-primary font-medium hover:underline">
+                      {latestCampaign.name}
+                    </Link>
+                  ) : (
+                    <span className="text-neutral">Same as first touch</span>
+                  )}
+                </dd>
+              </div>
+              <div className="flex justify-between items-center py-2.5">
+                <dt className="text-neutral">Touchpoints</dt>
+                <dd className="font-semibold text-gray-900 tabular-nums">{lead.pre_lead_count}</dd>
+              </div>
+            </dl>
+          </Panel>
+
+          <Panel icon={ShieldCheck} title={`Governance events (${auditLog.length})`}>
+            {auditLog.length === 0 ? (
+              <div className="flex flex-col items-center justify-center py-6 text-center">
+                <span className="w-10 h-10 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center mb-3">
+                  <Inbox size={18} />
+                </span>
+                <p className="text-sm text-gray-700">No governed actions logged yet.</p>
+                <p className="text-xs text-neutral mt-1">Events appear once an action on this lead is evaluated.</p>
+              </div>
+            ) : (
+              <ul className="space-y-3">
+                {auditLog.map((entry) => (
+                  <li key={entry.id} className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs text-gray-900 truncate">{entry.action_type}</p>
+                      <p className="text-[11px] text-neutral">{new Date(entry.timestamp).toLocaleString()}</p>
+                    </div>
+                    <DecisionBadge decision={entry.decision} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Panel>
+        </aside>
+      </div>
+
+      <ConfirmDialog
+        open={!!pendingTransition}
+        tone="danger"
+        icon={AlertTriangle}
+        title="Mark this lead as Lost?"
+        description="The lead (and its deal, if any) will be closed and no further stage changes will be possible. This is recorded in the stage history."
+        confirmLabel="Mark as Lost"
+        busy={dealSaving}
+        onCancel={() => setPendingTransition(null)}
+        onConfirm={async () => {
+          await handleAdvanceDealStage(pendingTransition);
+          setPendingTransition(null);
+        }}
+      />
+    </div>
+  );
+}
+
+function Panel({ id, icon: Icon, title, subtitle, children }) {
+  return (
+    <section id={id} className="card p-5 scroll-mt-24">
+      <header className="flex items-start gap-3 mb-4">
+        <span className="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center shrink-0">
+          <Icon size={16} strokeWidth={1.9} />
+        </span>
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold text-gray-900 leading-8">{title}</h2>
+          {subtitle && <p className="text-xs text-neutral -mt-1">{subtitle}</p>}
+        </div>
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function SubSection({ title, icon: Icon, children }) {
+  return (
+    <div className="rounded-xl bg-gray-50/70 border border-gray-100 p-4 mb-3">
+      <p className="flex items-center gap-2 text-xs font-semibold text-gray-700 mb-3">
+        <Icon size={14} className="text-primary" /> {title}
+      </p>
+      {children}
+    </div>
+  );
+}
+
+// Manual lifecycle moves (Nurturing, Lost, Mark as won…).
+// Everything else advances on its own from real events — a call, a match, a
+// visit, a quotation, a booking.
+function StageActions({ stage, resumeTo, busy, error, onMove, onAskLost }) {
+  const moves = MANUAL_MOVES[stage] ?? [];
+  const resume = stage === "Nurturing" ? resumeTo : null;
+  if (moves.length === 0 && !resume) return null;
+  return (
+    <div className="border-t border-gray-100 px-5 sm:px-6 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-neutral mr-1">Actions</span>
+        {resume && (
+          <button onClick={() => onMove(resume)} disabled={busy} className="btn-primary btn-sm">
+            Resume follow-up
+          </button>
+        )}
+        {moves.map((target) => (
+          <button
+            key={target}
+            onClick={() => (target === "Lost" ? onAskLost() : onMove(target))}
+            disabled={busy}
+            className={
+              target === "Lost"
+                ? "btn-secondary btn-sm hover:!text-danger hover:!border-danger/40"
+                : target === "Won"
+                  ? "btn-primary btn-sm"
+                  : "btn-secondary btn-sm"
+            }
+          >
+            {MOVE_LABELS[target] ?? `Move to ${humanizeStage(target)}`}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <div className="mt-2">
+          <InlineError>{error}</InlineError>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function StageStepper({ stage }) {
+  const lost = stage === "Lost";
+  const nurturing = stage === "Nurturing";
+  const idx = STAGE_PATH.indexOf(stage);
+  return (
+    <div className="relative border-t border-gray-100 bg-gray-50/50 px-5 sm:px-6 py-4 overflow-x-auto">
+      {lost ? (
+        <p className="flex items-center gap-2 text-sm text-danger">
+          <AlertTriangle size={15} /> This lead is marked Lost — it has exited the pipeline.
+        </p>
+      ) : nurturing ? (
+        <p className="flex items-center gap-2 text-sm text-neutral">
+          <Info size={15} className="text-primary shrink-0" /> This lead is being nurtured — not ready right now. Resume follow-up when they re-engage.
+        </p>
+      ) : (
+        <ol className="flex items-center min-w-[640px]" aria-label="Pipeline progress">
+          {STAGE_PATH.map((s, i) => {
+            const done = i < idx;
+            const current = i === idx;
+            return (
+              <li key={s} className="flex items-center flex-1 last:flex-none">
+                <div className="flex flex-col items-center gap-1.5">
+                  <span
+                    className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold transition-colors ${
+                      done ? "bg-primary text-white" : current ? "bg-gradient-to-br from-primary to-info text-white ring-4 ring-primary/15" : "bg-surface border border-gray-300 text-gray-400"
+                    }`}
+                    aria-current={current ? "step" : undefined}
+                  >
+                    {done ? <Check size={12} strokeWidth={3} /> : i + 1}
+                  </span>
+                  <span className={`text-[10px] whitespace-nowrap ${current ? "text-gray-900 font-semibold" : "text-neutral"}`}>{humanizeStage(s)}</span>
+                </div>
+                {i < STAGE_PATH.length - 1 && (
+                  <span className="flex-1 h-0.5 mx-1.5 -mt-5 rounded-full bg-gray-200 overflow-hidden">
+                    <motion.span
+                      className="block h-full bg-primary"
+                      initial={{ width: 0 }}
+                      animate={{ width: done ? "100%" : "0%" }}
+                      transition={{ duration: 0.4, delay: 0.1 + i * 0.06 }}
+                    />
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function MatchCard({ m, index }) {
+  const pct = Math.round((Math.min(m.match_score, MAX_MATCH_SCORE) / MAX_MATCH_SCORE) * 100);
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  return (
+    <motion.article
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.35, delay: index * 0.06, ease: EASE }}
+      className="group relative rounded-xl border border-gray-200 bg-surface p-4 hover:border-primary/40 hover:shadow-lift transition-all"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <span className="pill-violet !text-[10px]">
+          <Sparkles size={10} /> AI Match
+        </span>
+        <div className="relative w-11 h-11" title={`Fit score ${m.match_score} of ${MAX_MATCH_SCORE}`}>
+          <svg viewBox="0 0 44 44" className="w-11 h-11 -rotate-90">
+            <circle cx="22" cy="22" r={r} fill="none" stroke="rgb(var(--gray-100))" strokeWidth="4" />
+            <motion.circle
+              cx="22"
+              cy="22"
+              r={r}
+              fill="none"
+              stroke="rgb(var(--primary))"
+              strokeWidth="4"
+              strokeLinecap="round"
+              strokeDasharray={c}
+              initial={{ strokeDashoffset: c }}
+              animate={{ strokeDashoffset: c * (1 - pct / 100) }}
+              transition={{ duration: 0.9, delay: 0.2 + index * 0.06, ease: EASE }}
+            />
+          </svg>
+          <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-gray-900 tabular-nums">{pct}%</span>
+        </div>
+      </div>
+      <p className="mt-2 font-semibold text-gray-900 truncate">{m.project_name}</p>
+      <p className="text-xs text-neutral flex items-center gap-1 truncate">
+        <MapPin size={11} /> {m.project_location}
+      </p>
+      <div className="mt-3 flex items-center justify-between">
+        <span className="pill-neutral">{m.configuration}</span>
+        <span className="text-sm font-semibold text-gray-900 tabular-nums">{formatCurrency(m.base_price)}</span>
+      </div>
+      <ul className="mt-3 space-y-1">
+        {m.match_reasons.map((reason) => (
+          <li key={reason} className="flex items-start gap-1.5 text-[11px] text-gray-600">
+            <Check size={11} className="text-success mt-0.5 shrink-0" /> {reason}
+          </li>
+        ))}
+      </ul>
+    </motion.article>
+  );
+}
+
+function ConsentSwitch({ label, granted, updating, onToggle, isDefault = false }) {
+  return (
+    <button
+      role="switch"
+      aria-checked={granted}
+      aria-label={`${label} consent`}
+      onClick={onToggle}
+      disabled={updating}
+      title={granted ? "Click to revoke" : "Click to grant"}
+      className="flex items-center gap-2 disabled:opacity-60"
+    >
+      <span className={`text-xs font-medium ${granted ? "text-success" : "text-neutral"}`}>
+        {updating ? "…" : granted ? "Granted" : "Not granted"}
+        {granted && isDefault && !updating && <span className="ml-1 font-normal text-neutral" title="Switched on automatically (demo mode), not given by the lead">(default)</span>}
+      </span>
+      <span className={`relative w-9 h-5 rounded-full transition-colors ${granted ? "bg-success" : "bg-gray-300"}`}>
+        <motion.span
+          layout
+          transition={{ type: "spring", stiffness: 600, damping: 35 }}
+          className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow ${granted ? "right-0.5" : "left-0.5"}`}
+        />
+      </span>
+    </button>
+  );
+}
+
+function LeadDetailSkeleton() {
+  return (
+    <div className="page space-y-5" aria-busy="true" aria-label="Loading lead">
+      <Skeleton className="h-3 w-32" />
+      <div className="card p-6 flex items-center gap-4">
+        <Skeleton className="w-14 h-14 rounded-full" />
+        <div className="space-y-2 flex-1">
+          <Skeleton className="h-6 w-48" />
+          <Skeleton className="h-3 w-72" />
+        </div>
+        <Skeleton className="w-16 h-16 rounded-full" />
+      </div>
+      <div className="grid lg:grid-cols-3 gap-5">
+        <div className="lg:col-span-2 space-y-5">
+          <Skeleton className="h-56 w-full rounded-2xl" />
+          <Skeleton className="h-40 w-full rounded-2xl" />
+        </div>
+        <Skeleton className="h-72 w-full rounded-2xl" />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1024 @@
+"""Voice and Telephony endpoints.
+Handles incoming Twilio webhooks for TwiML and WebSocket media streams.
+"""
+import asyncio
+import base64
+import json
+import time
+
+from datetime import datetime, timezone
+import httpx
+from fastapi import APIRouter, WebSocket, Request, Response
+from websockets.asyncio.client import connect as ws_connect
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from app.core.config import settings
+from app.services.agent_runtime.runtime import (
+    AgentRuntime,
+    AgentRuntimeEvent,
+    AgentRuntimeEventType,
+    AgentRuntimeRequest,
+    get_agent_runtime,
+)
+from app.services.agent_runtime.schemas import CallOutcome
+from app.services.lead.dedup import normalize_phone
+from app.services.voice.chunker import SentenceChunker
+from app.services.voice.context import ContextManager
+from app.services.voice.intelligence import (
+    IntelligenceChunk,
+    IntelligenceProvider,
+    IntelligenceRequest,
+    create_intelligence_provider,
+)
+from app.services.voice.memory import get_conversation_memory
+from app.services.voice.observability import log_voice_event, operational_metrics
+from app.services.voice.persistence import get_voice_persistence
+from app.services.voice.prompts import DISCLOSURE_STATEMENT, build_system_prompt
+from app.services.voice.security import (
+    reconstruct_public_webhook_url,
+    validate_lead_id,
+    validate_twilio_signature,
+    verify_caller_authorization,
+    voice_call_limiter,
+    webhook_rate_limiter,
+)
+from app.services.lead.schemas import LeadStage
+from app.services.voice.state import (
+    ConversationState,
+    apply_state_patch,
+    build_state_context_prompt,
+    extract_slots_from_text,
+    get_missing_slots,
+    get_next_question_target,
+)
+
+router = APIRouter()
+
+# ─── Config ───────────────────────────────────────────────────────────────────
+DEEPGRAM_API_KEY = settings.estate360_deepgram_api_key
+SEND_CHUNK_SIZE = 4000
+SILENCE_1SEC = b"\x7f" * 8000
+
+DG_STT_URL = (
+    "wss://api.deepgram.com/v1/listen"
+    "?encoding=mulaw"
+    "&sample_rate=8000"
+    "&channels=1"
+    "&endpointing=400"
+    "&interim_results=true"
+    "&smart_format=true"
+    f"&model={settings.estate360_deepgram_model}"
+    f"&language={settings.estate360_deepgram_language}"
+)
+
+DG_TTS_URL = (
+    "https://api.deepgram.com/v1/speak"
+    "?model=aura-asteria-en"
+    "&encoding=mulaw"
+    "&sample_rate=8000"
+    "&container=none"
+)
+
+
+def is_meaningful_speech(transcript: str) -> bool:
+    """Evaluates whether transcript contains meaningful speech rather than empty noise or punctuation.
+
+    Returns True if transcript contains alphanumeric speech content.
+    """
+    if not transcript:
+        return False
+    cleaned = transcript.strip()
+    if not cleaned:
+        return False
+    return any(c.isalnum() for c in cleaned)
+
+
+class CallSessionState:
+    """Manages active call state, concurrency, and barge-in coordination for a single session."""
+
+    def __init__(self, stream_sid: str | None = None):
+        self.stream_sid = stream_sid
+        self.assistant_is_speaking: bool = False
+        self.user_is_speaking: bool = False
+        self.interruption_requested: bool = False
+        self.current_generation_id: int = 0
+        self.barge_in_count: int = 0
+        self.current_generation_task: asyncio.Task | None = None
+        self.current_tts_task: asyncio.Task | None = None
+        self.active_tts_tasks: set[asyncio.Task] = set()
+        self.current_playback_task: asyncio.Task | None = None
+        self.background_tasks: set[asyncio.Task] = set()
+        self.conversation_state: ConversationState = ConversationState(session_id=stream_sid)
+        self.call_sid: str | None = None
+        self.phone: str | None = None
+        self.lead_id: str | None = None
+        self.transcript: list[dict] = []
+        self.latency_metrics: dict = {}
+        self.completed: bool = False
+
+    def request_interruption(self) -> int:
+        """Flags an interruption, increments generation_id and barge_in_count, and cancels all active generation tasks."""
+        self.interruption_requested = True
+        self.assistant_is_speaking = False
+        self.current_generation_id += 1
+        self.barge_in_count += 1
+
+        if self.current_generation_task and not self.current_generation_task.done():
+            self.current_generation_task.cancel()
+
+        if self.current_tts_task and not self.current_tts_task.done():
+            self.current_tts_task.cancel()
+
+        for task in list(self.active_tts_tasks):
+            if not task.done():
+                task.cancel()
+        self.active_tts_tasks.clear()
+
+        if self.current_playback_task and not self.current_playback_task.done():
+            self.current_playback_task.cancel()
+
+        return self.current_generation_id
+
+    def cleanup_all_tasks(self) -> None:
+        """Deterministic cancellation and cleanup of all tasks belonging to this session."""
+        if self.current_generation_task and not self.current_generation_task.done():
+            self.current_generation_task.cancel()
+
+        if self.current_tts_task and not self.current_tts_task.done():
+            self.current_tts_task.cancel()
+
+        for task in list(self.active_tts_tasks):
+            if not task.done():
+                task.cancel()
+        self.active_tts_tasks.clear()
+
+        if self.current_playback_task and not self.current_playback_task.done():
+            self.current_playback_task.cancel()
+
+        for task in list(self.background_tasks):
+            if not task.done():
+                task.cancel()
+        self.background_tasks.clear()
+
+    def track_background_task(self, task: asyncio.Task) -> asyncio.Task:
+        """Track a background task for deterministic lifecycle cleanup."""
+        self.background_tasks.add(task)
+        task.add_done_callback(self.background_tasks.discard)
+        return task
+
+    async def send_clear(self, ws: WebSocket) -> None:
+        """Sends the Twilio Media Stream clear event to immediately purge playback buffers."""
+        if self.stream_sid:
+            try:
+                await ws.send_text(json.dumps({
+                    "event": "clear",
+                    "streamSid": self.stream_sid,
+                }))
+            except Exception as e:
+                print(f"[Twilio Clear Error] {e}")
+
+    def is_generation_current(self, gen_id: int) -> bool:
+        """Checks if a generation ID is still valid and has not been superseded or interrupted."""
+        return gen_id == self.current_generation_id and not self.interruption_requested
+
+
+@router.get("/metrics")
+async def get_voice_metrics():
+    """Retrieve operational metrics for voice calls."""
+    return operational_metrics.get_summary()
+
+
+@router.api_route("/twiml", methods=["GET", "POST"])
+async def get_twiml(request: Request):
+    """Twilio Webhook: Validates request signature, checks authorization, and instructs Twilio to open a WebSocket stream."""
+    client_ip = request.client.host if request.client else "unknown"
+    if not webhook_rate_limiter.is_allowed(client_ip):
+        return Response(content="Rate limit exceeded", status_code=429)
+
+    # 1. Operational Kill Switch check
+    if not settings.estate360_voice_enabled:
+        log_voice_event("call_rejected_kill_switch", {"reason": "voice_disabled"})
+        twiml = """<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Say>Estate360 voice service is currently offline for maintenance. Please try again later or visit our website.</Say>
+    <Hangup/>
+</Response>"""
+        return Response(content=twiml, media_type="application/xml")
+
+    # 2. HTTPS enforcement in production
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    if settings.is_production and proto != "https":
+        return Response(content="HTTPS is required in production", status_code=403)
+
+    from_num = request.query_params.get("From", "")
+    call_sid = request.query_params.get("CallSid", "")
+    lead_id = request.query_params.get("lead_id", "")
+
+    form_data: dict[str, Any] = {}
+    if request.method == "POST":
+        try:
+            body = await request.body()
+            if body:
+                from urllib.parse import parse_qs
+                parsed = parse_qs(body.decode("utf-8"), keep_blank_values=True)
+                form_data = {k: v[0] if len(v) == 1 else v for k, v in parsed.items()}
+                from_num = form_data.get("From", from_num)
+                call_sid = form_data.get("CallSid", call_sid)
+                lead_id = form_data.get("lead_id", lead_id)
+        except Exception:
+            pass
+
+    # 3. Signature verification (with reverse proxy headers support)
+    signature = request.headers.get("X-Twilio-Signature")
+    if not validate_twilio_signature(str(request.url), form_data, signature, headers=dict(request.headers)):
+        return Response(content="Invalid Twilio signature", status_code=403)
+
+    # For an outbound call Twilio's From is our own number; the person being called is To.
+    # Identify the caller as the callee so lead authorization and memory lookups match the lead.
+    if str(form_data.get("Direction", "")).startswith("outbound") and form_data.get("To"):
+        from_num = form_data["To"]
+
+    # 4. Input normalization
+    if from_num:
+        try:
+            from_num = normalize_phone(from_num)
+        except Exception:
+            pass
+
+    # 5. Live Call Pilot safeguards
+    if settings.estate360_live_call_pilot:
+        allowed_list = [
+            normalize_phone(num.strip())
+            for num in settings.estate360_pilot_allowed_numbers.split(",")
+            if num.strip()
+        ]
+        if not from_num or from_num not in allowed_list:
+            log_voice_event("pilot_call_rejected_not_allowlisted", {"phone_redacted": "[REDACTED]"})
+            twiml = """<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Say>Thank you for calling Estate360. This number is not enrolled in our pilot test program. Goodbye.</Say>
+    <Hangup/>
+</Response>"""
+            return Response(content=twiml, media_type="application/xml")
+
+        current_active = operational_metrics.get_summary()["active_concurrent_calls"]
+        if current_active >= settings.estate360_max_concurrent_pilot_calls:
+            log_voice_event("pilot_call_rejected_capacity", {
+                "active": current_active,
+                "max": settings.estate360_max_concurrent_pilot_calls,
+            })
+            twiml = """<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Say>Estate360 is currently handling pilot calls at maximum capacity. Please try again shortly.</Say>
+    <Hangup/>
+</Response>"""
+            return Response(content=twiml, media_type="application/xml")
+
+    # 6. Lead ID validation & caller authorization
+    lead_id = validate_lead_id(lead_id)
+    if lead_id and from_num:
+        from app.db.mongo import get_db
+        try:
+            is_auth = await verify_caller_authorization(get_db(), lead_id, from_num)
+            if not is_auth:
+                lead_id = None
+        except Exception:
+            lead_id = None
+
+    query_parts = []
+    if from_num:
+        query_parts.append(f"from={from_num}")
+    if call_sid:
+        query_parts.append(f"call_sid={call_sid}")
+    if lead_id:
+        query_parts.append(f"lead_id={lead_id}")
+    query_str = ("?" + "&".join(query_parts)) if query_parts else ""
+    # XML requires & → &amp; inside attribute values; Twilio decodes it correctly.
+    query_str_xml = query_str.replace("&", "&amp;")
+
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
+
+    twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Connect>
+        <Stream url="wss://{host}/api/v1/voice/media-stream{query_str_xml}" />
+    </Connect>
+    <Pause length="120"/>
+</Response>"""
+    return Response(content=twiml, media_type="application/xml")
+
+
+async def tts(text: str) -> bytes:
+    """Convert text to mulaw 8kHz audio via Deepgram Aura TTS with timeout and safe single retry."""
+    if not text or not text.strip():
+        return b""
+    headers = {
+        "Authorization": f"Token {DEEPGRAM_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {"text": text.strip()}
+
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(DG_TTS_URL, headers=headers, json=payload)
+                if resp.status_code == 200:
+                    return resp.content
+                print(f"[TTS Error {resp.status_code}] {resp.text[:200]}")
+                if attempt == 1:
+                    operational_metrics.record_tts_error()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            if attempt == 0:
+                await asyncio.sleep(0.05)
+                continue
+            operational_metrics.record_tts_error()
+            print(f"[TTS Exception] {e}")
+    return b""
+
+
+async def play_audio(
+    ws: WebSocket,
+    audio_bytes: bytes,
+    stream_sid: str,
+    mark_name: str,
+    generation_id: int,
+    session_state: CallSessionState,
+):
+    """Sends audio to Twilio in packets, checking for cancellation or stale generation."""
+    try:
+        for i in range(0, len(audio_bytes), SEND_CHUNK_SIZE):
+            if not session_state.is_generation_current(generation_id):
+                return
+            chunk = audio_bytes[i:i + SEND_CHUNK_SIZE]
+            await ws.send_text(json.dumps({
+                "event": "media",
+                "streamSid": stream_sid,
+                "media": {
+                    "payload": base64.b64encode(chunk).decode("ascii")
+                }
+            }))
+            await asyncio.sleep(0.001)
+
+        if not session_state.is_generation_current(generation_id):
+            return
+
+        await ws.send_text(json.dumps({
+            "event": "mark",
+            "streamSid": stream_sid,
+            "mark": {"name": mark_name}
+        }))
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        print(f"[Playback error] {e}")
+
+
+@router.websocket("/media-stream")
+async def media_stream(ws: WebSocket):
+    """Main Twilio Media Stream WebSocket handler supporting full-duplex audio, streaming LLM, and barge-in."""
+    await ws.accept()
+
+    # 1. Operational Kill switch
+    if not settings.estate360_voice_enabled:
+        await ws.close(code=1008)
+        return
+
+    session_id = id(ws)
+    if not voice_call_limiter.try_acquire(str(session_id)):
+        log_voice_event("call_rejected_capacity", {"reason": "max_concurrent_calls_exceeded"})
+        await ws.close(code=1013)
+        return
+
+    print("\n[Twilio] WebSocket connected")
+    call_start_time = time.perf_counter()
+    operational_metrics.record_call_start(str(session_id))
+
+    session_state = CallSessionState()
+    persistence = get_voice_persistence()
+    memory_service = get_conversation_memory()
+    query_params = ws.query_params
+    session_state.phone = query_params.get("from") or query_params.get("From")
+    session_state.call_sid = query_params.get("call_sid") or query_params.get("CallSid")
+    session_state.lead_id = query_params.get("lead_id")
+    if session_state.lead_id:
+        session_state.conversation_state.lead_id = session_state.lead_id
+
+    messages: list = []
+    intelligence_provider = create_intelligence_provider(temperature=0.3)
+    agent_runtime: AgentRuntime = get_agent_runtime(provider=intelligence_provider)
+    context_manager = ContextManager(max_recent_turns=6)
+    stop_event = asyncio.Event()
+    dg_ws_holder = [None]
+
+    async def deliver_disclosure(gen_id: int):
+        """Generates and plays the mandatory initial disclosure statement."""
+        try:
+            session_state.assistant_is_speaking = True
+            tts_task = asyncio.create_task(tts(DISCLOSURE_STATEMENT))
+            session_state.active_tts_tasks.add(tts_task)
+            session_state.current_tts_task = tts_task
+            audio = await tts_task
+            session_state.active_tts_tasks.discard(tts_task)
+
+            if not session_state.is_generation_current(gen_id):
+                session_state.assistant_is_speaking = False
+                return
+
+            if audio and session_state.stream_sid:
+                mark_name = f"disclosure_gen_{gen_id}"
+                playback_task = asyncio.create_task(
+                    play_audio(ws, audio, session_state.stream_sid, mark_name, gen_id, session_state)
+                )
+                session_state.current_playback_task = playback_task
+                await playback_task
+            else:
+                session_state.assistant_is_speaking = False
+
+            messages.append(AIMessage(content=DISCLOSURE_STATEMENT))
+            session_state.conversation_state.disclosure_confirmed = True
+
+            # Phase 6: Persist disclosure turn
+            disc_entry = {
+                "role": "assistant",
+                "text": DISCLOSURE_STATEMENT,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            session_state.transcript.append(disc_entry)
+            if session_state.stream_sid:
+                session_state.track_background_task(
+                    asyncio.create_task(
+                        persistence.append_turn(
+                            session_state.stream_sid,
+                            "assistant",
+                            DISCLOSURE_STATEMENT,
+                        )
+                    )
+                )
+        except asyncio.CancelledError:
+            session_state.assistant_is_speaking = False
+        except Exception as e:
+            session_state.assistant_is_speaking = False
+            print(f"[Disclosure error] {e}")
+
+    async def process_turn(transcript: str, gen_id: int, stt_final_time: float):
+        """Pipelined turn execution: AgentRuntime -> Sentence Chunker -> Parallel TTS -> Ordered Playback."""
+        playback_queue: asyncio.Queue = asyncio.Queue()
+        playback_worker_task: asyncio.Task | None = None
+
+        try:
+            # Phase 3: Application-managed conversation state & slot tracking
+            session_state.conversation_state.last_user_utterance = transcript
+            patch = extract_slots_from_text(transcript)
+            apply_state_patch(session_state.conversation_state, patch)
+
+            # Phase 14: Check for requirement changes during active conversation
+            from app.services.voice.state import detect_requirement_change
+            if detect_requirement_change(transcript, session_state.conversation_state):
+                session_state.conversation_state.invalidate_for_requirement_change()
+                operational_metrics.record_requirement_change()
+
+            # Determine next target & record in ledger if slot is targeted
+            next_target = get_next_question_target(session_state.conversation_state)
+            session_state.conversation_state.current_question = next_target
+            if next_target:
+                session_state.conversation_state.question_ledger.record_question_asked(
+                    next_target, session_state.conversation_state.turn_count
+                )
+
+            # Phase 4: Context Manager builds structured, bounded conversation context
+            conv_context = context_manager.build_context(
+                state=session_state.conversation_state,
+                recent_messages=messages,
+                current_user_utterance=transcript,
+            )
+
+            # Phase 8: AgentRuntime Request Envelope
+            active_goal = next_target
+            if not active_goal or (active_goal in ("qualification", "configuration", "budget", "location", "timeline") and session_state.conversation_state.stage == LeadStage.QUALIFIED):
+                from app.services.agent_runtime.orchestrator import detect_turn_goal
+                active_goal = detect_turn_goal(transcript, session_state.conversation_state, current_goal=session_state.conversation_state.goal)
+
+            req_meta = {
+                "phone": session_state.phone,
+                "call_sid": session_state.call_sid,
+            }
+            if session_state.conversation_state.selected_property_id:
+                req_meta["selected_property_id"] = session_state.conversation_state.selected_property_id
+                req_meta["property_id"] = session_state.conversation_state.selected_property_id
+
+
+            runtime_req = AgentRuntimeRequest(
+                session_id=session_state.stream_sid or "unknown",
+                turn_id=session_state.conversation_state.turn_count,
+                lead_id=session_state.lead_id,
+                user_utterance=transcript,
+                conversation_context=conv_context,
+                conversation_state=session_state.conversation_state,
+                current_goal=active_goal,
+                metadata=req_meta,
+            )
+
+            messages.append(HumanMessage(content=transcript))
+            print(f"[Caller] {transcript}")
+
+            # Phase 6: Persist user turn
+            user_entry = {
+                "role": "user",
+                "text": transcript,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+            session_state.transcript.append(user_entry)
+            if session_state.stream_sid:
+                session_state.track_background_task(
+                    asyncio.create_task(
+                        persistence.append_turn(
+                            session_state.stream_sid,
+                            "user",
+                            transcript,
+                        )
+                    )
+                )
+
+            llm_start_time = time.perf_counter()
+
+            first_llm_token_time: float | None = None
+            first_sentence_time: float | None = None
+            first_audio_sent_time: float | None = None
+
+            chunker = SentenceChunker(min_chunk_len=10, max_chunk_len=120)
+            full_response_parts: list[str] = []
+
+            async def playback_worker():
+                nonlocal first_audio_sent_time
+                seq = 0
+                try:
+                    while True:
+                        item = await playback_queue.get()
+                        if item is None:
+                            break
+
+                        item_seq, chunk_text, tts_task = item
+
+                        if not session_state.is_generation_current(gen_id):
+                            break
+
+                        audio = await tts_task
+                        session_state.active_tts_tasks.discard(tts_task)
+
+                        if not session_state.is_generation_current(gen_id):
+                            break
+
+                        if audio and session_state.stream_sid:
+                            if seq == 0:
+                                first_audio_sent_time = time.perf_counter()
+                                ttft_ms = (first_llm_token_time - llm_start_time) * 1000 if first_llm_token_time else 0.0
+                                ttfs_ms = (first_sentence_time - llm_start_time) * 1000 if first_sentence_time else 0.0
+                                ttfa_ms = (first_audio_sent_time - stt_final_time) * 1000
+                                session_state.latency_metrics = {
+                                    "ttft_ms": round(ttft_ms, 1),
+                                    "ttfs_ms": round(ttfs_ms, 1),
+                                    "ttfa_ms": round(ttfa_ms, 1),
+                                    "turn_count": session_state.conversation_state.turn_count,
+                                    "barge_in_count": session_state.barge_in_count,
+                                }
+                                log_voice_event("tts_first_audio", {
+                                    "session_id": session_state.stream_sid,
+                                    "call_sid": session_state.call_sid,
+                                    "turn_id": session_state.conversation_state.turn_count,
+                                    "ttfa_ms": round(ttfa_ms, 1),
+                                })
+                                print(
+                                    f"[Latency] TTFT: {ttft_ms:.1f}ms | "
+                                    f"TTF-Sentence: {ttfs_ms:.1f}ms | "
+                                    f"TTF-Audio: {ttfa_ms:.1f}ms"
+                                )
+
+                            session_state.assistant_is_speaking = True
+                            mark_name = f"reply_gen_{gen_id}_{seq}"
+                            pb_task = asyncio.create_task(
+                                play_audio(
+                                    ws, audio, session_state.stream_sid, mark_name, gen_id, session_state
+                                )
+                            )
+                            session_state.current_playback_task = pb_task
+                            await pb_task
+                            seq += 1
+
+                except asyncio.CancelledError:
+                    pass
+                finally:
+                    if session_state.is_generation_current(gen_id):
+                        session_state.assistant_is_speaking = False
+
+            playback_worker_task = asyncio.create_task(playback_worker())
+            seq_counter = 0
+
+            log_voice_event("llm_started", {
+                "session_id": session_state.stream_sid,
+                "call_sid": session_state.call_sid,
+                "turn_id": session_state.conversation_state.turn_count,
+            })
+
+            # Stream tokens incrementally from AgentRuntime (with timeout protection)
+            try:
+                async with asyncio.timeout(20.0):
+                    async for event in agent_runtime.run(runtime_req):
+                        if not session_state.is_generation_current(gen_id):
+                            break
+
+                        if event.type == AgentRuntimeEventType.FINAL:
+                            if event.payload and isinstance(event.payload, dict):
+                                if "handoff" in event.payload:
+                                    handoff = event.payload["handoff"]
+                                    to_agent = handoff.get("to_agent")
+                                    if to_agent:
+                                        session_state.conversation_state.goal = to_agent
+                                if "selected_property_id" in event.payload:
+                                    session_state.conversation_state.selected_property_id = event.payload["selected_property_id"]
+                                if event.payload.get("type") == "SITE_VISIT_BOOKED":
+                                    session_state.conversation_state.site_visit_status = "booked"
+                                    operational_metrics.record_booking()
+                                elif event.payload.get("type") == "SITE_VISIT_CANCELLED":
+                                    session_state.conversation_state.site_visit_status = "cancelled"
+                            continue
+
+                        if event.type == AgentRuntimeEventType.TRANSFER_REQUEST:
+                            session_state.conversation_state.goal = "human_escalation"
+                            operational_metrics.record_transfer_attempt()
+                            log_voice_event("transfer_requested", {
+                                "session_id": session_state.stream_sid,
+                                "call_sid": session_state.call_sid,
+                                "lead_id": session_state.lead_id,
+                                "payload": event.payload,
+                            })
+                            continue
+
+                        if event.type != AgentRuntimeEventType.TEXT_DELTA:
+                            continue
+
+                        token = event.text_delta
+                        if not token:
+                            continue
+
+                        if first_llm_token_time is None:
+                            first_llm_token_time = time.perf_counter()
+                            log_voice_event("llm_first_token", {
+                                "session_id": session_state.stream_sid,
+                                "call_sid": session_state.call_sid,
+                                "turn_id": session_state.conversation_state.turn_count,
+                                "ttft_ms": round((first_llm_token_time - llm_start_time) * 1000, 1),
+                            })
+
+                        full_response_parts.append(token)
+                        new_chunks = chunker.add_token(token)
+
+                        for chunk in new_chunks:
+                            if not chunk.strip():
+                                continue
+                            if first_sentence_time is None:
+                                first_sentence_time = time.perf_counter()
+
+                            tts_task = asyncio.create_task(tts(chunk))
+                            session_state.active_tts_tasks.add(tts_task)
+                            session_state.current_tts_task = tts_task
+                            await playback_queue.put((seq_counter, chunk, tts_task))
+                            seq_counter += 1
+            except TimeoutError:
+                log_voice_event("llm_timeout", {
+                    "session_id": session_state.stream_sid,
+                    "call_sid": session_state.call_sid,
+                    "turn_id": session_state.conversation_state.turn_count,
+                })
+
+            # Flush any remaining text at end of stream
+            if session_state.is_generation_current(gen_id):
+                for chunk in chunker.flush():
+                    if not chunk.strip():
+                        continue
+                    if first_sentence_time is None:
+                        first_sentence_time = time.perf_counter()
+
+                    tts_task = asyncio.create_task(tts(chunk))
+                    session_state.active_tts_tasks.add(tts_task)
+                    session_state.current_tts_task = tts_task
+                    await playback_queue.put((seq_counter, chunk, tts_task))
+                    seq_counter += 1
+
+                await playback_queue.put(None)
+                await playback_worker_task
+
+                full_reply = "".join(full_response_parts).strip()
+                if full_reply:
+                    messages.append(AIMessage(content=full_reply))
+                    session_state.conversation_state.last_assistant_response = full_reply
+                    session_state.conversation_state.turn_count += 1
+                    print(f"[NEXUS] {full_reply}")
+
+                    # Phase 6: Persist assistant turn and update intermediate qualification state
+                    asst_entry = {
+                        "role": "assistant",
+                        "text": full_reply,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    }
+                    session_state.transcript.append(asst_entry)
+                    if session_state.stream_sid:
+                        session_state.track_background_task(
+                            asyncio.create_task(
+                                persistence.append_turn(
+                                    session_state.stream_sid,
+                                    "assistant",
+                                    full_reply,
+                                )
+                            )
+                        )
+                        session_state.track_background_task(
+                            asyncio.create_task(
+                                persistence.update_call_state(
+                                    session_state.stream_sid,
+                                    session_state.conversation_state,
+                                )
+                            )
+                        )
+
+                        # Phase 7: Periodic background summarization (non-blocking)
+                        if (
+                            session_state.conversation_state.turn_count > 0
+                            and session_state.conversation_state.turn_count % memory_service.summary_interval_turns == 0
+                        ):
+                            session_state.track_background_task(
+                                asyncio.create_task(
+                                    memory_service.update_session_memory(
+                                        session_id=session_state.stream_sid,
+                                        state=session_state.conversation_state,
+                                        turns=list(session_state.transcript),
+                                        outcome="in_progress",
+                                        lead_id=session_state.lead_id,
+                                    )
+                                )
+                            )
+
+        except asyncio.CancelledError:
+            session_state.assistant_is_speaking = False
+            if playback_worker_task and not playback_worker_task.done():
+                playback_worker_task.cancel()
+        except Exception as e:
+            session_state.assistant_is_speaking = False
+            operational_metrics.record_llm_error()
+            print(f"[LLM/TTS streaming error] {e}")
+        finally:
+            for task in list(session_state.active_tts_tasks):
+                if not task.done():
+                    task.cancel()
+            session_state.active_tts_tasks.clear()
+
+    async def receiver():
+        try:
+            async for raw in ws.iter_text():
+                # Live pilot safeguard: Maximum call duration enforcement
+                if settings.estate360_live_call_pilot:
+                    elapsed = time.perf_counter() - call_start_time
+                    if elapsed > settings.estate360_max_pilot_call_duration_seconds:
+                        log_voice_event("pilot_call_max_duration_exceeded", {
+                            "session_id": session_state.stream_sid,
+                            "call_sid": session_state.call_sid,
+                            "elapsed": elapsed,
+                            "limit": settings.estate360_max_pilot_call_duration_seconds,
+                        })
+                        stop_event.set()
+                        break
+
+                msg = json.loads(raw)
+                event = msg.get("event")
+
+                if event == "start":
+                    session_state.stream_sid = msg["start"]["streamSid"]
+                    session_state.conversation_state.session_id = session_state.stream_sid
+                    log_voice_event("call_started", {
+                        "session_id": session_state.stream_sid,
+                        "call_sid": session_state.call_sid,
+                        "phone": session_state.phone,
+                        "lead_id": session_state.lead_id,
+                    })
+
+                    # Phase 6: Start durable call record
+                    session_state.track_background_task(
+                        asyncio.create_task(
+                            persistence.start_call(
+                                call_id=session_state.stream_sid,
+                                stream_sid=session_state.stream_sid,
+                                call_sid=session_state.call_sid,
+                                phone=session_state.phone,
+                                lead_id=session_state.lead_id,
+                            )
+                        )
+                    )
+
+                    # Phase 7: Cross-call memory - Load prior memory summary for returning caller
+                    async def init_session_memory():
+                        try:
+                            prior = await memory_service.load_prior_memory(
+                                lead_id=session_state.lead_id,
+                                phone=session_state.phone,
+                            )
+                            if prior:
+                                session_state.conversation_state.conversation_summary = prior
+                        except Exception as e:
+                            print(f"[Memory] Failed to load prior memory: {e}")
+
+                    session_state.track_background_task(asyncio.create_task(init_session_memory()))
+
+                    gen_id = session_state.current_generation_id
+                    session_state.current_generation_task = asyncio.create_task(
+                        deliver_disclosure(gen_id)
+                    )
+
+                elif event == "media":
+                    # Full-duplex: ALWAYS forward audio to Deepgram even while assistant speaks
+                    if dg_ws_holder[0]:
+                        chunk = base64.b64decode(msg["media"]["payload"])
+                        try:
+                            await dg_ws_holder[0].send(chunk)
+                        except Exception:
+                            pass
+
+                elif event == "mark":
+                    mark_name = msg.get("mark", {}).get("name", "")
+                    if f"gen_{session_state.current_generation_id}" in mark_name:
+                        session_state.assistant_is_speaking = False
+
+                elif event == "stop":
+                    stop_event.set()
+                    break
+
+        except Exception:
+            stop_event.set()
+
+    async def keepalive():
+        try:
+            while not stop_event.is_set():
+                await asyncio.sleep(5)
+                if dg_ws_holder[0]:
+                    try:
+                        await dg_ws_holder[0].send(json.dumps({"type": "KeepAlive"}))
+                    except Exception:
+                        break
+        except asyncio.CancelledError:
+            pass
+
+    async def transcriber():
+        dg_ws = dg_ws_holder[0]
+        try:
+            async for raw in dg_ws:
+                if stop_event.is_set():
+                    break
+                try:
+                    result = json.loads(raw)
+                except Exception:
+                    continue
+
+                alts = result.get("channel", {}).get("alternatives", [])
+                if not alts:
+                    continue
+
+                transcript = alts[0].get("transcript", "").strip()
+                is_final = result.get("is_final", False)
+
+                if not transcript:
+                    continue
+
+                # Barge-in: user began speaking while assistant is speaking
+                if session_state.assistant_is_speaking and is_meaningful_speech(transcript):
+                    print(f"[Barge-in] Interruption detected: {transcript!r}")
+                    session_state.request_interruption()
+                    operational_metrics.record_barge_in()
+                    log_voice_event("barge_in", {
+                        "session_id": session_state.stream_sid,
+                        "call_sid": session_state.call_sid,
+                        "barge_in_count": session_state.barge_in_count,
+                    })
+                    await session_state.send_clear(ws)
+
+                if not is_final:
+                    session_state.user_is_speaking = True
+                    continue
+
+                # Final transcript received for caller utterance
+                session_state.user_is_speaking = False
+                session_state.interruption_requested = False
+
+                if not is_meaningful_speech(transcript):
+                    continue
+
+                log_voice_event("stt_final", {
+                    "session_id": session_state.stream_sid,
+                    "call_sid": session_state.call_sid,
+                    "length": len(transcript),
+                })
+
+                session_state.current_generation_id += 1
+                gen_id = session_state.current_generation_id
+                stt_final_time = time.perf_counter()
+                session_state.current_generation_task = asyncio.create_task(
+                    process_turn(transcript, gen_id, stt_final_time)
+                )
+
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            operational_metrics.record_stt_error()
+            print(f"[Transcriber error] {e}")
+
+    call_error = False
+    try:
+        async with ws_connect(
+            DG_STT_URL,
+            additional_headers={"Authorization": f"Token {DEEPGRAM_API_KEY}"},
+        ) as dg_ws:
+            dg_ws_holder[0] = dg_ws
+            ka_task = asyncio.create_task(keepalive())
+            try:
+                await asyncio.gather(
+                    receiver(),
+                    transcriber(),
+                )
+            finally:
+                stop_event.set()
+                ka_task.cancel()
+                session_state.request_interruption()
+    except Exception as e:
+        call_error = True
+        operational_metrics.record_stt_error()
+        log_voice_event("call_error", {
+            "session_id": session_state.stream_sid,
+            "call_sid": session_state.call_sid,
+            "error": str(e),
+        })
+        print(f"[Deepgram connection error] {e}")
+    finally:
+        voice_call_limiter.release(str(session_id))
+        call_duration_s = round(time.perf_counter() - call_start_time, 2)
+        operational_metrics.record_call_end(str(session_id), duration=call_duration_s, success=not call_error)
+        session_state.latency_metrics["call_duration_s"] = call_duration_s
+        session_state.latency_metrics["barge_in_count"] = session_state.barge_in_count
+
+        # Phase 6: Finalize call record and lead synchronization
+        if session_state.stream_sid and not session_state.completed:
+            session_state.completed = True
+            missing = get_missing_slots(session_state.conversation_state)
+            if call_error:
+                outcome = CallOutcome.AGENT_ERROR
+            elif not missing:
+                outcome = CallOutcome.COMPLETED
+            else:
+                outcome = CallOutcome.CALLER_DISCONNECTED
+
+            # Phase 7: Final conversation summarization before completing the call
+            outcome_str = outcome.value if hasattr(outcome, "value") else str(outcome)
+            try:
+                await memory_service.update_session_memory(
+                    session_id=session_state.stream_sid,
+                    state=session_state.conversation_state,
+                    turns=list(session_state.transcript),
+                    outcome=outcome_str,
+                    lead_id=session_state.lead_id,
+                )
+            except Exception as e:
+                log_voice_event("memory_failure", {
+                    "session_id": session_state.stream_sid,
+                    "call_sid": session_state.call_sid,
+                    "error": str(e),
+                })
+                print(f"[Memory] Error in final call summarization: {e}")
+
+            try:
+                await persistence.complete_call(
+                    call_id=session_state.stream_sid,
+                    state=session_state.conversation_state,
+                    transcript=session_state.transcript,
+                    outcome=outcome,
+                    metrics=session_state.latency_metrics,
+                )
+            except Exception as e:
+                log_voice_event("mongo_failure", {
+                    "session_id": session_state.stream_sid,
+                    "call_sid": session_state.call_sid,
+                    "error": str(e),
+                })
+                print(f"[VoicePersistence] Error finalizing call: {e}")
+
+        # Deterministic session memory and background tasks cleanup
+        if session_state.stream_sid:
+            memory_service.cleanup_session(session_state.stream_sid)
+
+        session_state.cleanup_all_tasks()
+
+        log_voice_event("call_ended", {
+            "session_id": session_state.stream_sid,
+            "call_sid": session_state.call_sid,
+            "duration_s": call_duration_s,
+            "barge_in_count": session_state.barge_in_count,
+        })
+
+

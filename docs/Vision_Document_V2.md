@@ -528,7 +528,7 @@ All outbound voice actions dictated by the NBA engine are restricted to **9:00 A
 
 NEXUS operates on an **Event-Driven Architecture**. The central Agent Runtime listens for events, understands the state, selects the right specialized agent, requests actions via tools, and observes the result.
 
-`
+```
 [Event: LeadCreated]
         |
         ↓
@@ -556,7 +556,7 @@ NEXUS operates on an **Event-Driven Architecture**. The central Agent Runtime li
   NBA: Buyer interested → Dispatch Site Visit Agent (books calendar)
   NBA: Buyer hesitant → Dispatch Follow-up Agent (sends WhatsApp comparison)
   NBA: Buyer requested human → Escalate to Manager
-`
+```
 
 ---
 
@@ -599,7 +599,7 @@ NEXUS operates on an **Event-Driven Architecture**. The central Agent Runtime li
 
 NEXUS is built on an Event-Driven, Multi-Agent architecture governed by a central runtime.
 
-`
+```
 ┌─────────────────────────────────────────────────────────────┐
 │  L0 — EVENT BUS                                             │
 │  Emits meaningful business changes (LeadCreated, CallDone)  │
@@ -624,7 +624,7 @@ NEXUS is built on an Event-Driven, Multi-Agent architecture governed by a centra
 │  Agents do not act directly; they request L6 to execute:    │
 │  Email | WhatsApp (DLT) | Calendar | CRM | Telephony        │
 └─────────────────────────────────────────────────────────────┘
-`
+```
 
 ---
 

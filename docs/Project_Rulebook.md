@@ -18,7 +18,7 @@
 |---|---|
 | **1** | [What Is This Document?](#1-what-is-this-document) |
 | **2** | [Team Structure & Ownership](#2-team-structure--ownership) |
-| **3** | [Year-Long Timeline (4 Quarters)](#3-year-long-timeline-4-quarters) |
+| **3** | [Year-Long Timeline (4 Quarters)](#3-year-long-timelVine-4-quarters) |
 | 3.1 | [Q1 — Research & Design (Months 1–3)](#31-q1--research--design-months-13) |
 | 3.2 | [Q2 — Core Development (Months 4–6)](#32-q2--core-development-months-46) |
 | 3.3 | [Q3 — Integration & Testing (Months 7–9)](#33-q3--integration--testing-months-79) |
@@ -199,26 +199,28 @@ This is the core of this document. Every document listed below must be created *
 | ID | Document | Purpose (one line) | Phase | Status |
 |---|---|---|---|---|
 | D-00 | Vision Document | What problem we solve and what the product looks like | Requirements | ✅ Done |
-| D-01 | Product Requirements Document (PRD) | What features we build, in what priority | Requirements | ⬜ |
-| D-02 | Software Requirements Specification (SRS) | Formal, testable requirements — the engineering contract | Requirements | ⬜ |
-| D-03 | Use Case & User Story Document | Every user interaction, step by step | Requirements | ⬜ |
-| D-04 | System Architecture Document (HLD) | Technical blueprint — services, data flows, tech stack decisions | Design | ⬜ |
-| D-05 | Database Design Document | Every entity, field, relationship, and index | Design | ⬜ |
-| D-06 | API Specification | Every API endpoint — the frontend-backend contract | Design | ⬜ |
-| D-07 | Agent Architecture Document | How the AI agent thinks, acts, remembers, and is governed | Design | ⬜ |
-| D-08 | UI/UX Design Document | Every screen, every user flow, every component | Design | ⬜ |
-| D-09 | Infrastructure & DevOps Document | How we deploy, monitor, and operate the system | Readiness | ⬜ |
-| D-10 | Security & Compliance Document | Authentication, authorization, data protection, regulatory compliance | Readiness | ⬜ |
-| D-11 | Testing Strategy Document | How every layer of the system is tested | Readiness | ⬜ |
-| D-12 | Integration Specification | Every external system integration in full detail | Readiness | ⬜ |
-| D-13 | Project Plan & Sprint Roadmap | Sprint-by-sprint breakdown with milestones | Management | ⬜ |
-| D-14 | Risk Register | Everything that could go wrong and how we mitigate it | Management | ⬜ |
+| D-01 | Product Requirements Document (PRD) | What features we build, in what priority | Requirements | ✅ Done |
+| D-02 | Software Requirements Specification (SRS) | Formal, testable requirements — the engineering contract | Requirements | ✅ Done |
+| D-03 | Use Case & User Story Document | Every user interaction, step by step | Requirements | ✅ Done |
+| D-04 | System Architecture Document (HLD) | Technical blueprint — services, data flows, tech stack decisions | Design | ✅ Done |
+| D-05 | Database Design Document | Every entity, field, relationship, and index | Design | ✅ Done |
+| D-06 | API Specification | Every API endpoint — the frontend-backend contract | Design | ✅ Done |
+| D-07 | Agent Architecture Document | How the AI agent thinks, acts, remembers, and is governed | Design | ✅ Done |
+| D-08 | UI/UX Design Document | Every screen, every user flow, every component | Design | ✅ Done |
+| D-09 | Infrastructure & DevOps Document | How we deploy, monitor, and operate the system | Readiness | ✅ Done |
+| D-10 | Security & Compliance Document | Authentication, authorization, data protection, regulatory compliance | Readiness | ✅ Done |
+| D-11 | Testing Strategy Document | How every layer of the system is tested | Readiness | ✅ Done |
+| D-12 | Integration Specification | Every external system integration in full detail | Readiness | ✅ Done |
+| D-13 | Project Plan & Sprint Roadmap | Sprint-by-sprint breakdown with milestones | Management | ✅ Done |
+| D-14 | Risk Register | Everything that could go wrong and how we mitigate it | Management | ✅ Done |
 | D-15 | Project Rulebook | How the team works (this document) | Management | ✅ Done |
-| D-16 | Research Paper | Academic paper for conference submission | Academic (Q4) | ⬜ |
-| D-17 | Final Project Report | Complete project documentation for institute submission | Academic (Q4) | ⬜ |
+| D-16 | Research Paper | Academic paper for conference submission | Academic (Q4) | ⬜ (deferred — written after system is built and tested) |
+| D-17 | Final Project Report | Complete project documentation for institute submission | Academic (Q4) | ⬜ (deferred — written after system is built and tested) |
 
 **All documents are stored in:** `docs/` folder at the project root.
 **Naming format:** `<Title>_V<version>.md` — e.g., `SRS_V1.md`, `Database_Design_V2.md`
+
+**v1.0 filenames actually used:** `PRD_V1.md`, `SRS_V1.md`, `Use_Cases_V1.md`, `System_Architecture_V1.md`, `Database_Design_V1.md`, `API_Specification_V1.md`, `Agent_Architecture_V1.md`, `UIUX_Design_V1.md`, `Infrastructure_DevOps_V1.md`, `Security_Compliance_V1.md`, `Testing_Strategy_V1.md`, `Integration_Specification_V1.md`, `Project_Plan_V1.md`, `Risk_Register_V1.md`.
 
 ---
 
