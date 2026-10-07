@@ -300,6 +300,8 @@ When the buyer agrees to the quotation, click **Mark approved by buyer** on the 
 
 ### Step 5 — Booking
 
+**Automatic (recommended).** Once the buyer approves the quotation the system sends them a booking form — see [Bookings, end to end](#bookings-end-to-end). **By hand:**
+
 The **Booking** section appears once the deal is at **Quotation Approved**. Choose a **Payment plan type** (Down Payment / CLP / Flexi), enter the amount paid and optionally the first balance installment, then **Create booking** → **Booked**; the unit is marked unavailable.
 
 - **Confirm dispatch** — the mandatory human sign-off (FR-PAY-007) before the booking is treated as finalized.
@@ -316,6 +318,15 @@ The **Actions** row (under the stage stepper) offers:
 - **Mark as lost** — closes the lead and its deal (asks you to confirm; this can't be undone).
 
 A lead that is Won or Lost has no further actions.
+
+### When a lead goes quiet early on
+
+With **Autonomy on**, a lead that sits at **New**, **Contact Attempted** or **Contacted** with no activity (1 day for New, 2 otherwise) is sent a message with a short private form: *where are you in your search, what type of home, budget range, preferred location*. You don't need to do anything.
+
+- **They fill it in** → their preferences appear on the lead page and the stage moves on its own: enough detail makes them **Qualified** (with a Deal and matching homes); less makes them **Contacted**; *not interested* makes them **Nurturing**.
+- **They don't** → the request is re-sent twice more, two days apart; if there is still no answer the lead is **moved to Nurturing automatically** and the follow-up process below takes over. The stage history says *EngagementAgent*.
+- A **Qualified** lead with no preferences gets the same request; if ignored, the **Inbox** asks you what to do. A Qualified lead whose preferences match nothing in inventory for a week also appears in the Inbox.
+- A deal with no activity for a week shows a **Stalled** tag next to the stage on the lead page; it clears itself when something happens.
 
 ### Following up a Nurturing lead
 
@@ -416,6 +427,19 @@ With **Autonomy on**, a quotation goes through these steps. You do only the two 
 
 A revised quotation replaces the old one the moment you confirm it; the old link then shows "no longer open".
 
+### Bookings, end to end
+
+With **Autonomy on**, after a buyer approves their quotation:
+
+1. **The booking form.** The lead receives a private link showing the total, the booking amount (10%) and three payment plans. They pick a plan, enter the reference of their booking-amount payment, tick the acknowledgement and submit. (Payments are simulated — nothing is charged.)
+2. **You — confirm the booking.** An Inbox item (and a **Booking** panel on the lead page) shows the plan, the amounts, the payment reference and the full schedule. **Confirm booking** creates the booking and checks off the booking-amount payment; **Cancel — I'll handle it** takes the deal over.
+3. **Sent automatically.** The lead moves to **Booked**, the unit is marked booked, and the lead receives the confirmation and payment schedule on WhatsApp and email.
+4. **Reminders.** 7 days before each instalment and on the due date, the lead is reminded with an *“I've paid”* link.
+5. **You — verify payments.** When the lead reports a payment, an Inbox item asks you to check it against your records: **Verified** records it; **Can't verify** asks the lead to try again.
+6. **Overdue and finish.** A payment that stays unpaid after its reminders appears in your Inbox once. When everything is paid, the Inbox asks whether to mark the lead **Won**.
+
+Bookings you create by hand are not touched by this.
+
 - Actions appear directly on eligible cards, each behind a confirmation dialog:
   - **Approve** — a manager's sign-off on a discount above the threshold; sending follows automatically.
   - **Dispatch** — re-send a quotation.
@@ -481,6 +505,8 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | **Communication timeline** | The list of every conversation with a lead, with its transcript and outcome. |
 | **Site head's review** | The one human step in the visit flow: how the visit went, which flat the lead liked, and notes. It triggers the lead's feedback form and, with that feedback, the decision. |
 | **Visit summary** | A short written account of a completed visit, built from both reviews; stored on the visit and used as context for later messages. |
+| **Booking amount** | The first payment that secures the booking — 10% of the quoted total by default. The lead reports it on the booking form; confirming the booking verifies it. |
+| **Payment plan** | How the balance is paid: down payment (one instalment), construction-linked (four stages) or flexi (two). These are generic templates, not a real construction schedule. |
 | **Quotation PDF** | The one-page quotation the system generates for you to review; it is what the lead receives. Amounts print as "Rs." and taxes are estimates. |
 | **Awaiting confirmation** | A quotation the system drafted that no person has confirmed yet. Nothing reaches the lead until you do. |
 | **Autonomy** | The switch that lets the system act on its own (send invitations and follow-ups, match properties, send reminders, decide visits). Off by default; found on the Inbox page. |
@@ -515,6 +541,9 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | The agent doesn't reply and shows an error | The AI model couldn't be reached (rate limit, wrong or missing API key, or a model name the provider no longer offers). Your message is kept — resend it. The administrator should check the `ESTATE360_GROQ_*` / `ESTATE360_OPENROUTER_*` settings in `backend/.env`. |
 | "Draft follow-up" is missing, or the Follow-ups panel says it can't contact the lead | The lead isn't in Nurturing, it has no consent on any channel, a draft is already waiting, a sent follow-up still needs its response recorded, or all 3 follow-ups are used up. The panel's first line says which. |
 | "I sent this" is refused | Governance blocked it — the lead withdrew consent after the draft was made, or it's a call outside 09:00–21:00 IST. The reason is shown; the draft stays unsent. |
+| The buyer approved but no booking form went out | The lead needs WhatsApp or email consent (and an address if only email), the deal must not be paused (*I'll handle it* / *Cancel*), and no Inbox item about this booking may be open. Check Autonomy is on. |
+| I confirmed the booking but the lead got no message | They have no consented channel — see *Messages sent* on the lead page. The booking itself is created either way. |
+| Payment reminders aren't going out | Reminders only apply to bookings the system created (not hand-made ones), for instalments due within 7 days that haven't been reported. |
 | A lead finished a good visit but no quotation was drafted | The visit must have been rated **positive** (a lukewarm or disagreeing visit waits for your decision in the Inbox), the lead needs WhatsApp or email consent (and an address if only email), no quotation may already exist, and the deal must not be paused (you chose *I'll handle it* or *Cancel*). |
 | The quotation is confirmed but the lead hasn't received it | A deal over ₹1 Cr waits for a manager — look for *High-value deal* in the Inbox. Or the lead has no consented channel (*Can't send … the quotation* in the Inbox). Check *Messages sent* on the lead page. |
 | "No PDF" on a quotation | Only quotations the system drafted have a PDF; ones made by hand don't. |
@@ -522,6 +551,8 @@ Every governance decision ever logged, filterable by **decision** (Allowed/Block
 | A Qualified lead isn't being offered site-visit times | It needs a shortlisted flat on its deal (save Preferences so Property Matching attaches one), consent on WhatsApp or email (and an email address if only email), and free slots in the next 7 days. Also check Autonomy is on and no Inbox item is waiting about this lead. |
 | "That time was just taken" | Another visit got the slot first. New options are sent automatically. |
 | I can't save a site head's review | The visit may already be reviewed or completed, or it was marked a no-show — reschedule it first. |
+| A quiet New lead isn't being nudged | It needs WhatsApp or email consent (and an address if only email), must not be in an active AI conversation, and must have been idle for 1 day (New) or 2 days. Autonomy must be on. |
+| A lead moved to Nurturing by itself | It ignored 3 requests to share what it's looking for. The stage history shows *EngagementAgent* as the cause; the follow-up agent now takes over. |
 | Nothing happens automatically | **Autonomy** is off (the default) — turn it on from the Inbox page, or use **Run now** for a single pass. Also check the lead is actually in a state the system acts on (e.g. a Nurturing lead whose follow-up is due, with consent and an address for the channel). |
 | "Messages sent" shows *Simulated* | No SMTP server is configured (email) or WhatsApp isn't integrated (always simulated). The message was recorded but not delivered. |
 | A message shows *Blocked* | Governance refused it — the reason is shown (no consent, unregistered WhatsApp template, or no email address on the lead). |

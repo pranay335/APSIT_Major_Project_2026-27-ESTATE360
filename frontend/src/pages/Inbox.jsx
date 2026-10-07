@@ -24,6 +24,14 @@ const ACTION_LABELS = {
   quotation_delivered: "quotations forwarded",
   quotation_chased: "quotation reminders sent",
   quotation_escalated: "quotation items escalated",
+  engagement_nudged: "details requests sent",
+  engagement_renudged: "details requests re-sent",
+  engagement_nurtured: "silent leads moved to Nurturing",
+  engagement_escalated: "lead items escalated",
+  booking_form_sent: "booking forms sent",
+  booking_form_resent: "booking forms re-sent",
+  booking_reminded: "payment reminders sent",
+  booking_escalated: "booking items escalated",
 };
 
 function describeActions(actions) {

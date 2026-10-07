@@ -1,5 +1,6 @@
 """Booking & Payment endpoints — API_Specification_V1.md §10,
 FR-PAY-001 through FR-PAY-007."""
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -27,6 +28,63 @@ from app.services.booking.service import (
 )
 
 router = APIRouter()
+
+
+@router.get("/requests")
+async def get_booking_requests(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Booking requests the agent has opened for a lead (newest first), with the proposed schedule."""
+    from datetime import datetime, timezone
+
+    from app.core.config import settings
+    from app.services.booking_agent.plans import PLAN_LABELS
+    from app.services.booking_agent.service import schedule_for
+
+    out = []
+    async for r in db.booking_requests.find({"lead_id": ObjectId(lead_id)}).sort("created_at", -1):
+        quote = await db.quotations.find_one({"_id": r["quotation_id"]}) or {}
+        item = {
+            "id": str(r["_id"]), "status": r["status"], "plan": r.get("plan"),
+            "plan_label": PLAN_LABELS.get(r.get("plan")), "sends": r["sends"], "total": quote.get("total_amount"),
+            "booking_id": str(r["booking_id"]) if r.get("booking_id") else None, "payment_ref": r.get("payment_ref"),
+            "schedule": [], "booking_amount": None,
+            "escalation_id": None,
+        }
+        if r.get("plan") and quote:
+            amount, rows = schedule_for(r, quote["total_amount"], datetime.now(timezone.utc).date())
+            item["booking_amount"] = amount
+            item["schedule"] = [{"label": x["trigger_event"], "amount": x["amount_due"], "due_date": x["due_date"].isoformat()} for x in rows]
+        esc = await db.escalations.find_one({"type": "booking_confirm", "ref_id": str(r["_id"]), "status": "open"})
+        item["escalation_id"] = str(esc["_id"]) if esc else None
+        out.append(item)
+    return out
+
+
+async def _decide_request(db, request_id: str, decision: str, actor: str):
+    """Confirm / cancel through the matching Inbox item, so the two never disagree."""
+    from app.services.booking_agent import resolvers  # noqa: F401
+    from app.services.booking_agent.service import BookingAgentError, cancel_request, confirm_booking
+    from app.services.inbox.service import EscalationClosedError, EscalationNotFoundError, resolve
+
+    esc = await db.escalations.find_one({"type": "booking_confirm", "ref_id": request_id, "status": "open"})
+    try:
+        if esc:
+            return {"result": (await resolve(db, str(esc["_id"]), decision, actor=actor)).resolution}
+        if decision == "confirm":
+            return {"result": await confirm_booking(db, request_id, actor)}
+        await cancel_request(db, request_id)
+        return {"result": "Cancelled."}
+    except (BookingAgentError, EscalationClosedError, EscalationNotFoundError) as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "invalid_state", "message": str(e)}})
+
+
+@router.post("/requests/{request_id}/confirm")
+async def post_confirm_request(request_id: str, payload: ConfirmDispatch, db: AsyncIOMotorDatabase = Depends(get_db)):
+    return await _decide_request(db, request_id, "confirm", payload.confirmed_by)
+
+
+@router.post("/requests/{request_id}/cancel")
+async def post_cancel_request(request_id: str, payload: ConfirmDispatch, db: AsyncIOMotorDatabase = Depends(get_db)):
+    return await _decide_request(db, request_id, "cancel", payload.confirmed_by)
 
 
 @router.post("", response_model=BookingOut, status_code=201)

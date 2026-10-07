@@ -25,4 +25,7 @@ MOCK_DLT_TEMPLATE_REGISTRY: set[str] = {
     "visit_feedback_request_v1",
     "quotation_sent_v1",
     "quotation_update_v1",
+    "booking_form_v1",
+    "booking_confirmation_v1",
+    "details_request_v1",
 }

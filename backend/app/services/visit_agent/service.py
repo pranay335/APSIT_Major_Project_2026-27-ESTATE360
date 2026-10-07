@@ -18,6 +18,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
+from app.services.cadence import MAX_ATTEMPTS, RESEND_AFTER_DAYS
 from app.services.channels.schemas import MessageChannel
 from app.services.channels.service import (
     ChannelBlockedError,
@@ -45,8 +46,8 @@ from app.services.visit_agent.evaluation import evaluate_reviews
 from app.services.visit_agent.slots import generate_slots, label, pick_slots
 
 AGENT = "VisitAgent"
-MAX_INVITATIONS = 3          # invitation emails before a person is asked
-INVITE_RESEND_DAYS = 2
+MAX_INVITATIONS = MAX_ATTEMPTS          # invitations before a person is asked
+INVITE_RESEND_DAYS = RESEND_AFTER_DAYS
 FEEDBACK_REMINDER_DAYS = 1
 FEEDBACK_WAIT_DAYS = 2       # then decide on the site head's review alone
 OVERDUE_HOURS = 2            # visit time passed with no review → ask a person

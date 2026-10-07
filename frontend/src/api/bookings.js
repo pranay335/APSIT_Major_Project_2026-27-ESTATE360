@@ -32,3 +32,21 @@ export async function recordPayment(bookingId, installmentId, { paidAmount, rece
   });
   return data;
 }
+
+// The booking the agent is arranging for a lead (form sent → submitted → confirmed).
+export async function listBookingRequests(leadId) {
+  const { data } = await apiClient.get("/bookings/requests", { params: { lead_id: leadId } });
+  return data;
+}
+
+// A person confirms the booking: it is created, the booking-amount payment is verified,
+// and the confirmation + schedule are sent to the lead automatically.
+export async function confirmBookingRequest(requestId, confirmedBy = "Manual") {
+  const { data } = await apiClient.post(`/bookings/requests/${requestId}/confirm`, { confirmed_by: confirmedBy });
+  return data;
+}
+
+export async function cancelBookingRequest(requestId, confirmedBy = "Manual") {
+  const { data } = await apiClient.post(`/bookings/requests/${requestId}/cancel`, { confirmed_by: confirmedBy });
+  return data;
+}

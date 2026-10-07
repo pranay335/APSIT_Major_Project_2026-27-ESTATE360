@@ -17,6 +17,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
+from app.services.cadence import MAX_ATTEMPTS, RESEND_AFTER_DAYS
 from app.services.channels.schemas import Attachment, MessageChannel
 from app.services.channels.service import ChannelBlockedError, ChannelSendError, send_message
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
@@ -37,10 +38,10 @@ from app.services.quotation.service import (
 
 AGENT = "QuotationAgent"
 MAX_REVISIONS = 3            # revised quotations after the first
-CHASE_AFTER_DAYS = 2
-MAX_CHASES = 3
-UNIT_REQUEST_RESEND_DAYS = 2
-MAX_UNIT_REQUESTS = 3
+CHASE_AFTER_DAYS = RESEND_AFTER_DAYS
+MAX_CHASES = MAX_ATTEMPTS
+UNIT_REQUEST_RESEND_DAYS = RESEND_AFTER_DAYS
+MAX_UNIT_REQUESTS = MAX_ATTEMPTS
 AUTO_DELIVER_WINDOW_DAYS = 3  # a hand-made quotation is forwarded only if it was sent this recently
 
 T_SENT = "quotation_sent_v1"
