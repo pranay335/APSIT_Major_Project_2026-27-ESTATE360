@@ -48,6 +48,7 @@ import NextActionPanel from "../components/lead/NextActionPanel";
 import FollowUpPanel from "../components/lead/FollowUpPanel";
 import OutboxPanel from "../components/lead/OutboxPanel";
 import SiteVisitPanel from "../components/lead/SiteVisitPanel";
+import BookingAgentPanel from "../components/lead/BookingAgentPanel";
 import DecisionBadge from "../components/DecisionBadge";
 import PageHeader from "../components/ui/PageHeader";
 import Avatar from "../components/ui/Avatar";
@@ -545,6 +546,7 @@ export default function LeadDetail() {
                 <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight text-gray-900 truncate">{lead.name}</h1>
                 <StatusBadge stage={stage} />
                 {lead.deduplicated && <span className="pill-violet">Deduplicated</span>}
+                {deal?.stalled_since && <span className="pill-warning" title="No activity for a week">Stalled {formatRelativeTime(deal.stalled_since)}</span>}
               </div>
               <p className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-neutral">
                 <span className="flex items-center gap-1.5 tabular-nums">
@@ -703,6 +705,21 @@ export default function LeadDetail() {
                 leadId={leadId}
                 dealUnitIds={deal.units_of_interest ?? []}
                 refreshKey={`${stage}|${deal.stage}|${followUpKey}|${aiReloadKey}|${lead.updated_at}`}
+                onChanged={async () => {
+                  setLead(await getLead(leadId));
+                  reloadDeal();
+                  reloadAuditLog();
+                  setFollowUpKey((k) => k + 1);
+                }}
+              />
+            </Panel>
+          )}
+
+          {deal && (
+            <Panel id="booking-agent" icon={BadgeIndianRupee} title="Booking" subtitle="After the buyer approves a quotation the system sends a booking form; you confirm the booking, and payment reminders then go out automatically">
+              <BookingAgentPanel
+                leadId={leadId}
+                refreshKey={`${stage}|${deal.stage}|${followUpKey}|${lead.updated_at}`}
                 onChanged={async () => {
                   setLead(await getLead(leadId));
                   reloadDeal();

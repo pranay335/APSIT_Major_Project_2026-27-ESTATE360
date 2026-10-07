@@ -79,6 +79,9 @@ class Settings(BaseSettings):
     estate360_quotation_discount_step_pct: float = 1.0
     estate360_quotation_validity_days: int = 14
 
+    # Booking: the share of the quoted total taken as the booking amount.
+    estate360_booking_amount_pct: float = 10.0
+
     # Autonomy / scheduler. The kill switch lives in the database and is toggled from
     # the Inbox page; this is only its starting value. Interval 0 disables the loop.
     estate360_autonomy_enabled_default: bool = False

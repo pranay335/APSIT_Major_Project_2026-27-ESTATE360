@@ -20,6 +20,8 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 - [Autonomy foundation](#autonomy-foundation)
 - [Site-visit automation](#site-visit-automation)
 - [Quotation automation](#quotation-automation)
+- [Booking automation](#booking-automation)
+- [Stall handling](#stall-handling)
 - [Architecture](#architecture)
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
@@ -36,7 +38,7 @@ Estate360 runs the real-estate sales pipeline — **Campaign → Lead → Qualif
 
 ## What's actually implemented
 
-This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **558 tests across 50 files**.
+This repo is deliberately honest about scope — nothing below is aspirational; it's what runs today, backed by a backend test suite of **585 tests across 52 files**.
 
 | Module | Status |
 |---|---|
@@ -56,13 +58,14 @@ This repo is deliberately honest about scope — nothing below is aspirational; 
 | **Site-visit automation (Phase B)** — offers the lead real time slots, books their choice, reminds them, collects the site head's review and the lead's feedback, reads both together, and completes the visit with a summary | ✅ See [Site-visit automation](#site-visit-automation) |
 | Quotations (versioning, discount-approval gate, dispatch, **buyer approval**) | ✅ Full — manual creation remains |
 | **Quotation automation (Phase C)** — drafts a quotation with a PDF after a good visit, waits for a person to confirm it, forwards it to the lead on WhatsApp and email, and handles their approval, change requests and silence | ✅ See [Quotation automation](#quotation-automation) |
-| Bookings (payment schedule, installments, human dispatch-confirmation gate) | ✅ Full |
+| Bookings (payment schedule, installments, human dispatch-confirmation gate) | ✅ Full — manual creation remains |
+| **Booking automation (Phase D)** — sends the booking form after the buyer approves, creates the booking once a person confirms it, forwards the confirmation, then runs payment reminders, reported-payment verification and completion | ✅ See [Booking automation](#booking-automation) |
 | **AI Qualification conversation (the "Conversation Brain")** — an LLM-driven text conversation that qualifies a lead, extracts their preferences, and moves the stage on the outcome | ✅ Full as a text channel — see [AI conversation](#ai-conversation-the-conversation-brain) |
 | Preference extraction | ✅ Done inside the conversation (configuration, budget, location, timeline) — not yet from a lead's original free-text inquiry |
 | Communication timeline (every conversation, with transcript, outcome and stage change) | ✅ On the Lead page |
 | **Orchestrator** — the central agent that picks one next action per lead and routes it to a specialist | ✅ Shown as the **Next action** card on the Lead page — see [Multi-agent architecture](#multi-agent-architecture) |
 | **Autonomy foundation (Phase A)** — scheduler with a kill switch, escalation **Inbox**, secure **lead portal** links, a governed **channel layer** (email via SMTP, simulated WhatsApp), consent on by default | ✅ See [Autonomy foundation](#autonomy-foundation). Plan and status: [`docs/AUTONOMY_PLAN.md`](docs/AUTONOMY_PLAN.md) |
-| Booking automation, follow-ups at every stage | ⏳ Planned — Phases D–E in the autonomy plan |
+| **Stall handling (Phase E)** — a details request for quiet early-stage leads (with automatic Nurturing), escalations for Qualified leads that can't progress, stalled-deal tracking, one shared chase cadence | ✅ See [Stall handling](#stall-handling) |
 | Voice calls (telephony, speech-to-text, text-to-speech) | ⏳ Being built separately on another branch — the brain is channel-agnostic so it can plug in |
 | **Follow-up / Nurture Agent** — re-engages Nurturing leads on a cadence, on a consented channel, with an LLM-drafted message | ✅ Sends automatically when autonomy is on (otherwise drafts a person sends); see [Follow-up agent](#follow-up--nurture-agent) |
 | Old "Run Qualification Agent (mock)" button and the auto-run on lead creation | ⚠️ Still the simulated step-by-step version (kept for now); governance on it is real |
@@ -283,6 +286,37 @@ Phase C of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/quotation_a
 
 A quotation made by hand in the Deal panel still works; if it was sent in the last 3 days and never forwarded, the agent forwards it automatically (older ones are left alone).
 
+## Booking automation
+
+Phase D of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/booking_agent/`). It takes a lead from **Quotation Approved** to **Booked** and through the payments. No LLM — it is all money. **A person confirms every booking**, and once they do, the confirmation is sent automatically.
+
+| Step | What happens | Who |
+|---|---|---|
+| **1. Form** | When the buyer has approved a quotation, the lead gets the booking details and a secure form: the **total**, the **booking amount** (10% by default), a **payment plan** (Down payment / Construction-linked / Flexi), the **reference of their booking-amount payment**, and an acknowledgement. Re-sent every 2 days up to 3 times, then the Inbox (*send again / I'll handle it / Nurturing / Lost*). | Automatic → lead |
+| **2. Confirm** | Submitting creates an Inbox item *Confirm booking for …* showing the plan, the amounts, the payment reference and the whole schedule. **Confirming also verifies that payment.** *Cancel* pauses the agent for that deal. The same buttons are on the lead page. | **Person** |
+| **3. Book + forward** | Confirming creates the booking (the lead moves to **Booked**, the unit to **Booked**), records the booking amount as paid, builds the installment schedule from the plan, runs the existing human dispatch confirmation (audited), and **sends the confirmation and payment schedule** on WhatsApp and email. | Automatic |
+| **4. Remind** | For bookings made this way: a reminder 7 days before each instalment and another on the due date, each with a secure **“I've paid”** link. | Automatic |
+| **5. Verify** | The lead reports the amount and reference on the link; an Inbox item *Verify … payment* appears. *Verified* records the payment and thanks the lead; *Can't verify* clears the report and asks them to check and report again. | **Person** |
+| **6. Overdue** | An instalment still unpaid and unreported a day after its due-date reminder raises one Inbox item (*send another reminder / I'll follow up*). | Automatic → person |
+| **7. Close** | When every instalment is recorded, the Inbox asks whether to mark the lead **Won**. | **Person** |
+
+Bookings made by hand in the Deal panel are left alone — no reminders, no escalations. Payment plans are **generic templates** (`booking_agent/plans.py`); the booking percentage is `ESTATE360_BOOKING_AMOUNT_PCT`.
+
+## Stall handling
+
+Phase E of the [autonomy plan](docs/AUTONOMY_PLAN.md). Every waiting-for-the-lead loop now follows **one shared cadence** (`app/services/cadence.py`): nudge, wait **2 days**, nudge again, and after **3 attempts** hand over — to a person, or (for early stages) to Nurturing. Visit invitations, "which flat?" questions, sent quotations, booking forms and the new early-stage request all use it; the Nurturing follow-up agent keeps its own longer cadence.
+
+| Where a lead gets stuck | What happens |
+|---|---|
+| **New / Contact Attempted / Contacted**, no activity for 1 day (New) or 2 days | The lead gets a message with a secure **“what are you looking for?” form** (type of home, budget range, location, and whether they're looking now, exploring, or not interested). It stands in for a call while there is no voice channel. |
+| …they answer | The same outcome rules as the AI conversation: preferences are saved; a configuration plus a budget or location → **Qualified**, a **Deal** is created and matching units attached; a partial answer → **Contacted**; "not interested" → **Nurturing**. |
+| …they don't answer | Re-sent 2 days apart, 3 times in all, then the lead is **moved to Nurturing automatically** (reason recorded as the *EngagementAgent*), and the Follow-up agent takes over. |
+| **Qualified** with no preferences and no shortlist | The same request; if ignored 3 times the **Inbox** asks (*ask again / I'll handle it / Nurturing / Lost*). |
+| **Qualified** with preferences but nothing in inventory fits for 7+ days | One Inbox item (*keep waiting / I'll handle it / Nurturing*). The matching step still re-checks every run, so adding inventory fixes it. |
+| **Any open deal** with no activity for 7 days | The deal is marked **stalled** (`deals.stalled_since`, shown as a *Stalled* tag on the lead page and returned by the existing stalled-deals query) and cleared when activity resumes. Quiet bookkeeping — not an action. |
+
+A lead already in an AI conversation, with no consented channel, or with an Inbox item open about it is skipped. No LLM — fixed text and rules.
+
 ## Architecture
 
 Per `System_Architecture_V1.md` §8, logically-separate services are packaged as **one FastAPI process** with internal module boundaries under `app/services/`, rather than fully isolated microservices — appropriate at academic scale while keeping the service seams visible in code.
@@ -347,11 +381,14 @@ APSIT_Major_Project_2026-27/
 │   │   │   ├── inbox/          # escalation inbox + resolvers
 │   │   │   ├── scheduler/      # autonomy engine (tick, kill switch, loop)
 │   │   │   ├── visit_agent/    # slots, evaluation, invitations, reviews, portal purposes, resolvers
+│   │   │   ├── engagement_agent/ # early-stage details request, Qualified-lead escalations
+│   │   │   ├── cadence.py       # the shared chase cadence (2 days, 3 attempts)
+│   │   │   ├── booking_agent/  # plan templates, form, confirmation, forwarding, payment reminders/verification, portal purposes, resolvers
 │   │   │   ├── quotation_agent/ # drafting, confirmation, forwarding, responses, revisions, chasing; quotation/pdf.py builds the PDF
 │   │   │   ├── agent_runtime/  knowledge/   # simulated qualification agent, matching, inventory
 │   │   │   └── cp/ crm/ analytics/ scheduler/ voice/   # scaffolded, unrouted
 │   │   └── main.py            # app + healthz + startup stage migration
-│   └── tests/                 # 50 files, 558 tests
+│   └── tests/                 # 52 files, 585 tests
 ├── frontend/
 │   └── src/
 │       ├── api/                # one axios wrapper per backend resource
@@ -446,6 +483,7 @@ All settings are environment variables prefixed `ESTATE360_`, loaded from `backe
 | `ESTATE360_VISIT_DAYS_AHEAD` / `_MIN_NOTICE_HOURS` / `_CAPACITY_PER_SLOT` / `_DAYS_OFF` | `7` / `4` / `1` / `6` | No — how far ahead to offer, minimum notice, visits per slot, and days off (Mon=0 … Sun=6; default Sunday) |
 | `ESTATE360_QUOTATION_GST_PCT` / `_REGISTRATION_PCT` / `_PARKING` / `_AMENITY` | `5` / `1` / `0` / `0` | No — **demo defaults** for the charges on agent-drafted quotations (percentages of the discounted price; parking/amenity are flat amounts). Set your firm's real figures |
 | `ESTATE360_QUOTATION_MAX_AUTO_DISCOUNT_PCT` / `_DISCOUNT_STEP_PCT` / `_VALIDITY_DAYS` | `5` / `1` / `14` | No — the largest discount the system offers on its own, the step added when a lead asks for a better price, and how long a quotation stays valid |
+| `ESTATE360_BOOKING_AMOUNT_PCT` | `10` | No — share of the quoted total taken as the booking amount |
 | `ESTATE360_AUTONOMY_ENABLED_DEFAULT` | `false` | No — starting value of the kill switch (it is then toggled from the Inbox page and stored in the database) |
 | `ESTATE360_SCHEDULER_INTERVAL_SECONDS` | `60` | No — `0` disables the background loop |
 | `ESTATE360_SCHEDULER_MAX_ACTIONS_PER_TICK` | `25` | No |
@@ -461,7 +499,7 @@ cd backend
 pytest
 ```
 
-558 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, the qualification agent, the AI conversation brain (with a scripted fake LLM — no network), explainable scoring, the orchestrator, the follow-up agent, the autonomy foundation (channel layer, lead portal, inbox, scheduler), the site-visit automation, and the quotation automation. Tests run against `mongomock`, so no live MongoDB is required.
+585 tests across campaigns (lifecycle, approval rules, spend validation, optimization), leads (lifecycle, scoring, consent, dedup), governance, deals, site visits, quotations, bookings, property inventory/matching, the qualification agent, the AI conversation brain (with a scripted fake LLM — no network), explainable scoring, the orchestrator, the follow-up agent, the autonomy foundation (channel layer, lead portal, inbox, scheduler), the site-visit automation, the quotation automation, the booking automation, and the stall handling. Tests run against `mongomock`, so no live MongoDB is required.
 
 ## API overview
 
@@ -475,6 +513,7 @@ Base URL: `http://localhost:8000/api/v1`. Full interactive docs at `/docs` (Swag
 | Agent Runtime | `/agent-runtime` (simulated qualification agent, property matches) |
 | Conversations | `/conversations` — the AI qualification conversation |
 | Orchestrator | `/orchestrator/leads/{id}/next-action`, `/orchestrator/leads/{id}/run` |
+| Bookings (automation) | `GET /bookings/requests?lead_id=`, `POST /bookings/requests/{id}/confirm|cancel` |
 | Quotations (automation) | `GET /quotations/{id}/pdf`, `POST /quotations/{id}/confirm`, `POST /quotations/{id}/cancel` |
 | Site visits (automation) | `POST /site-visits/{id}/site-head-review`, `GET /site-visits/invitations?lead_id=` |
 | Autonomy | `/autonomy/status`, `/autonomy/toggle`, `/autonomy/tick`, `/autonomy/runs` |
@@ -538,7 +577,9 @@ The frontend (`frontend/src`) is a single design system: shared tokens (`src/ind
 - **WhatsApp is simulated** (recorded in the outbox, not delivered) and **email is simulated unless SMTP is configured**; no telephony provider is integrated. Follow-ups use the same layer. The WhatsApp governance check uses a *mock* DLT template id (`nurture_followup_v1`), as with the other mock registries.
 - **Not built:** reminders and slot proposals for site visits; extraction of preferences from a lead's original free-text inquiry; autonomous qualification calls (they need the voice channel — the scheduler skips them).
 - **Score visibility is stage-based:** scores are hidden at New and Contact Attempted only, so a lead moved to Nurturing by hand without any contact will show a score.
-- **Planned next (see `docs/AUTONOMY_PLAN.md`):** D booking → E follow-ups at every stage. Voice is a separate branch.
+- **Planned next (see `docs/AUTONOMY_PLAN.md`):** the voice channel (separate branch), real integrations (WhatsApp provider, payments, auth) and the cleanup list in `docs/Estate360_System_Handover.docx`. The autonomy plan phases A–E are complete.
+- **Early-stage leads are nudged by a form, not a call**, because there is no voice channel. The AI conversation is still started by hand from the lead page.
+- **Payments are simulated.** The lead types a payment reference (for the booking amount on the form, and for each instalment on a reminder link) and **a person verifies it** — there is no payment gateway. The payment-plan stages are generic templates with fixed day offsets, not a real construction schedule; replace them with your own (`booking_agent/plans.py`).
 - **Quotation charges are demo defaults** (`ESTATE360_QUOTATION_GST_PCT`, `_REGISTRATION_PCT`, …) and printed as *estimates*; set your firm's real rates before using them. The PDF prints amounts as "Rs." because the built-in PDF fonts have no rupee sign.
 - **Quotations are not e-signed.** "Approve" on the lead's page is a recorded confirmation, not a legally binding signature.
 - **Site visits have no voice yet:** the invitation is a message with a link, not a call. The site head's review is entered in the app (there is no separate site-head login — auth is a single admin). Slot availability comes from settings (a daily window, working days, notice, one visit per slot), not from a real calendar.

@@ -41,6 +41,7 @@ from app.services.governance.rules import check_calling_hours, check_consent, ch
 from app.services.lead.schemas import LeadStage
 from app.services.lead.service import LeadNotFoundError, get_lead
 from app.services.llm.client import LLMClient
+from app.services.booking_agent.service import run_autonomous as run_booking_agent
 from app.services.quotation_agent.service import deliverable_channels
 from app.services.quotation_agent.service import run_autonomous as run_quotation_agent
 from app.services.visit_agent.service import run_autonomous as run_visit_agent
@@ -65,7 +66,8 @@ _ROUTING: dict[Action, tuple[Agent, bool, bool]] = {
     Action.CONFIRM_QUOTATION: (Agent.HUMAN, False, True),
     Action.ESCALATE_TO_MANAGER: (Agent.HUMAN, False, True),
     Action.AWAIT_BUYER_APPROVAL: (Agent.HUMAN, False, True),
-    Action.CREATE_BOOKING: (Agent.HUMAN, False, True),
+    Action.CREATE_BOOKING: (Agent.BOOKING, True, True),
+    Action.CONFIRM_BOOKING: (Agent.HUMAN, False, True),
     Action.COLLECT_PAYMENT: (Agent.HUMAN, False, True),
     Action.FOLLOW_UP: (Agent.FOLLOW_UP, True, True),
     Action.REVIEW_FOLLOW_UP_DRAFT: (Agent.HUMAN, False, True),
@@ -84,6 +86,8 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
         return Action.NO_ACTION, f"Lead is {stage.value} — nothing further to do."
 
     if stage in (LeadStage.NEW, LeadStage.CONTACT_ATTEMPTED, LeadStage.CONTACTED):
+        if ctx.get("engagement", {}).get("form_pending"):
+            return Action.NO_ACTION, "The lead was sent a form to share what they are looking for — waiting for their answer (or the AI conversation can still be started by hand)."
         why = {
             LeadStage.NEW: "New lead that nobody has spoken to yet — start the qualification conversation.",
             LeadStage.CONTACT_ATTEMPTED: "A contact was attempted but there was no real conversation — try the qualification conversation again.",
@@ -138,10 +142,15 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
         return Action.AWAIT_BUYER_APPROVAL, "Quotation is with the buyer — follow up and record their approval when it comes."
 
     if stage == LeadStage.QUOTATION_APPROVED:
-        return Action.CREATE_BOOKING, "Buyer approved the quotation — create the booking."
+        b = ctx.get("booking", {})
+        if b.get("pending_confirmation"):
+            return Action.CONFIRM_BOOKING, "The lead completed the booking form — a person confirms the booking, then it is sent to them automatically."
+        if b.get("form_pending"):
+            return Action.NO_ACTION, "The booking form has been sent — waiting for the lead to complete it."
+        return Action.CREATE_BOOKING, "Buyer approved the quotation — send the lead the booking form."
 
     if stage == LeadStage.BOOKED:
-        return Action.COLLECT_PAYMENT, "Booked — track the payment schedule through to registration."
+        return Action.COLLECT_PAYMENT, "Booked — payment reminders go out automatically; verify payments the lead reports (Inbox) through to the last instalment."
 
     return Action.NO_ACTION, "No action defined for this stage."
 
@@ -149,6 +158,10 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
 def _dry_run_governance(action: Action, lead_doc: dict, now: datetime, ctx: dict | None = None) -> list[GovernanceCheck]:
     """Pure rule checks, no audit-log write. Mirrors what the real
     governance evaluation will check when the specialist actually acts."""
+    if action == Action.CREATE_BOOKING:
+        if not deliverable_channels(lead_doc):
+            return [GovernanceCheck(rule="consent_check", passed=False, reason="No consent on WhatsApp or email (or no address) to send the booking form to")]
+        return []
     if action == Action.SEND_QUOTATION and ctx is not None and ctx.get("quotation", {}).get("positive"):
         if not deliverable_channels(lead_doc):
             return [GovernanceCheck(rule="consent_check", passed=False, reason="No consent on WhatsApp or email (or no address) to send a quotation to")]
@@ -200,6 +213,19 @@ async def _gather_context(db: AsyncIOMotorDatabase, lead_doc: dict, now: datetim
         "pending_manager_approval": pending,
         "visit": await _visit_context(db, lead_doc),
         "quotation": await _quotation_context(db, lead_doc, deal),
+        "booking": await _booking_context(db, deal),
+        "engagement": {"form_pending": bool(await db.engagement_requests.find_one({"lead_id": lead_doc["_id"], "status": "pending"}))},
+    }
+
+
+async def _booking_context(db: AsyncIOMotorDatabase, deal: dict | None) -> dict:
+    if not deal:
+        return {}
+    req = await db.booking_requests.find_one({"deal_id": deal["_id"], "status": {"$in": ["pending", "submitted"]}})
+    return {
+        "pending_confirmation": bool(req and req["status"] == "submitted"),
+        "form_pending": bool(req and req["status"] == "pending"),
+        "paused": bool(deal.get("booking_paused")),
     }
 
 
@@ -233,6 +259,8 @@ async def decide_next_action(
     action, reason = choose_action(ctx)
     agent, auto, available = _ROUTING[action]
     q_ctx = ctx.get("quotation", {})
+    if action == Action.CREATE_BOOKING and ctx.get("booking", {}).get("paused"):
+        auto = False
     if action == Action.SEND_QUOTATION and (not q_ctx.get("positive") or q_ctx.get("paused")):
         auto = False  # only a positive visit is turned into a quotation automatically
     checks = _dry_run_governance(action, lead_doc, now, ctx)
@@ -309,6 +337,12 @@ async def _execute(
             "Qualification conversation opened — send the lead's replies to continue it.",
             conversation_id=conv.id,
         )
+
+    if d.action == Action.CREATE_BOOKING:
+        status = await run_booking_agent(db, llm, lead_id, now=now)
+        if status in ("form_sent", "form_resent"):
+            return res(RunStatus.EXECUTED, "Booking form sent to the lead — a person confirms the booking once they complete it.")
+        return res(RunStatus.NOTHING_TO_DO, f"Nothing was done ({status.removeprefix('skipped:').replace('_', ' ')}).")
 
     if d.action == Action.SEND_QUOTATION:
         status = await run_quotation_agent(db, llm, lead_id, now=now)

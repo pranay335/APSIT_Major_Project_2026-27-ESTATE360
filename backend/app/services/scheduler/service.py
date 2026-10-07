@@ -14,7 +14,7 @@ allowed to do on its own for it. Hard limits keep it safe:
 """
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel
@@ -25,6 +25,9 @@ from app.services.lead.schemas import LeadStage
 from app.services.llm.client import LLMClient
 from app.services.orchestrator.schemas import Action
 from app.services.orchestrator.service import decide_next_action, run_next_action
+from app.services.booking_agent.service import run_autonomous as run_booking_agent
+from app.services.deal.schemas import TERMINAL_DEAL_STAGES
+from app.services.engagement_agent.service import run_autonomous as run_engagement_agent
 from app.services.quotation_agent.service import run_autonomous as run_quotation_agent
 from app.services.visit_agent.service import run_autonomous as run_visit_agent
 
@@ -88,19 +91,63 @@ async def _handle_quotation(db, llm, lead: dict, now: datetime) -> str | None:
     return f"quotation_{head}" if head in ("drafted", "unit_requested", "delivered", "chased", "escalated") else None
 
 
+async def _handle_booking(db, llm, lead: dict, now: datetime) -> str | None:
+    status = await run_booking_agent(db, llm, str(lead["_id"]), now=now)
+    head = status.split(":")[0]
+    return f"booking_{head}" if head in ("form_sent", "form_resent", "reminded", "escalated") else None
+
+
+STALL_DAYS = 7
+_DEAL_STAGES = (
+    LeadStage.QUALIFIED, LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_COMPLETED,
+    LeadStage.QUOTATION_SENT, LeadStage.QUOTATION_APPROVED, LeadStage.BOOKED,
+)
+
+
+async def _track_stall(db, lead: dict, now: datetime) -> None:
+    """Keep `deals.stalled_since` true to life: set once a deal has had no activity for a week,
+    cleared when activity resumes. Quiet bookkeeping — it is not an action and does not count toward the cap."""
+    if LeadStage(lead["customer_state"]["stage"]) not in _DEAL_STAGES:
+        return
+    deal = await db.deals.find_one({"lead_id": lead["_id"], "stage": {"$nin": [s.value for s in TERMINAL_DEAL_STAGES]}})
+    if not deal:
+        return
+    last = lead["customer_state"].get("last_interaction_at") or lead.get("updated_at") or lead["created_at"]
+    last = last if last.tzinfo else last.replace(tzinfo=timezone.utc)
+    idle = now - last >= timedelta(days=STALL_DAYS)
+    if idle and not deal.get("stalled_since"):
+        await db.deals.update_one({"_id": deal["_id"]}, {"$set": {"stalled_since": now}})
+    elif not idle and deal.get("stalled_since"):
+        await db.deals.update_one({"_id": deal["_id"]}, {"$set": {"stalled_since": None}})
+
+
+async def _handle_engagement(db, llm, lead: dict, now: datetime) -> str | None:
+    status = await run_engagement_agent(db, llm, str(lead["_id"]), now=now)
+    head = status.split(":")[0]
+    return f"engagement_{head}" if head in ("nudged", "renudged", "nurtured", "escalated") else None
+
+
 async def _process_lead(db, llm, lead: dict, now: datetime) -> str | None:
     """The single autonomous action for a lead this tick, or None."""
     stage = LeadStage(lead["customer_state"]["stage"])
+    await _track_stall(db, lead, now)
+    if stage in (LeadStage.NEW, LeadStage.CONTACT_ATTEMPTED, LeadStage.CONTACTED):
+        return await _handle_engagement(db, llm, lead, now)
     if stage == LeadStage.NURTURING:
         return await _handle_follow_up(db, llm, lead, now)
     if stage == LeadStage.QUALIFIED:
         # Attach matching inventory first; once the deal has units, offer visit slots.
-        return await _handle_match(db, llm, lead, now) or await _handle_visit(db, llm, lead, now)
+        return (
+            await _handle_match(db, llm, lead, now)
+            or await _handle_visit(db, llm, lead, now)
+            or await _handle_engagement(db, llm, lead, now)
+        )
     if stage == LeadStage.SITE_VISIT_SCHEDULED:
         return await _handle_visit(db, llm, lead, now)
     if stage in (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
         return await _handle_quotation(db, llm, lead, now)
-    # Bookings arrive in Phase D.
+    if stage in (LeadStage.QUOTATION_APPROVED, LeadStage.BOOKED):
+        return await _handle_booking(db, llm, lead, now)
     return await _handle_match(db, llm, lead, now)
 
 
