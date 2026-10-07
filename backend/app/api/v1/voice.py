@@ -291,13 +291,15 @@ async def get_twiml(request: Request):
     if lead_id:
         query_parts.append(f"lead_id={lead_id}")
     query_str = ("?" + "&".join(query_parts)) if query_parts else ""
+    # XML requires & → &amp; inside attribute values; Twilio decodes it correctly.
+    query_str_xml = query_str.replace("&", "&amp;")
 
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
 
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Connect>
-        <Stream url="wss://{host}/api/v1/voice/media-stream{query_str}" />
+        <Stream url="wss://{host}/api/v1/voice/media-stream{query_str_xml}" />
     </Connect>
     <Pause length="120"/>
 </Response>"""
