@@ -285,3 +285,280 @@ async def test_local_voice_session_tts_error(dummy_audio_player):
         await session.process_turn_audio(b"audio_payload")
     assert "TTS connection timed out" in str(exc_info.value)
 
+
+# ─── Phase 21C.1 Automatic VAD & Silence Endpoint Tests ────────────────────────
+
+import numpy as np
+from app.services.voice.local_voice import VADState, VoiceActivityDetector
+
+
+def make_silence_frame(samples: int = 400, noise_max: int = 25) -> np.ndarray:
+    """Generates a synthetic silent frame with low ambient noise (RMS < 50)."""
+    return np.random.randint(-noise_max, noise_max, size=samples, dtype=np.int16)
+
+
+def make_speech_frame(samples: int = 400, amplitude: int = 2500) -> np.ndarray:
+    """Generates a synthetic voiced speech frame (RMS ~ 1767)."""
+    t = np.linspace(0, np.pi * 4, samples)
+    return (np.sin(t) * amplitude).astype(np.int16)
+
+
+def test_vad_silence_does_not_start_utterance():
+    """1. Continuous silence must keep VAD in WAITING_FOR_SPEECH and produce no utterance."""
+    vad = VoiceActivityDetector(
+        sample_rate=16000,
+        frame_duration_ms=25,
+        energy_threshold=400.0,
+        silence_duration_seconds=1.3,
+    )
+
+    # Feed 60 frames (1.5 seconds) of silence
+    for _ in range(60):
+        state = vad.process_frame(make_silence_frame())
+        assert state == VADState.WAITING_FOR_SPEECH
+
+    assert vad.get_utterance_pcm() == b""
+
+
+def test_vad_speech_starts_utterance():
+    """2. Voiced speech frames must transition VAD to RECORDING state."""
+    vad = VoiceActivityDetector(
+        sample_rate=16000,
+        frame_duration_ms=25,
+        energy_threshold=400.0,
+    )
+
+    # First silent frames
+    for _ in range(10):
+        vad.process_frame(make_silence_frame())
+
+    # Speech frames
+    vad.process_frame(make_speech_frame())
+    state = vad.process_frame(make_speech_frame())
+    assert state == VADState.RECORDING
+    assert vad.speech_frames_count >= 2
+
+
+def test_vad_short_pauses_do_not_terminate():
+    """3. Short natural pauses below the silence threshold must not terminate the utterance."""
+    vad = VoiceActivityDetector(
+        sample_rate=16000,
+        frame_duration_ms=25,
+        energy_threshold=400.0,
+        silence_duration_seconds=1.3,  # 52 frames
+    )
+
+    # User speaks for 10 frames (250ms)
+    for _ in range(10):
+        vad.process_frame(make_speech_frame())
+    assert vad.state == VADState.RECORDING
+
+    # User pauses for 16 frames (400ms, well below 1.3s)
+    for _ in range(16):
+        state = vad.process_frame(make_silence_frame())
+        assert state == VADState.RECORDING
+
+    # User resumes speaking for 10 frames
+    for _ in range(10):
+        state = vad.process_frame(make_speech_frame())
+        assert state == VADState.RECORDING
+        assert vad.consecutive_silence_frames == 0  # Silence timer reset
+
+
+def test_vad_continuous_silence_terminates_utterance():
+    """4. Continuous silence >= 1.3 seconds terminates the utterance."""
+    vad = VoiceActivityDetector(
+        sample_rate=16000,
+        frame_duration_ms=25,
+        energy_threshold=400.0,
+        silence_duration_seconds=1.3,  # 52 frames
+        min_speech_duration_seconds=0.2,  # 8 frames
+    )
+
+    # User speaks for 12 frames (300ms)
+    for _ in range(12):
+        vad.process_frame(make_speech_frame())
+    assert vad.state == VADState.RECORDING
+
+    # Continuous silence: 51 frames (1.275s) should still be RECORDING
+    for _ in range(51):
+        state = vad.process_frame(make_silence_frame())
+        assert state == VADState.RECORDING
+
+    # 52nd frame (1.3s) should transition to UTTERANCE_COMPLETE
+    state = vad.process_frame(make_silence_frame())
+    assert state == VADState.UTTERANCE_COMPLETE
+    assert len(vad.get_utterance_pcm()) > 0
+
+
+def test_vad_initial_silence_does_not_produce_empty_deepgram_request():
+    """5. Initial silence while waiting must yield empty PCM so no empty request is sent."""
+    vad = VoiceActivityDetector(sample_rate=16000, frame_duration_ms=25)
+    for _ in range(40):
+        vad.process_frame(make_silence_frame())
+    assert vad.get_utterance_pcm() == b""
+
+
+def test_vad_very_short_noise_does_not_create_valid_utterance():
+    """6. Transient noise/click below min_speech_duration (< 200ms) is discarded."""
+    vad = VoiceActivityDetector(
+        sample_rate=16000,
+        frame_duration_ms=25,
+        energy_threshold=400.0,
+        silence_duration_seconds=1.3,
+        min_speech_duration_seconds=0.2,  # 8 frames required
+    )
+
+    # Initial silence
+    for _ in range(5):
+        vad.process_frame(make_silence_frame())
+
+    # Only 2 frames of noise (~50ms)
+    vad.process_frame(make_speech_frame())
+    vad.process_frame(make_speech_frame())
+
+    # Followed by 52 frames of silence
+    for _ in range(52):
+        state = vad.process_frame(make_silence_frame())
+
+    # Should reset to WAITING_FOR_SPEECH, not complete an utterance
+    assert vad.state == VADState.WAITING_FOR_SPEECH
+    assert vad.get_utterance_pcm() == b""
+
+
+def test_vad_pre_roll_is_included():
+    """7. Pre-roll buffer audio (~250ms) is preserved at the beginning of the captured utterance."""
+    vad = VoiceActivityDetector(
+        sample_rate=16000,
+        frame_duration_ms=25,
+        energy_threshold=400.0,
+        pre_roll_duration_seconds=0.25,  # 10 frames
+    )
+
+    # Feed 10 silent frames before speech
+    for _ in range(10):
+        vad.process_frame(make_silence_frame())
+
+    # Feed speech
+    for _ in range(10):
+        vad.process_frame(make_speech_frame())
+
+    # Pre-roll buffer (8 silence frames) + 10 speech frames must all be in recorded_frames
+    assert len(vad.recorded_frames) >= 18
+    # The first frame in recorded_frames must be ambient silence from pre-roll
+    assert vad.calculate_rms(vad.recorded_frames[0]) < vad.energy_threshold
+    # The trailing frames must be active speech
+    assert vad.calculate_rms(vad.recorded_frames[-1]) >= vad.energy_threshold
+
+
+def test_vad_configurable_silence_duration():
+    """8. Configurable silence duration correctly adjusts the endpoint timing."""
+    # Test with 1.0s endpoint (40 frames)
+    vad_fast = VoiceActivityDetector(
+        frame_duration_ms=25,
+        silence_duration_seconds=1.0,
+        min_speech_duration_seconds=0.2,
+    )
+    for _ in range(10):
+        vad_fast.process_frame(make_speech_frame())
+    for _ in range(40):
+        vad_fast.process_frame(make_silence_frame())
+    assert vad_fast.state == VADState.UTTERANCE_COMPLETE
+
+    # Test with 2.0s endpoint (80 frames)
+    vad_slow = VoiceActivityDetector(
+        frame_duration_ms=25,
+        silence_duration_seconds=2.0,
+        min_speech_duration_seconds=0.2,
+    )
+    for _ in range(10):
+        vad_slow.process_frame(make_speech_frame())
+    for _ in range(40):
+        vad_slow.process_frame(make_silence_frame())
+    # After 40 frames (1.0s), 2.0s detector must still be RECORDING
+    assert vad_slow.state == VADState.RECORDING
+
+
+@pytest.mark.asyncio
+async def test_local_voice_session_run_auto_turn(dummy_audio_player):
+    """9. Verifies run_auto_turn coordinates recorder, STT, AgentRuntime, and TTS."""
+    mock_cli = MagicMock(spec=CLISession)
+    mock_cli.session_id = "test_auto_turn"
+    mock_cli.state = MagicMock()
+    mock_cli.state.turn_count = 1
+    mock_cli.state.stage = "QUALIFIED"
+    mock_cli.state.goal = "qualification"
+    mock_cli.state.selected_property_id = None
+    mock_cli.state.last_assistant_response = "I heard you automatically!"
+
+    async def mock_stream_turn(utterance: str) -> AsyncIterator[AgentRuntimeEvent]:
+        yield AgentRuntimeEvent(
+            event_type=AgentRuntimeEventType.TEXT_DELTA,
+            text="I heard you automatically!",
+        )
+
+    mock_cli.stream_turn = mock_stream_turn
+
+    mock_recorder = MagicMock(spec=LocalAudioRecorder)
+    mock_recorder.sample_rate = 16000
+    mock_recorder.record_auto_vad = MagicMock(return_value=b"RIFF_FAKE_WAV_BYTES_FOR_VAD")
+
+    session = LocalVoiceSession(
+        cli_session=mock_cli,
+        stt_provider=DummySTT(text="Auto detected speech"),
+        tts_provider=DummyTTS(),
+        recorder=mock_recorder,
+        player=dummy_audio_player,
+    )
+
+    events_fired = []
+    res = await session.run_auto_turn(
+        play_audio=True,
+        on_listening=lambda: events_fired.append("listening"),
+        on_speech_detected=lambda: events_fired.append("speech_detected"),
+        on_utterance_complete=lambda d: events_fired.append("complete"),
+    )
+
+    assert res["status"] == "success"
+    assert res["transcript"] == "Auto detected speech"
+    assert res["response_text"] == "I heard you automatically!"
+    assert mock_recorder.record_auto_vad.called
+    assert dummy_audio_player.play_mp3_bytes.called
+    assert "listening" in events_fired
+    assert "complete" in events_fired
+
+
+@pytest.mark.asyncio
+async def test_auto_test_mode_compatibility(dummy_audio_player):
+    """10. Confirms process_turn_audio (used by --auto-test) remains fully compatible."""
+    mock_cli = MagicMock(spec=CLISession)
+    mock_cli.session_id = "test_auto_compat"
+    mock_cli.state = MagicMock()
+    mock_cli.state.turn_count = 1
+    mock_cli.state.stage = "QUALIFIED"
+    mock_cli.state.goal = "property_search"
+    mock_cli.state.selected_property_id = "prop_123"
+    mock_cli.state.last_assistant_response = "Compatibility verified."
+
+    async def mock_stream_turn(utterance: str) -> AsyncIterator[AgentRuntimeEvent]:
+        yield AgentRuntimeEvent(
+            event_type=AgentRuntimeEventType.TEXT_DELTA,
+            text="Compatibility verified.",
+        )
+
+    mock_cli.stream_turn = mock_stream_turn
+
+    session = LocalVoiceSession(
+        cli_session=mock_cli,
+        stt_provider=DummySTT(text="2 BHK in Thane"),
+        tts_provider=DummyTTS(),
+        player=dummy_audio_player,
+    )
+
+    res = await session.process_turn_audio(b"synthetic_speech_bytes", play_audio=True)
+    assert res["status"] == "success"
+    assert res["transcript"] == "2 BHK in Thane"
+    assert res["response_text"] == "Compatibility verified."
+    assert res["played"] is True
+
+
