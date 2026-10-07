@@ -42,6 +42,7 @@ from app.services.voice.security import (
     voice_call_limiter,
     webhook_rate_limiter,
 )
+from app.services.lead.schemas import LeadStage
 from app.services.voice.state import (
     ConversationState,
     apply_state_patch,
@@ -217,7 +218,7 @@ async def get_twiml(request: Request):
             body = await request.body()
             if body:
                 from urllib.parse import parse_qs
-                parsed = parse_qs(body.decode("utf-8"))
+                parsed = parse_qs(body.decode("utf-8"), keep_blank_values=True)
                 form_data = {k: v[0] if len(v) == 1 else v for k, v in parsed.items()}
                 from_num = form_data.get("From", from_num)
                 call_sid = form_data.get("CallSid", call_sid)
@@ -229,6 +230,11 @@ async def get_twiml(request: Request):
     signature = request.headers.get("X-Twilio-Signature")
     if not validate_twilio_signature(str(request.url), form_data, signature, headers=dict(request.headers)):
         return Response(content="Invalid Twilio signature", status_code=403)
+
+    # For an outbound call Twilio's From is our own number; the person being called is To.
+    # Identify the caller as the callee so lead authorization and memory lookups match the lead.
+    if str(form_data.get("Direction", "")).startswith("outbound") and form_data.get("To"):
+        from_num = form_data["To"]
 
     # 4. Input normalization
     if from_num:
