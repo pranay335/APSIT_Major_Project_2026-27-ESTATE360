@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     # App
     estate360_app_port: int = 8000
     estate360_app_env: str = "dev"
+    estate360_public_url: str = ""
 
     # Mongo
     estate360_mongo_uri: str = "mongodb://localhost:27017"
@@ -32,6 +33,12 @@ class Settings(BaseSettings):
     estate360_jwt_secret: str = "change-me-in-env"
     estate360_jwt_algorithm: str = "HS256"
     estate360_jwt_expiry_minutes: int = 60
+    
+    # Telephony
+    estate360_telephony_account_sid: str = ""
+    estate360_telephony_auth_token: str = ""
+    estate360_twilio_from_number: str = ""
+    estate360_test_phone_number: str = "+918237488172"
 
     # LLM providers
     estate360_anthropic_api_key: str = ""
