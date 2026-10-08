@@ -33,6 +33,8 @@ class PropertyProjectCreate(BaseModel):
     name: str
     location: str
     rera_registration_number: str
+    # Optional wording for the RERA disclosure added to buyer messages; the default sentence is used if empty.
+    rera_disclosure: str | None = None
     possession_date: date | None = None
 
 
@@ -41,6 +43,7 @@ class PropertyProjectOut(BaseModel):
     name: str
     location: str
     rera_registration_number: str
+    rera_disclosure: str | None = None
     possession_date: date | None = None
     created_at: datetime
 

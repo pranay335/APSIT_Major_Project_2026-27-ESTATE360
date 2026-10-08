@@ -64,6 +64,19 @@ def check_consent(channel: str | None, consent: dict) -> RuleCheckResult:
     return RuleCheckResult(rule="consent_check", result=False, reason=f"No consent on file for {channel}")
 
 
+def check_rera_disclosure(projects_missing_rera: list[str]) -> RuleCheckResult:
+    """FR-GOV-004 — a buyer message about a project must carry that project's RERA disclosure.
+    A project with no RERA registration number cannot be disclosed, so the message is blocked
+    (the audit entry is the logged incident). Only called when the message references a project."""
+    if projects_missing_rera:
+        return RuleCheckResult(
+            rule="rera_disclosure",
+            result=False,
+            reason=f"No RERA registration number on file for: {', '.join(projects_missing_rera)}",
+        )
+    return RuleCheckResult(rule="rera_disclosure", result=True, reason="RERA disclosure available for every referenced project")
+
+
 def check_discount_threshold(discount_pct: float | None) -> RuleCheckResult:
     """FR-GOV-007 — discounts beyond threshold require manager approval.
     Note: a failed check here means ESCALATE, not BLOCK outright (see

@@ -42,6 +42,9 @@ class GovernanceCheckRequest(BaseModel):
     discount_pct: float | None = None  # for budget authority check
     deal_value: float | None = None  # for high-value gate check
     template_id: str | None = None  # for DLT validation
+    # Names of referenced projects that have no RERA number. None = the message references no project
+    # (rule skipped); [] = it references projects and every one can be disclosed.
+    projects_missing_rera: list[str] | None = None
 
 
 class GovernanceDecision(BaseModel):

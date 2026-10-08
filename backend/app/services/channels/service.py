@@ -11,7 +11,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
-from app.services.channels import providers
+from app.services.channels import providers, rera
 from app.services.channels.schemas import Attachment, MessageChannel, OutboxOut, OutboxStatus
 from app.services.governance.schemas import ActionType, Decision, GovernanceCheckRequest
 from app.services.governance.service import evaluate
@@ -65,15 +65,23 @@ async def send_message(
     attachments: list[Attachment] | None = None,
     template_id: str | None = None,
     related: dict | None = None,
+    project_ids: list[str] | None = None,
     now: datetime | None = None,
 ) -> OutboxOut:
     """Send one message to a lead. Returns the outbox record on success;
-    raises ChannelBlockedError / ChannelSendError (both carry the record)."""
+    raises ChannelBlockedError / ChannelSendError (both carry the record).
+
+    A message about a project carries that project's RERA disclosure (FR-GOV-004). `project_ids` names
+    the projects it is about; if omitted, the projects behind the lead's open deal are used."""
     now = now or datetime.now(timezone.utc)
     lead = await get_lead(db, lead_id)
     if not lead:
         raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
     attachments = attachments or []
+
+    projects = await rera.referenced_projects(db, lead, project_ids)
+    projects_missing_rera = [p.get("name", "?") for p in projects if not rera.has_number(p)]
+    body = rera.with_disclosure(body, projects)
 
     to = lead.get("email") if channel == MessageChannel.EMAIL else lead.get("phone")
     base = {
@@ -97,6 +105,7 @@ async def send_message(
             action_type=ActionType.EMAIL_SEND if channel == MessageChannel.EMAIL else ActionType.WHATSAPP_SEND,
             proposed_by="ChannelLayer", lead_id=lead_id, channel=channel.value, phone=lead.get("phone"),
             scheduled_at=now, template_id=template_id if channel == MessageChannel.WHATSAPP else None,
+            projects_missing_rera=projects_missing_rera if projects else None,
         ),
         consent=lead.get("consent", {}),
     )

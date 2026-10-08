@@ -30,6 +30,7 @@ async def create_project(db: AsyncIOMotorDatabase, payload: PropertyProjectCreat
         "name": payload.name,
         "location": payload.location,
         "rera_registration_number": payload.rera_registration_number,
+        "rera_disclosure": (payload.rera_disclosure or "").strip() or None,
         "possession_date": payload.possession_date.isoformat() if payload.possession_date else None,
         "created_at": now,
     }
@@ -153,6 +154,7 @@ def _project_to_out(doc: dict) -> PropertyProjectOut:
         name=doc["name"],
         location=doc["location"],
         rera_registration_number=doc["rera_registration_number"],
+        rera_disclosure=doc.get("rera_disclosure"),
         possession_date=doc.get("possession_date"),
         created_at=doc["created_at"],
     )
