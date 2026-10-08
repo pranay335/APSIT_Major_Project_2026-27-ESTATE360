@@ -318,10 +318,16 @@ class VoicePersistenceService:
                 # If qualified, ensure Deal exists
                 if lead_updates.get("customer_state.stage") == LeadStage.QUALIFIED.value:
                     try:
+                        from app.services.agent_runtime.matching import find_matching_units
+                        from app.services.agent_runtime.qualified_email import send_qualified_email
                         from app.services.deal.service import get_or_create_deal
-                        await get_or_create_deal(db, resolved_lead_id)
+                        from app.services.lead.service import get_lead
+
+                        matches = await find_matching_units(db, await get_lead(db, resolved_lead_id))
+                        await get_or_create_deal(db, resolved_lead_id, unit_ids=[m.unit_id for m in matches])
+                        await send_qualified_email(db, resolved_lead_id, matches=matches)
                     except Exception as e:
-                        logger.warning(f"[VoicePersistence] Error creating deal for {resolved_lead_id}: {e}")
+                        logger.warning(f"[VoicePersistence] Error creating deal or emailing {resolved_lead_id}: {e}")
 
             updated_record = await db.call_records.find_one(query)
             return updated_record or {}

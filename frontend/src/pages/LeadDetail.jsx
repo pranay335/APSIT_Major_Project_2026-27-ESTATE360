@@ -36,7 +36,7 @@ import { Trash2 } from "lucide-react";
 import { callLeadAgain, changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
-import { getCallRecords, getMatches, runQualificationAgent } from "../api/agentRuntime";
+import { getCallRecords, getMatches, qualifyLeadManually, runQualificationAgent } from "../api/agentRuntime";
 import { listDeals, updateDealValue } from "../api/deals";
 import { bookSiteVisit, listSiteVisits, markAttendance } from "../api/siteVisits";
 import { acceptQuotation, approveQuotation, cancelQuotation, confirmQuotation, createQuotation, dispatchQuotation, listQuotations, quotationPdfUrl } from "../api/quotations";
@@ -67,6 +67,16 @@ const PAYMENT_PLAN_TYPES = ["DownPayment", "CLP", "Flexi"];
 // of truth and re-validates every move; the UI only ever offers moves that
 // don't have a real flow of their own (booking a visit, attendance, creating
 // a quotation or booking, a qualification call).
+
+// What happened to the "you're qualified" email (backend/app/services/agent_runtime/qualified_email.py).
+const QUALIFY_EMAIL_NOTES = {
+  sent_matches: "Qualified. The matched properties were emailed to the lead.",
+  sent_thanks: "Qualified. A thank-you email was sent; the properties follow once inventory matches.",
+  "skipped:already_sent": "Qualified. The lead had already been sent this email.",
+  "skipped:no_email": "Qualified, but this lead has no email address, so no email was sent.",
+  blocked: "Qualified, but the email was blocked — see “Messages sent” for the reason (usually no email consent).",
+  failed: "Qualified, but the email provider failed — see “Messages sent”.",
+};
 
 const CALL_OUTCOME_LABELS = {
   mock_qualification_completed: "Qualification Call Initiated",
@@ -112,6 +122,7 @@ export default function LeadDetail() {
   const [lead, setLead] = useState(null);
   const [calling, setCalling] = useState(false);
   const [callNote, setCallNote] = useState(null); // { ok, text } — what happened to the last "Call again"
+  const [qualifyNote, setQualifyNote] = useState(null); // what happened after "Qualify manually", incl. the email
 
   async function handleCallAgain() {
     setCalling(true);
@@ -458,6 +469,27 @@ export default function LeadDetail() {
     reloadAuditLog();
     reloadMatches();
     reloadDeal();
+  }
+
+  async function handleQualifyManually() {
+    if (!window.confirm(`Mark ${lead.name} as Qualified? Use this after you have spoken to them yourself. No call is placed; the deal is created and matching properties are attached.`)) {
+      return;
+    }
+    setAgentRunning(true);
+    setAgentError(null);
+    setQualifyNote(null);
+    try {
+      const done = await qualifyLeadManually(leadId);
+      setQualifyNote(QUALIFY_EMAIL_NOTES[done.email] ?? "Qualified.");
+      setLead(await getLead(leadId));
+      reloadAuditLog();
+      reloadMatches();
+      reloadDeal();
+    } catch (err) {
+      setAgentError(err.response?.data?.error?.message ?? "Couldn't qualify the lead.");
+    } finally {
+      setAgentRunning(false);
+    }
   }
 
   async function handleRunQualificationAgent() {
@@ -1068,9 +1100,20 @@ export default function LeadDetail() {
                   </>
                 )}
               </button>
+              <button
+                onClick={handleQualifyManually}
+                disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)}
+                title="You have spoken to this lead and confirm they are qualified. No call is placed."
+                className="btn-secondary"
+              >
+                <Check size={14} /> Qualify manually
+              </button>
               {!QUALIFIABLE_STAGES.has(stage) && <span className="text-xs text-neutral">Not eligible — stage is {humanizeStage(stage)}.</span>}
             </div>
             {agentError && <div className="mb-3"><InlineError>{agentError}</InlineError></div>}
+            {qualifyNote && (
+              <p role="status" className={`mb-3 text-xs ${qualifyNote.includes("but") ? "text-warning" : "text-success"}`}>{qualifyNote}</p>
+            )}
 
             {callRecords.length === 0 ? (
               <p className="text-sm text-neutral">No qualification calls run yet.</p>

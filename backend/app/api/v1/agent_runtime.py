@@ -6,6 +6,7 @@ follow-up once this manual path is verified end-to-end.
 """
 from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import BaseModel
 
 from app.db.mongo import get_db
 from app.services.agent_runtime.schemas import CallRecord, MatchedUnit
@@ -13,9 +14,12 @@ from app.services.agent_runtime.service import (
     LeadNotQualifiableError,
     get_matches_for_lead,
     list_call_records,
+    qualify_lead_manually,
     run_qualification_agent,
 )
+from app.services.deal.service import DealStageBlockedByGovernanceError, InvalidDealStageTransitionError
 from app.services.lead.service import LeadNotFoundError
+from app.services.lead.stage_actions import InvalidStageTransitionError
 
 router = APIRouter()
 
@@ -28,6 +32,28 @@ async def post_run_qualification_agent(lead_id: str, db: AsyncIOMotorDatabase = 
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except LeadNotQualifiableError as e:
         raise HTTPException(status_code=409, detail={"error": {"code": "not_qualifiable", "message": str(e)}})
+
+
+class ManualQualificationOut(BaseModel):
+    stage: str
+    matched_units: int
+    deal_id: str
+    email: str  # what happened to the "you're qualified" email: sent_matches, sent_thanks, skipped:no_email, blocked, ...
+
+
+@router.post("/leads/{lead_id}/qualify-manually", response_model=ManualQualificationOut)
+async def post_qualify_manually(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """A person confirms the lead is qualified after speaking to them (no call is placed)."""
+    try:
+        return await qualify_lead_manually(db, lead_id)
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+    except LeadNotQualifiableError as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "not_qualifiable", "message": str(e)}})
+    except (InvalidStageTransitionError, InvalidDealStageTransitionError) as e:
+        raise HTTPException(status_code=400, detail={"error": {"code": "invalid_transition", "message": str(e)}})
+    except DealStageBlockedByGovernanceError as e:
+        raise HTTPException(status_code=423, detail={"error": {"code": "governance_blocked", "message": str(e)}})
 
 
 @router.get("/leads/{lead_id}/call-records", response_model=list[CallRecord])

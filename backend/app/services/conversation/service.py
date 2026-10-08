@@ -19,6 +19,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import ValidationError
 
 from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.qualified_email import send_qualified_email
 from app.services.agent_runtime.service import LeadNotQualifiableError, decide_next_best_action
 from app.services.agent_runtime.schemas import NBAAction
 from app.services.conversation.prompts import opening_message, system_prompt
@@ -387,34 +388,7 @@ async def _finalise(db: AsyncIOMotorDatabase, doc: dict, lead_doc: dict, *, want
     if outcome == ConversationOutcome.QUALIFIED and stage_after == LeadStage.QUALIFIED.value:
         matches = await find_matching_units(db, fresh)
         await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matches])
-        
-        # Send property match email automatically
-        if matches and fresh.get("email"):
-            try:
-                from app.services.channels.service import send_message
-                from app.services.channels.schemas import MessageChannel
-                import logging
-                log = logging.getLogger(__name__)
-
-                body = f"Hello {fresh.get('name', '')},\n\nBased on your preferences, we found some excellent properties for you:\n\n"
-                for m in matches:
-                    body += f"• {m.project_name} ({m.project_location})\n"
-                    body += f"  Configuration: {m.configuration}\n"
-                    body += f"  Base Price: ₹{m.base_price:,.0f}\n"
-                    body += f"  Why it fits: {', '.join(m.match_reasons)}\n\n"
-                body += "We will reach out to schedule a site visit soon!\n\nBest Regards,\nVastu Realty"
-
-                await send_message(
-                    db,
-                    lead_id,
-                    MessageChannel.EMAIL,
-                    subject="Your Matched Properties - Vastu Realty",
-                    body=body,
-                )
-                log.info(f"Sent property match email from sandbox to lead {lead_id}")
-            except Exception as e:
-                log = logging.getLogger(__name__)
-                log.error(f"Failed to send property match email from sandbox for lead {lead_id}: {e}")
+        await send_qualified_email(db, lead_id, matches=matches)
 
     # 5. Remember what we learned on the lead itself.
     state_updates = {"customer_state.last_interaction_at": now, "updated_at": now}

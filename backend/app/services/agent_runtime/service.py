@@ -13,6 +13,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.qualified_email import send_qualified_email
 from app.services.agent_runtime.schemas import CallOutcome, CallRecord, MatchedUnit, NBAAction
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.deal.service import get_or_create_deal
@@ -21,6 +22,7 @@ from app.services.governance.service import evaluate
 from app.services.lead.lifecycle import set_lead_stage
 from app.services.lead.schemas import LeadStage
 from app.services.lead.service import LeadNotFoundError, get_lead, recompute_scores
+from app.services.lead.stage_actions import change_lead_stage
 
 # Stages for which a qualification call is meaningful. A Lead already
 # past Qualified (site visit scheduled/done, negotiation, booked,
@@ -160,6 +162,7 @@ async def run_qualification_agent(
     # just shortlisted seeds the Deal's units of interest.
     if next_stage == LeadStage.QUALIFIED:
         await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matched_units])
+        await send_qualified_email(db, lead_id, matches=matched_units)
 
     # FR-LEAD-006/007 — every qualification attempt is a logged
     # interaction (even a blocked one), and a stage advance is exactly
@@ -182,6 +185,35 @@ async def run_qualification_agent(
     result = await db.call_records.insert_one(doc)
     doc["_id"] = result.inserted_id
     return _to_call_record(doc)
+
+
+async def qualify_lead_manually(db: AsyncIOMotorDatabase, lead_id: str, *, actor: str = "Manual") -> dict:
+    """A person has spoken to the lead and confirms they are qualified.
+
+    No call is placed and nothing is sent to the lead, so — like the other manual stage moves —
+    there is no governance check. Everything else a successful qualification call does still
+    happens: the lead walks the normal lifecycle (New / Contact Attempted pass through Contacted),
+    inventory is matched, the Deal is created and the scores are recomputed."""
+    if not ObjectId.is_valid(lead_id or ""):
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+    lead_doc = await get_lead(db, lead_id)
+    if not lead_doc:
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+
+    stage = LeadStage(lead_doc["customer_state"]["stage"])
+    if stage not in _QUALIFIABLE_STAGES:
+        raise LeadNotQualifiableError(f"Lead is in stage {stage.value!r}; it can't be qualified manually from there")
+
+    if stage in (LeadStage.NEW, LeadStage.CONTACT_ATTEMPTED):
+        await change_lead_stage(db, lead_id, LeadStage.CONTACTED, actor=actor)
+    await change_lead_stage(db, lead_id, LeadStage.QUALIFIED, actor=actor)
+
+    lead_doc = await get_lead(db, lead_id)
+    matched_units = await find_matching_units(db, lead_doc)
+    deal = await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matched_units])
+    await recompute_scores(db, lead_id)
+    email = await send_qualified_email(db, lead_id, matches=matched_units)
+    return {"stage": LeadStage.QUALIFIED.value, "matched_units": len(matched_units), "deal_id": deal.id, "email": email}
 
 
 async def get_matches_for_lead(db: AsyncIOMotorDatabase, lead_id: str) -> list[MatchedUnit]:
@@ -217,34 +249,7 @@ async def attach_matched_units(db: AsyncIOMotorDatabase, lead_id: str) -> bool:
         {"$set": {"units_of_interest": [m.unit_id for m in matches], "updated_at": datetime.now(timezone.utc)}},
     )
 
-    # Automatically send property details via email if lead has an email address
-    if lead_doc.get("email"):
-        try:
-            from app.services.channels.service import send_message
-            from app.services.channels.schemas import MessageChannel
-            import logging
-            log = logging.getLogger(__name__)
-
-            body = f"Hello {lead_doc.get('name', '')},\n\nBased on your preferences, we found some excellent properties for you:\n\n"
-            for m in matches:
-                body += f"• {m.project_name} ({m.project_location})\n"
-                body += f"  Configuration: {m.configuration}\n"
-                body += f"  Base Price: ₹{m.base_price:,.0f}\n"
-                body += f"  Why it fits: {', '.join(m.match_reasons)}\n\n"
-            body += "We will reach out to schedule a site visit soon!\n\nBest Regards,\nVastu Realty"
-
-            await send_message(
-                db,
-                lead_id,
-                MessageChannel.EMAIL,
-                subject="Your Matched Properties - Vastu Realty",
-                body=body,
-            )
-            log.info(f"Sent property match email to lead {lead_id}")
-        except Exception as e:
-            log = logging.getLogger(__name__)
-            log.error(f"Failed to send property match email for lead {lead_id}: {e}")
-
+    await send_qualified_email(db, lead_id, matches=matches)
     return True
 
 
