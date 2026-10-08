@@ -16,6 +16,6 @@ def test_voice_persona_demands_short_spoken_replies():
 
 
 def test_context_manager_ships_both_rules_to_the_llm():
-    instructions = ContextManager()._static_instructions
+    instructions = ContextManager()._build_default_instructions("new")
     assert COMPLIANCE_BLOCK in instructions
     assert BASE_IDENTITY in instructions
