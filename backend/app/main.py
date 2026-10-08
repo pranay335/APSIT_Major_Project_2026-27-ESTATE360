@@ -8,7 +8,12 @@ service decomposition table so the seams are still visible in code.
 """
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager, suppress
+from dotenv import load_dotenv
+
+# Load .env into os.environ so LangSmith and LangChain can pick it up
+load_dotenv(os.path.join(os.path.dirname(__file__), "../.env"))
 
 from fastapi import FastAPI
 
