@@ -7,6 +7,12 @@ export async function runQualificationAgent(leadId) {
   return data;
 }
 
+// A person confirms the lead is qualified after speaking to them. No call is placed.
+export async function qualifyLeadManually(leadId) {
+  const { data } = await apiClient.post(`/agent-runtime/leads/${leadId}/qualify-manually`);
+  return data;
+}
+
 export async function getCallRecords(leadId) {
   const { data } = await apiClient.get(`/agent-runtime/leads/${leadId}/call-records`);
   return data;
