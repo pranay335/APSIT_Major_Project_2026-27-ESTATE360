@@ -182,6 +182,55 @@ async def ask_confirmation(db: AsyncIOMotorDatabase, doc: dict, now: datetime) -
     )
 
 
+async def prepare_now(
+    db: AsyncIOMotorDatabase, lead_id: str, *, unit_id: str | None = None, discount_pct: float = 0.0,
+    send_now: bool = True, actor: str = "Manual", now: datetime | None = None,
+) -> dict:
+    """A person asks for the quotation themselves — the manual twin of the agent's draft. Works after any
+    visit outcome (the agent itself only drafts after a positive one). With `send_now` the person's
+    click is the confirmation: the PDF goes to the lead straight away. Without it a held draft is left
+    for review. Raises QuotationAgentError with a plain reason."""
+    from app.services.inbox.service import resolve
+    from app.services.quotation_agent import resolvers  # noqa: F401  (registers the decisions)
+
+    now = now or datetime.now(timezone.utc)
+    lead = await get_lead(db, lead_id)
+    if not lead:
+        raise QuotationAgentError("Lead not found.")
+    if LeadStage(lead["customer_state"]["stage"]) not in (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
+        raise QuotationAgentError("A quotation is prepared once the site visit is completed.")
+    deal = await open_deal(db, lead["_id"])
+    if not deal:
+        raise QuotationAgentError("This lead has no open deal.")
+    if any(q.get("awaiting_confirmation") for q in await deal_quotations(db, deal["_id"])):
+        raise QuotationAgentError("A quotation is already waiting for confirmation — confirm or cancel it first.")
+    if not 0 <= discount_pct <= 100:
+        raise QuotationAgentError("The discount must be between 0 and 100%.")
+    unit_id = unit_id or await confirmed_unit(db, deal) or next(iter(deal.get("units_of_interest") or []), None)
+    if not unit_id:
+        raise QuotationAgentError("Choose which unit the quotation is for — this deal has none yet.")
+    if send_now and not deliverable_channels(lead):
+        raise QuotationAgentError("The lead hasn't agreed to WhatsApp or email (or has no address), so it can't be sent. Save it as a draft instead.")
+
+    await db.deals.update_one({"_id": deal["_id"]}, {"$unset": {"quotation_paused": ""}})
+    try:
+        doc = await draft_quotation(db, lead_id, deal, str(unit_id), discount_pct, now=now)
+    except UnitNotFoundError as e:
+        raise QuotationAgentError(str(e)) from e
+    out = {"quotation_id": str(doc["_id"]), "total": doc["total_amount"], "result": "drafted"}
+    if not send_now:
+        return out
+    esc = await db.escalations.find_one({"type": "quotation_confirm", "ref_id": str(doc["_id"]), "status": "open"})
+    if esc:  # close the Inbox item through its own decision so the two never disagree
+        await resolve(db, str(esc["_id"]), "confirm", actor=actor)
+        refreshed = await db.quotations.find_one({"_id": doc["_id"]})
+        held = bool(refreshed and refreshed["status"] == QuotationStatus.DRAFT.value and not refreshed.get("awaiting_confirmation"))
+        out["result"] = "held" if held else ("delivered" if refreshed and refreshed.get("delivered_at") else "undelivered")
+    else:
+        out["result"] = await release(db, str(doc["_id"]), actor, now=now)
+    return out
+
+
 # ---- confirming and forwarding -----------------------------------------------------------------------
 
 async def release(db: AsyncIOMotorDatabase, quotation_id: str, confirmer: str, *, now: datetime | None = None) -> str:

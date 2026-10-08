@@ -11,10 +11,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
-from app.services.followup.schemas import FollowUpOut, FollowUpPlan, ResponseIn
+from app.services.followup.schemas import DraftEdit, FollowUpOut, FollowUpPlan, ResponseIn
 from app.services.followup.service import (
     DraftPendingError,
     FollowUpBlockedError,
+    FollowUpSendError,
     FollowUpNotFoundError,
     FollowUpsExhaustedError,
     InvalidFollowUpStateError,
@@ -22,6 +23,8 @@ from app.services.followup.service import (
     NotNurturingError,
     create_draft,
     discard,
+    edit_draft,
+    send_draft,
     get_plan,
     list_follow_ups,
     mark_sent,
@@ -85,6 +88,31 @@ async def post_send(follow_up_id: str, db: AsyncIOMotorDatabase = Depends(get_db
         raise _err(409, "invalid_state", str(e))
     except FollowUpBlockedError as e:
         raise _err(423, "governance_blocked", str(e))
+
+
+@router.post("/{follow_up_id}/send-now", response_model=FollowUpOut)
+async def post_send_now(follow_up_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The system sends the draft (governance-checked, recorded in the outbox) — the manual twin of autonomy."""
+    try:
+        return await send_draft(db, follow_up_id)
+    except (FollowUpNotFoundError, LeadNotFoundError) as e:
+        raise _err(404, "not_found", str(e))
+    except InvalidFollowUpStateError as e:
+        raise _err(409, "invalid_state", str(e))
+    except FollowUpBlockedError as e:
+        raise _err(423, "governance_blocked", str(e))
+    except FollowUpSendError as e:
+        raise _err(502, "send_failed", f"The message could not be delivered: {e}")
+
+
+@router.patch("/{follow_up_id}", response_model=FollowUpOut)
+async def patch_draft(follow_up_id: str, payload: DraftEdit, db: AsyncIOMotorDatabase = Depends(get_db)):
+    try:
+        return await edit_draft(db, follow_up_id, message=payload.message, subject=payload.subject)
+    except FollowUpNotFoundError as e:
+        raise _err(404, "not_found", str(e))
+    except InvalidFollowUpStateError as e:
+        raise _err(409, "invalid_state", str(e))
 
 
 @router.post("/{follow_up_id}/discard", response_model=FollowUpOut)

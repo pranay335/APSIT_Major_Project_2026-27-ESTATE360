@@ -20,6 +20,7 @@ from app.services.governance.rules import (
     check_dlt_template,
     check_dnc,
     check_high_value_deal,
+    check_rera_disclosure,
 )
 from app.services.governance.schemas import (
     ActionType,
@@ -52,6 +53,8 @@ async def evaluate(db: AsyncIOMotorDatabase, req: GovernanceCheckRequest, consen
         checks.append(check_consent(req.channel, consent or {}))
         if req.action_type == ActionType.WHATSAPP_SEND:
             checks.append(check_dlt_template(req.template_id, MOCK_DLT_TEMPLATE_REGISTRY))
+        if req.projects_missing_rera is not None:
+            checks.append(check_rera_disclosure(req.projects_missing_rera))
 
     if req.action_type == ActionType.QUOTATION_DISPATCH:
         checks.append(check_discount_threshold(req.discount_pct))

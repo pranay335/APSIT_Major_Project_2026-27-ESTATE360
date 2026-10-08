@@ -9,7 +9,7 @@ draft that a person sends and then records the result of.
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class FollowUpChannel(str, Enum):
@@ -64,3 +64,8 @@ class FollowUpPlan(BaseModel):
 
 class ResponseIn(BaseModel):
     outcome: ResponseOutcome
+
+
+class DraftEdit(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    subject: str | None = Field(default=None, max_length=200)

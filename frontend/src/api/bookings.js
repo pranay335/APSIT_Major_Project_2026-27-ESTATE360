@@ -6,6 +6,12 @@ export async function createBooking(payload) {
   return data;
 }
 
+// A person books a unit for a deal closed outside the system; the deal skips straight to Booked.
+export async function bookManually(payload) {
+  const { data } = await apiClient.post("/bookings/manual", payload);
+  return data;
+}
+
 export async function listBookings({ dealId, leadId } = {}) {
   const { data } = await apiClient.get("/bookings", { params: { deal_id: dealId, lead_id: leadId } });
   return data;
@@ -36,6 +42,12 @@ export async function recordPayment(bookingId, installmentId, { paidAmount, rece
 // The booking the agent is arranging for a lead (form sent → submitted → confirmed).
 export async function listBookingRequests(leadId) {
   const { data } = await apiClient.get("/bookings/requests", { params: { lead_id: leadId } });
+  return data;
+}
+
+// Send (or re-send) the booking form now — the manual twin of the autonomous step.
+export async function sendBookingForm(leadId) {
+  const { data } = await apiClient.post("/bookings/requests/send-form", { lead_id: leadId });
   return data;
 }
 

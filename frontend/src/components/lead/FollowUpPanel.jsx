@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
-import { Mail, MessageCircle, Phone, Send, Sparkles, Trash2 } from "lucide-react";
+import { Check, Mail, MessageCircle, Pencil, Phone, Send, Sparkles, Trash2 } from "lucide-react";
+import AutoModeNote from "./AutoModeNote";
 import {
   discardFollowUp,
   draftFollowUp,
+  editFollowUp,
+  sendFollowUpNow,
   getFollowUpPlan,
   listFollowUps,
   markFollowUpSent,
@@ -27,7 +30,7 @@ const RESPONSES = [
 const RESPONSE_LABEL = Object.fromEntries(RESPONSES.map((r) => [r.outcome, r.label]));
 
 function errMessage(err, fallback) {
-  return err.response?.data?.detail?.error?.message ?? fallback;
+  return err.response?.data?.error?.message ?? fallback;
 }
 
 function ChannelTag({ channel }) {
@@ -48,6 +51,9 @@ export default function FollowUpPanel({ leadId, refreshKey, onChanged }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [editing, setEditing] = useState(null); // id of the draft being rewritten
+  const [draftText, setDraftText] = useState("");
+  const [draftSubject, setDraftSubject] = useState("");
 
   async function load() {
     try {
@@ -87,6 +93,7 @@ export default function FollowUpPanel({ leadId, refreshKey, onChanged }) {
 
   return (
     <div>
+      <AutoModeNote auto="When a follow-up is due, the agent writes it and sends it on a channel the lead agreed to." />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm text-gray-900">{plan.summary}</p>
@@ -118,23 +125,61 @@ export default function FollowUpPanel({ leadId, refreshKey, onChanged }) {
               Follow-up #{pending.sequence} · {pending.source === "llm" ? "AI-written" : "Template"} · not sent yet
             </span>
           </div>
-          {pending.subject && <p className="mt-2 text-sm font-medium text-gray-900">Subject: {pending.subject}</p>}
-          <p className="mt-2 whitespace-pre-wrap text-sm text-gray-800">{pending.message}</p>
-          <p className="mt-2 text-[11px] text-neutral">
-            Nothing is sent automatically. Send it yourself, then confirm — that runs the governance check.
-          </p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button
-              onClick={() => act("send", () => markFollowUpSent(pending.id), { changed: true })}
-              disabled={busy !== null}
-              className="btn-primary btn-sm"
-            >
-              <Send size={13} /> {busy === "send" ? "Checking…" : "I sent this"}
-            </button>
-            <button onClick={() => act("discard", () => discardFollowUp(pending.id))} disabled={busy !== null} className="btn-ghost btn-sm text-danger">
-              <Trash2 size={13} /> Discard
-            </button>
-          </div>
+          {editing === pending.id ? (
+            <div className="mt-2 space-y-2">
+              {pending.channel === "email" && (
+                <input className="field !h-9 w-full" aria-label="Subject" value={draftSubject} onChange={(e) => setDraftSubject(e.target.value)} maxLength={200} />
+              )}
+              <textarea className="field w-full min-h-[110px] py-2" aria-label="Message" value={draftText} onChange={(e) => setDraftText(e.target.value)} maxLength={2000} />
+              <div className="flex gap-2">
+                <button
+                  onClick={() => act("save", async () => { await editFollowUp(pending.id, { message: draftText, subject: draftSubject }); setEditing(null); })}
+                  disabled={busy !== null || !draftText.trim()}
+                  className="btn-primary btn-sm"
+                >
+                  {busy === "save" ? "Saving…" : "Save changes"}
+                </button>
+                <button onClick={() => setEditing(null)} className="btn-ghost btn-sm">Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {pending.subject && <p className="mt-2 text-sm font-medium text-gray-900">Subject: {pending.subject}</p>}
+              <p className="mt-2 whitespace-pre-wrap text-sm text-gray-800">{pending.message}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {pending.channel !== "call" && (
+                  <button
+                    onClick={() => act("sendnow", () => sendFollowUpNow(pending.id), { changed: true })}
+                    disabled={busy !== null}
+                    className="btn-primary btn-sm"
+                  >
+                    <Send size={13} /> {busy === "sendnow" ? "Sending…" : "Send now"}
+                  </button>
+                )}
+                <button
+                  onClick={() => { setEditing(pending.id); setDraftText(pending.message); setDraftSubject(pending.subject ?? ""); }}
+                  disabled={busy !== null}
+                  className="btn-secondary btn-sm"
+                >
+                  <Pencil size={13} /> Edit
+                </button>
+                <button
+                  onClick={() => act("send", () => markFollowUpSent(pending.id), { changed: true })}
+                  disabled={busy !== null}
+                  className={pending.channel === "call" ? "btn-primary btn-sm" : "btn-ghost btn-sm"}
+                  title="Use this if you sent it yourself, outside the system"
+                >
+                  <Check size={13} /> {busy === "send" ? "Checking…" : pending.channel === "call" ? "I made this call" : "I sent it myself"}
+                </button>
+                <button onClick={() => act("discard", () => discardFollowUp(pending.id))} disabled={busy !== null} className="btn-ghost btn-sm text-danger">
+                  <Trash2 size={13} /> Discard
+                </button>
+              </div>
+              <p className="mt-2 text-[11px] text-neutral">
+                "Send now" delivers it from here and records it in Messages sent. Either way, governance is checked first.
+              </p>
+            </>
+          )}
         </div>
       )}
 

@@ -110,6 +110,68 @@ async def create_booking(
     return _booking_to_out(doc)
 
 
+class ManualBookingError(ValueError):
+    """The deal or unit cannot be booked by hand."""
+
+
+# The forward path a deal takes to reach Quotation Approved, from which a Booking closes it.
+_PATH_TO_APPROVAL = [
+    LeadStage.QUALIFIED, LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_COMPLETED,
+    LeadStage.QUOTATION_SENT, LeadStage.QUOTATION_APPROVED,
+]
+_CLOSED_STAGES = {LeadStage.BOOKED, LeadStage.WON, LeadStage.LOST}
+
+
+async def book_manually(
+    db: AsyncIOMotorDatabase,
+    *,
+    deal_id: str,
+    lead_id: str,
+    unit_id: str,
+    payment_plan_type,
+    booking_amount_paid: float,
+    installments: list,
+    actor: str = "Manual",
+) -> BookingOut:
+    """A person books a unit for a deal that was closed outside the system (no site visit or quotation was
+    recorded). The deal is walked forward through the normal stages, so the stage history and scores stay
+    consistent, then the Booking is created exactly as for an approved quotation. This is the human
+    decision, so the high-value manager gate does not block it; the audit log records who did it. The
+    dispatch confirmation (FR-PAY-007) is still a separate human step."""
+    if not await get_lead(db, lead_id):
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+    deal = await get_deal(db, deal_id)
+    if deal.lead_id != lead_id:
+        raise ManualBookingError("This deal belongs to a different lead.")
+    if deal.stage in _CLOSED_STAGES:
+        raise ManualBookingError(f"This deal is already {deal.stage.value}.")
+    if await db.bookings.find_one({"deal_id": ObjectId(deal_id)}):
+        raise ManualBookingError("This deal already has a booking.")
+    unit = await get_unit(db, unit_id)
+    shortlisted = unit_id in deal.units_of_interest
+    if unit.availability_status != AvailabilityStatus.AVAILABLE and not (
+        shortlisted and unit.availability_status in (AvailabilityStatus.RESERVED, AvailabilityStatus.ON_HOLD)
+    ):
+        raise ManualBookingError(f"Unit {unit.unit_number} is {unit.availability_status.value}, so it cannot be booked.")
+
+    stage = deal.stage
+    if stage == LeadStage.NURTURING:
+        await update_deal_stage(db, deal_id, DealStageUpdate(stage=LeadStage.QUALIFIED, actor=actor), bypass_high_value_gate=True)
+        stage = LeadStage.QUALIFIED
+    for target in _PATH_TO_APPROVAL[_PATH_TO_APPROVAL.index(stage) + 1:]:
+        await update_deal_stage(db, deal_id, DealStageUpdate(stage=target, actor=actor), bypass_high_value_gate=True)
+
+    booking = await create_booking(
+        db, deal_id=deal_id, lead_id=lead_id, unit_id=unit_id, payment_plan_type=payment_plan_type,
+        booking_amount_paid=booking_amount_paid, installments=installments,
+    )
+    await write_governance_entry(
+        db, action_type="manual_booking", proposed_by=actor, decision=Decision.ALLOWED, rules_checked=[],
+        human_approval_required=False, subject_lead_id=lead_id, subject_deal_id=deal_id,
+    )
+    return booking
+
+
 async def get_booking(db: AsyncIOMotorDatabase, booking_id: str) -> BookingOut:
     doc = await db.bookings.find_one({"_id": ObjectId(booking_id)})
     if not doc:

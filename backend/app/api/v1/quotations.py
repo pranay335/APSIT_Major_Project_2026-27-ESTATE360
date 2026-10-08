@@ -28,6 +28,29 @@ class _Actor(BaseModel):
     actor: str = "Manual"
 
 
+class PrepareIn(BaseModel):
+    lead_id: str
+    unit_id: str | None = None
+    discount_pct: float = 0
+    send_now: bool = True
+    actor: str = "Manual"
+
+
+@router.post("/prepare", status_code=201)
+async def post_prepare(payload: PrepareIn, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Prepare the quotation for a lead after their site visit and (by default) send it to them now.
+    The manual twin of the Quotation Agent: priced from the unit, with a PDF, governance-checked."""
+    from app.services.quotation_agent.service import QuotationAgentError, prepare_now
+
+    try:
+        return await prepare_now(
+            db, payload.lead_id, unit_id=payload.unit_id, discount_pct=payload.discount_pct,
+            send_now=payload.send_now, actor=payload.actor,
+        )
+    except QuotationAgentError as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "cannot_prepare", "message": str(e)}})
+
+
 @router.post("", response_model=QuotationOut, status_code=201)
 async def post_quotation(payload: QuotationCreate, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:

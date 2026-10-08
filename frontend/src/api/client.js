@@ -34,8 +34,22 @@ apiClient.interceptors.response.use(
   },
   (error) => {
     const detail = error.response?.data?.detail;
-    if (detail && typeof detail === "object") {
+    if (Array.isArray(detail)) {
+      // FastAPI's validation errors (422) are a list — fold them into the same {error:{message}} shape.
+      const message = detail.map((d) => [d.loc?.slice(1).join("."), d.msg].filter(Boolean).join(": ")).join("; ");
+      error.response.data = { error: { code: "validation_error", message: message || "The request was not valid." } };
+    } else if (detail && typeof detail === "object") {
       error.response.data = detail;
+    } else if (error.response && !error.response.data?.error) {
+      // A 500 or a proxy error: say so instead of leaving every page to guess.
+      error.response.data = {
+        error: {
+          code: "http_" + error.response.status,
+          message: error.response.status >= 500 ? "The server hit an error. Please try again, and tell us if it keeps happening." : `The request was refused (HTTP ${error.response.status}).`,
+        },
+      };
+    } else if (!error.response) {
+      error.response = { data: { error: { code: "network", message: "Couldn't reach the server. Check that the backend is running." } } };
     }
     return Promise.reject(error);
   }

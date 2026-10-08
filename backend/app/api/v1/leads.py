@@ -82,6 +82,7 @@ async def get_lead_by_id(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db
     doc = await get_lead(db, lead_id)
     if not doc:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "Lead not found"}})
+    doc["pre_lead_count"] = await db.pre_leads.count_documents({"lead_id": doc["_id"]})
     return to_out(doc)
 
 
@@ -156,6 +157,17 @@ async def post_pre_lead(lead_id: str, payload: PreLeadCreate, db: AsyncIOMotorDa
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except InvalidCampaignError as e:
         raise HTTPException(status_code=400, detail={"error": {"code": "invalid_campaign", "message": str(e)}})
+
+@router.post("/{lead_id}/erase")
+async def erase_lead_endpoint(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """A data-erasure request (DPDP): anonymise this lead's personal data and withdraw all consent.
+    Deals, quotations, bookings and payments stay, with nothing that identifies the person."""
+    from app.services.lead.erasure import erase_lead_personal_data
+    try:
+        return await erase_lead_personal_data(db, lead_id)
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+
 
 @router.delete("/{lead_id}", status_code=204)
 async def delete_lead_endpoint(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):

@@ -45,3 +45,12 @@ export async function cancelQuotation(quotationId, actor = "Manual") {
   const { data } = await apiClient.post(`/quotations/${quotationId}/cancel`, { actor });
   return data;
 }
+
+// Prepare the quotation after a site visit and (by default) send it to the lead now — the manual twin of the
+// Quotation Agent. `sendNow: false` leaves a draft for review instead.
+export async function prepareQuotation({ leadId, unitId, discountPct = 0, sendNow = true }) {
+  const { data } = await apiClient.post("/quotations/prepare", {
+    lead_id: leadId, unit_id: unitId || null, discount_pct: discountPct, send_now: sendNow,
+  });
+  return data;
+}

@@ -4,9 +4,10 @@
     (`policy.py`). The LLM only phrases the message; its output is validated
     and replaced by a template if it breaks the rules or the model is down —
     so the agent works with no LLM at all.
-  * Nothing is delivered from here. The agent produces a DRAFT; a person
-    sends it and then marks it sent (which runs the real, audited governance
-    check) and records how the lead responded.
+  * The agent produces a DRAFT. With autonomy on it is sent straight away
+    through the channel layer; otherwise a person edits it and either sends
+    it from here ("Send now") or sends it themselves and marks it sent (which
+    runs the real, audited governance check), then records the response.
 """
 from datetime import datetime, timezone
 
@@ -72,6 +73,10 @@ class InvalidFollowUpStateError(FollowUpError):
 
 class FollowUpBlockedError(FollowUpError):
     """Governance (or a missing consent) stops the follow-up."""
+
+
+class FollowUpSendError(FollowUpError):
+    """The channel failed to deliver; the draft stays so it can be retried."""
 
 
 def _aware(dt: datetime) -> datetime:
@@ -436,20 +441,60 @@ async def run_autonomous(
     except FollowUpError as e:
         return f"skipped:{e}"
 
-    link = await create_link(db, lead_id, "followup_response", ref_id=draft.id, now=now)
-    body = f"{draft.message}\n\nOr tell us in one tap: {link.url}"
-    doc = await _get_doc(db, draft.id)
     try:
-        out = await send_message(
-            db, lead_id, MessageChannel(draft.channel.value), subject=draft.subject, body=body,
-            template_id=NURTURE_TEMPLATE_ID if draft.channel == FollowUpChannel.WHATSAPP else None,
-            related={"type": "follow_up", "id": draft.id}, now=now,
-        )
-    except ChannelBlockedError:
+        await send_draft(db, draft.id, now=now)
+    except FollowUpBlockedError:
         await discard(db, draft.id)  # can't contact them — don't leave a stale draft
         return "skipped:blocked"
-    except ChannelSendError:
+    except FollowUpSendError:
         return "error:send_failed"  # draft stays so a person can retry it
-
-    await _finalize_sent(db, doc, lead_doc, now, outbox_id=out.id)
     return "sent"
+
+
+async def send_draft(db: AsyncIOMotorDatabase, follow_up_id: str, *, now: datetime | None = None) -> FollowUpOut:
+    """Send a draft through the channel layer (governance-checked, recorded in the outbox) with a
+    one-tap reply link. Used by the autonomous loop and by a person's "Send now"."""
+    from app.services.channels.schemas import MessageChannel
+    from app.services.channels.service import ChannelBlockedError, ChannelSendError, send_message
+    from app.services.portal import purposes  # noqa: F401
+    from app.services.portal.service import create_link
+
+    now = now or datetime.now(timezone.utc)
+    doc = await _get_doc(db, follow_up_id)
+    if doc["status"] != FollowUpStatus.DRAFT.value:
+        raise InvalidFollowUpStateError("Only a draft can be sent.")
+    lead_id = str(doc["lead_id"])
+    lead_doc = await get_lead(db, lead_id)
+    if not lead_doc:
+        raise LeadNotFoundError("Lead no longer exists")
+    channel = FollowUpChannel(doc["channel"])
+    if channel == FollowUpChannel.CALL:
+        raise FollowUpBlockedError("A call script can't be sent — place the call, then choose \"I did this myself\".")
+
+    link = await create_link(db, lead_id, "followup_response", ref_id=follow_up_id, now=now)
+    body = f"{doc['message']}\n\nOr tell us in one tap: {link.url}"
+    try:
+        out = await send_message(
+            db, lead_id, MessageChannel(channel.value), subject=doc.get("subject"), body=body,
+            template_id=NURTURE_TEMPLATE_ID if channel == FollowUpChannel.WHATSAPP else None,
+            related={"type": "follow_up", "id": follow_up_id}, now=now,
+        )
+    except ChannelBlockedError as e:
+        raise FollowUpBlockedError(str(e)) from e
+    except ChannelSendError as e:
+        raise FollowUpSendError(str(e)) from e
+    return await _finalize_sent(db, doc, lead_doc, now, outbox_id=out.id)
+
+
+async def edit_draft(db: AsyncIOMotorDatabase, follow_up_id: str, *, message: str, subject: str | None = None) -> FollowUpOut:
+    """A person rewrites a draft before it goes out."""
+    doc = await _get_doc(db, follow_up_id)
+    if doc["status"] != FollowUpStatus.DRAFT.value:
+        raise InvalidFollowUpStateError("Only a draft can be edited.")
+    channel = FollowUpChannel(doc["channel"])
+    updates = {"message": finalize_message(channel, message.strip()), "source": "edited"}
+    if channel == FollowUpChannel.EMAIL and subject is not None:
+        updates["subject"] = subject.strip() or doc.get("subject")
+    await db.follow_ups.update_one({"_id": doc["_id"]}, {"$set": updates})
+    doc.update(updates)
+    return _to_out(doc)

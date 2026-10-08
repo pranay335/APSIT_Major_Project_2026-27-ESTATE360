@@ -220,8 +220,9 @@ async def test_reminders_reports_verification_overdue_and_completion(client, db)
     second_due = datetime.fromisoformat(paid[1]["due_date"]).replace(tzinfo=UTC, hour=6)
     assert (await _tick(db, now=second_due - timedelta(days=3))).actions == {"booking_reminded": 1}
     assert (await _tick(db, now=second_due)).actions == {"booking_reminded": 1}
-    assert (await _tick(db, now=second_due + timedelta(days=3))).actions == {"booking_escalated": 1}
-    assert (await _tick(db, now=second_due + timedelta(days=4))).actions == {}
+    assert (await _tick(db, now=second_due + timedelta(days=3))).actions == {}                        # not overdue long enough yet
+    assert (await _tick(db, now=second_due + timedelta(days=7))).actions == {"booking_escalated": 1}  # +7 days: notice + manager alert
+    assert (await _tick(db, now=second_due + timedelta(days=8))).actions == {}
     assert len(await _inbox(client, "payment_overdue")) == 1
 
     # payment arrives → everything paid → a person is asked to mark Won
@@ -232,6 +233,65 @@ async def test_reminders_reports_verification_overdue_and_completion(client, db)
     done = (await _inbox(client, "booking_complete"))[0]
     await client.post(f"/api/v1/inbox/{done['id']}/resolve", json={"decision": "won"})
     assert await _stage(client, lead_id) == "Won"
+
+
+def _due_noon(row) -> datetime:
+    d = row["due_date"]
+    base = datetime.fromisoformat(d) if isinstance(d, str) else datetime.combine(d, datetime.min.time())
+    return base.replace(tzinfo=UTC, hour=6)  # 11:30 IST on the due date
+
+
+async def _reminders(client, lead_id):
+    """Payment reminders and overdue notices (WhatsApp messages carry no subject, so match the text)."""
+    return [m for m in await _outbox(client, lead_id) if "a reminder:" in m["body"] or "formal notice" in m["body"]]
+
+
+def _notices(messages):
+    return [m for m in messages if "formal notice" in m["body"]]
+
+
+async def test_the_three_day_reminder_goes_by_email_when_the_lead_has_one(client, db):
+    lead_id, _, _, sched = await _confirmed(client, db)
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"email": "asha@example.com", "consent.email": {"granted": True}}})
+
+    assert (await _tick(db, now=_due_noon(sched[0]) - timedelta(days=3))).actions == {"booking_reminded": 1}
+
+    (mail,) = await _reminders(client, lead_id)
+    assert mail["channel"] == "email" and "is due on" in mail["body"]
+
+
+async def test_the_three_day_reminder_falls_back_to_whatsapp_when_there_is_no_email(client, db):
+    lead_id, _, _, sched = await _confirmed(client, db)  # consented to WhatsApp only
+
+    assert (await _tick(db, now=_due_noon(sched[0]) - timedelta(days=3))).actions == {"booking_reminded": 1}
+
+    (msg,) = await _reminders(client, lead_id)
+    assert msg["channel"] == "whatsapp"
+
+
+async def test_the_seven_day_reminder_is_skipped_once_the_three_day_one_has_gone(client, db):
+    lead_id, _, _, sched = await _confirmed(client, db)
+    noon = _due_noon(sched[0])
+    await _tick(db, now=noon - timedelta(days=3))
+    assert (await _tick(db, now=noon - timedelta(days=2))).actions == {}
+    assert len(await _reminders(client, lead_id)) == 1
+
+
+async def test_seven_days_overdue_sends_a_formal_notice_and_alerts_a_manager_once(client, db):
+    lead_id, _, _, sched = await _confirmed(client, db)
+    noon = _due_noon(sched[0])
+    await _tick(db, now=noon)  # due-date reminder
+    assert (await _tick(db, now=noon + timedelta(days=6))).actions == {}
+    assert await _inbox(client, "payment_overdue") == []
+
+    assert (await _tick(db, now=noon + timedelta(days=7))).actions == {"booking_escalated": 1}
+
+    notices = _notices(await _reminders(client, lead_id))
+    assert len(notices) == 1 and "7 days overdue" in notices[0]["body"]
+    (item,) = await _inbox(client, "payment_overdue")
+    assert "overdue" in item["title"]
+    assert (await _tick(db, now=noon + timedelta(days=9))).actions == {}
+    assert len(_notices(await _reminders(client, lead_id))) == 1
 
 
 async def test_a_payment_that_cannot_be_verified_is_cleared_so_the_lead_can_report_again(client, db):
@@ -248,13 +308,14 @@ async def test_a_payment_that_cannot_be_verified_is_cleared_so_the_lead_can_repo
 
 async def test_a_booking_made_by_hand_is_left_alone(client, db):
     lead_id, unit, deal_id = await _approved_lead(client)
+    before = await _outbox(client, lead_id)  # the site-visit confirmation sent when the visit was booked
     await client.post("/api/v1/bookings", json={
         "deal_id": deal_id, "lead_id": lead_id, "unit_id": unit, "payment_plan_type": "CLP", "booking_amount_paid": 100000,
         "installments": [{"due_date": "2020-01-01", "amount_due": 5000}],
     })
     assert await _stage(client, lead_id) == "Booked"
     assert (await _tick(db)).actions == {}
-    assert await _outbox(client, lead_id) == []
+    assert await _outbox(client, lead_id) == before  # the agent sent nothing new
 
 
 # ---------------------------------------------------------------- orchestrator

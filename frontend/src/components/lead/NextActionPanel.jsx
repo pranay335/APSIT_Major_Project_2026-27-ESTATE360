@@ -84,7 +84,7 @@ export default function NextActionPanel({ leadId, refreshKey, onRan }) {
       setDecision(res.decision);
       onRan?.(res);
     } catch (err) {
-      setRunError(err.response?.data?.detail?.error?.message ?? "Couldn't run the next action");
+      setRunError(err.response?.data?.error?.message ?? "Couldn't run the next action");
     } finally {
       setRunning(false);
     }
