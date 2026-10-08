@@ -9,7 +9,10 @@ import time
 from datetime import datetime, timezone
 from xml.sax.saxutils import quoteattr
 import httpx
-from fastapi import APIRouter, WebSocket, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, Request, Response
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from app.db.mongo import get_db
 from websockets.asyncio.client import connect as ws_connect
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
@@ -33,6 +36,7 @@ from app.services.voice.intelligence import (
     create_intelligence_provider,
 )
 from app.services.voice.memory import get_conversation_memory
+from app.services.voice.outbound import CallPlacementError, place_ai_call
 from app.services.voice.observability import log_voice_event, operational_metrics
 from app.services.voice.persistence import get_voice_persistence
 from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, build_system_prompt
@@ -193,6 +197,15 @@ async def _raise_call_item(raise_fn, **kwargs) -> None:
     except Exception as e:
         log_voice_event("inbox_failure", {"error": str(e)})
         print(f"[Inbox] Could not raise call item: {e}")
+
+
+@router.post("/leads/{lead_id}/call")
+async def call_lead_again(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The lead page's "Call again": the AI agent rings this lead now (governance applies)."""
+    try:
+        return await place_ai_call(db, lead_id, actor="Manual")
+    except CallPlacementError as e:
+        raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
 
 
 @router.get("/metrics")

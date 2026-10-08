@@ -71,7 +71,8 @@ function describeActions(actions) {
 }
 
 function errMessage(err, fallback) {
-  return err.response?.data?.detail?.error?.message ?? fallback;
+  // api/client.js unwraps FastAPI's {detail: {...}}, so the message sits at data.error.message
+  return err.response?.data?.error?.message ?? err.response?.data?.detail?.error?.message ?? fallback;
 }
 
 function AutonomyCard({ status, onChange }) {

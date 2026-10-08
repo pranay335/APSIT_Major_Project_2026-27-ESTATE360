@@ -117,10 +117,16 @@ async def run_qualification_agent(
                 raise RuntimeError("Twilio credentials missing in .env")
                 
             client = Client(account_sid, auth_token)
-            twiml_url = f"{settings.estate360_public_url.rstrip('/')}/api/v1/voice/twiml?lead_id={lead_id}"
-            
+            public = settings.estate360_public_url.rstrip('/')
+            twiml_url = f"{public}/api/v1/voice/twiml?lead_id={lead_id}"
+            # Twilio reports the final status here; a busy / unanswered / failed call becomes an inbox item.
+            status_url = f"{public}/api/v1/voice/status?lead_id={lead_id}"
+
             try:
-                client.calls.create(from_=twilio_number, to=my_number, url=twiml_url)
+                client.calls.create(
+                    from_=twilio_number, to=my_number, url=twiml_url,
+                    status_callback=status_url, status_callback_event=["completed"],
+                )
                 outcome = CallOutcome.IN_PROGRESS
                 disclosure_confirmed = False
                 next_stage = None

@@ -145,6 +145,41 @@ async def test_a_twilio_refusal_is_shown_and_keeps_the_item_open(client, db, mon
     assert await db.call_attempts.count_documents({}) == 0  # a refused call is not an attempt
 
 
+# --- the lead page's button -------------------------------------------------------------------------
+
+async def test_the_lead_page_button_places_the_same_governed_call(client, db, twilio):
+    lead_id = await _lead(db)
+    r = await client.post(f"/api/v1/voice/leads/{lead_id}/call")
+    assert r.status_code == 200
+    assert r.json() == {"call_sid": "CAnew1", "to": "+919876543210"}
+    (sent,) = twilio
+    assert sent["StatusCallback"] == f"https://voice.example.com/api/v1/voice/status?lead_id={lead_id}"
+    assert await db.call_attempts.count_documents({"lead_id": ObjectId(lead_id)}) == 1
+
+
+async def test_the_lead_page_button_reports_why_a_call_is_blocked(client, db, twilio):
+    r = await client.post(f"/api/v1/voice/leads/{await _lead(db, consent=False)}/call")
+    assert r.status_code == 423
+    assert r.json()["detail"]["error"]["code"] == "governance_blocked"
+    assert "consent" in r.json()["detail"]["error"]["message"].lower() and twilio == []
+
+
+async def test_the_lead_page_button_refuses_a_second_click_inside_the_cooldown(client, db, twilio):
+    lead_id = await _lead(db)
+    assert (await client.post(f"/api/v1/voice/leads/{lead_id}/call")).status_code == 200
+    again = await client.post(f"/api/v1/voice/leads/{lead_id}/call")
+    assert again.status_code == 429 and again.json()["detail"]["error"]["code"] == "call_too_soon"
+    assert len(twilio) == 1
+
+
+async def test_the_lead_page_button_handles_a_missing_lead_and_missing_setup(client, db, twilio, monkeypatch):
+    gone = await client.post(f"/api/v1/voice/leads/{ObjectId()}/call")
+    assert gone.status_code == 400 and gone.json()["detail"]["error"]["code"] == "lead_not_callable"
+    monkeypatch.setattr(settings, "estate360_public_url", "")
+    unset = await client.post(f"/api/v1/voice/leads/{await _lead(db)}/call")
+    assert unset.status_code == 503 and "ESTATE360_PUBLIC_URL" in unset.json()["detail"]["error"]["message"]
+
+
 # --- Twilio's status webhook -----------------------------------------------------------------------
 
 async def _status(client, lead_id, form, *, sign=True):

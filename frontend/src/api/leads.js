@@ -48,6 +48,12 @@ export async function getStageHistory(leadId) {
   return data;
 }
 
+// The AI agent rings this lead now. Same governance checks as any outbound call (DNC, hours, consent).
+export async function callLeadAgain(leadId) {
+  const { data } = await apiClient.post(`/voice/leads/${leadId}/call`);
+  return data;
+}
+
 export async function deleteLead(leadId) {
   const { data } = await apiClient.delete(`/leads/${leadId}`);
   return data;
