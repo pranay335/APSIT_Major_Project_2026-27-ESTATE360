@@ -43,7 +43,9 @@ class TwilioRejectedError(CallPlacementError):
 
 
 def _public_url() -> str:
-    return settings.estate360_voice_public_url.strip().rstrip("/")
+    # The public https address of this backend (the ngrok URL); Twilio calls it back for the call
+    # instructions and the final call status.
+    return settings.estate360_public_url.strip().rstrip("/")
 
 
 def _require_configured() -> None:
@@ -52,7 +54,7 @@ def _require_configured() -> None:
             ("ESTATE360_TELEPHONY_ACCOUNT_SID", settings.estate360_telephony_account_sid),
             ("ESTATE360_TELEPHONY_AUTH_TOKEN", settings.estate360_telephony_auth_token),
             ("ESTATE360_TWILIO_FROM_NUMBER", settings.estate360_twilio_from_number),
-            ("ESTATE360_VOICE_PUBLIC_URL", _public_url()),
+            ("ESTATE360_PUBLIC_URL", _public_url()),
         ) if not value
     ]
     if missing:

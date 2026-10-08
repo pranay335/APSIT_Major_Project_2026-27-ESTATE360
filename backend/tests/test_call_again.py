@@ -27,7 +27,7 @@ async def client(monkeypatch):
     monkeypatch.setattr(mongo, "get_db", lambda: test_db)  # for code that looks it up directly (webhooks)
     for name, value in {
         "estate360_telephony_account_sid": "ACtest", "estate360_telephony_auth_token": TOKEN,
-        "estate360_twilio_from_number": "+15550001111", "estate360_voice_public_url": "https://voice.example.com/",
+        "estate360_twilio_from_number": "+15550001111", "estate360_public_url": "https://voice.example.com/",
         "estate360_call_again_cooldown_seconds": 60,
         "estate360_governance_calling_hour_start": 0, "estate360_governance_calling_hour_end": 24,
         "estate360_app_env": "dev",
@@ -116,11 +116,11 @@ async def test_calls_are_refused_outside_calling_hours(db, twilio, monkeypatch):
 
 
 async def test_missing_setup_is_reported_not_attempted(client, db, twilio, monkeypatch):
-    monkeypatch.setattr(settings, "estate360_voice_public_url", "")
+    monkeypatch.setattr(settings, "estate360_public_url", "")
     item = await _failed_item(db, await _lead(db))
     r = await _resolve(client, item)
     assert r.status_code == 503 and r.json()["detail"]["error"]["code"] == "voice_not_configured"
-    assert "ESTATE360_VOICE_PUBLIC_URL" in r.json()["detail"]["error"]["message"]
+    assert "ESTATE360_PUBLIC_URL" in r.json()["detail"]["error"]["message"]
     assert twilio == [] and (await client.get("/api/v1/inbox/count")).json() == {"open": 1}
 
 
