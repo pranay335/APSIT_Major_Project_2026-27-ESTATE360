@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
+from mongomock_motor import AsyncMongoMockClient
 
 from app.api.v1 import voice
 from app.core.config import settings
@@ -61,15 +62,18 @@ class FakeDeepgram:
 
 
 class FakeDeepgramConnect:
-    def __init__(self, dg: FakeDeepgram, urls: list):
+    def __init__(self, dg: FakeDeepgram, urls: list, error: Exception | None = None):
         self.dg = dg
         self.urls = urls
+        self.error = error
 
     def __call__(self, url, **_kwargs):
         self.urls.append(url)
         return self
 
     async def __aenter__(self):
+        if self.error:
+            raise self.error
         return self.dg
 
     async def __aexit__(self, *_exc):
@@ -98,6 +102,7 @@ class CallHarness:
         self.memory.update_session_memory = AsyncMock()
         self.memory.summary_interval_turns = 1000
         self.runtime = FakeRuntime()
+        self.db = AsyncMongoMockClient()["voice_test"]  # what the inbox hooks write to
         self.spoken: list[str] = []
         self.deepgram_urls: list[str] = []
 
@@ -107,14 +112,19 @@ class CallHarness:
 
 
 @contextmanager
-def run_call(*, script=(), custom_parameters=None, hold: float = 1.0, window: float = 0.15):
+def run_call(*, script=(), custom_parameters=None, hold: float = 1.0, window: float = 0.15,
+             runtime=None, dg_error: Exception | None = None):
     """Open a call, replay `script` from Deepgram, wait `hold` seconds, hang up.
 
-    The fake Deepgram socket stays open for the whole call, as a real one does."""
+    The fake Deepgram socket stays open for the whole call, as a real one does.
+    `runtime` swaps the agent runtime; `dg_error` makes the Deepgram connection fail."""
     harness = CallHarness()
+    if runtime is not None:
+        harness.runtime = runtime
     dg = FakeDeepgram(list(script), tail=hold)
-    connect = FakeDeepgramConnect(dg, harness.deepgram_urls)
-    with patch.object(voice, "ws_connect", connect), \
+    connect = FakeDeepgramConnect(dg, harness.deepgram_urls, error=dg_error)
+    with patch("app.db.mongo.get_db", lambda: harness.db), \
+         patch.object(voice, "ws_connect", connect), \
          patch.object(voice, "get_agent_runtime", lambda provider=None: harness.runtime), \
          patch.object(voice, "tts", harness.fake_tts), \
          patch.object(voice, "get_voice_persistence", lambda: harness.persistence), \
@@ -224,3 +234,64 @@ def test_clear_speech_is_unaffected_by_the_confidence_gate():
         pass
     assert [r.user_utterance for r in h.runtime.requests] == ["I want a villa"]
     assert REPROMPT_TEXT not in h.spoken
+
+
+# ─── Calls that need a person land in the inbox ────────────────────────────────
+
+class TransferRuntime:
+    """Agent runtime that answers every turn with a human-transfer request."""
+
+    def __init__(self):
+        self.requests = []
+
+    async def run(self, request):
+        self.requests.append(request)
+        yield AgentRuntimeEvent(
+            event_type=AgentRuntimeEventType.TRANSFER_REQUEST,
+            text="I'll arrange a call back.",
+            payload={"type": "HUMAN_ESCALATION_REQUEST", "reason": "explicit_request", "priority": "high"},
+        )
+
+
+def _inbox(h):
+    return asyncio.run(h.db.escalations.find({}).to_list(length=None))
+
+
+IDENTITY = {"lead_id": LEAD_ID, "from": PHONE, "call_sid": CALL_SID}
+
+
+def test_a_human_transfer_request_puts_one_callback_item_in_the_inbox():
+    script = [(0.2, dg_result("connect me to a human please"))]
+    with run_call(script=script, custom_parameters=IDENTITY, runtime=TransferRuntime(), window=0.2, hold=1.5) as h:
+        pass
+    (item,) = _inbox(h)
+    assert item["type"] == "call_human_requested" and item["status"] == "open"
+    assert item["ref_type"] == "call" and item["ref_id"] == CALL_SID
+    assert str(item["lead_id"]) == LEAD_ID
+    assert PHONE in item["title"]  # no lead record in the fake db, so the number is shown
+    assert "connect me to a human please" in item["reason"] and "explicit request" in item["reason"]
+    assert {o["key"] for o in item["options"]} == {"called_back", "not_needed"}
+
+
+def test_asking_for_a_human_twice_in_one_call_makes_one_item():
+    script = [(0.2, dg_result("get me a person")), (0.9, dg_result("hello? a person please"))]
+    with run_call(script=script, custom_parameters=IDENTITY, runtime=TransferRuntime(), window=0.2, hold=2.4) as h:
+        pass
+    assert len(_inbox(h)) == 1
+
+
+def test_an_inbox_failure_never_breaks_the_call():
+    script = [(0.2, dg_result("connect me to a human"))]
+    with patch.object(voice.call_items, "raise_human_requested", AsyncMock(side_effect=RuntimeError("db down"))):
+        with run_call(script=script, custom_parameters=IDENTITY, runtime=TransferRuntime(), window=0.2, hold=1.5) as h:
+            pass
+    h.persistence.complete_call.assert_awaited()  # the call still wrapped up normally
+
+
+def test_a_call_that_breaks_down_is_flagged_for_a_callback_even_before_the_caller_is_identified():
+    with run_call(dg_error=RuntimeError("401 unauthorized"), custom_parameters=IDENTITY, hold=0.6) as h:
+        pass
+    (item,) = _inbox(h)
+    assert item["type"] == "call_failed" and item["status"] == "open"
+    assert item["ref_id"].startswith("ws-")  # Twilio's start event was never read
+    assert "401 unauthorized" in item["reason"]

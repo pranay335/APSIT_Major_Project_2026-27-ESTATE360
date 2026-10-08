@@ -104,9 +104,30 @@ _DEAL_STAGES = (
 )
 
 
+async def _raise_stalled(db, lead: dict, deal: dict, now: datetime) -> None:
+    from app.services.inbox.schemas import DecisionOption
+    from app.services.inbox.service import raise_escalation
+
+    stage = LeadStage(lead["customer_state"]["stage"])
+    options = [DecisionOption(key="i_will_follow_up", label="I'll follow up myself", style="primary")]
+    if stage != LeadStage.BOOKED:  # a booked deal cannot go back to Nurturing
+        options.append(DecisionOption(key="nurture", label="Move to Nurturing", style="secondary"))
+    options.append(DecisionOption(key="mark_lost", label="Mark as Lost", style="danger"))
+    await raise_escalation(
+        db,
+        type="deal_stalled",
+        title=f"{lead['name']}'s deal has gone quiet",
+        reason=f"No activity for {STALL_DAYS} days while the lead is at {stage.value}. Decide what happens next.",
+        options=options,
+        dedupe_key=f"deal_stalled:{deal['_id']}:{now.isoformat()}",
+        lead_id=str(lead["_id"]), ref_type="deal", ref_id=str(deal["_id"]), now=now,
+    )
+
+
 async def _track_stall(db, lead: dict, now: datetime) -> None:
     """Keep `deals.stalled_since` true to life: set once a deal has had no activity for a week,
-    cleared when activity resumes. Quiet bookkeeping — it is not an action and does not count toward the cap."""
+    cleared when activity resumes. The first time it is set, a person is asked what to do (inbox
+    item `deal_stalled`). Nothing is sent to the lead, so this does not count toward the action cap."""
     if LeadStage(lead["customer_state"]["stage"]) not in _DEAL_STAGES:
         return
     deal = await db.deals.find_one({"lead_id": lead["_id"], "stage": {"$nin": [s.value for s in TERMINAL_DEAL_STAGES]}})
@@ -117,6 +138,7 @@ async def _track_stall(db, lead: dict, now: datetime) -> None:
     idle = now - last >= timedelta(days=STALL_DAYS)
     if idle and not deal.get("stalled_since"):
         await db.deals.update_one({"_id": deal["_id"]}, {"$set": {"stalled_since": now}})
+        await _raise_stalled(db, lead, deal, now)
     elif not idle and deal.get("stalled_since"):
         await db.deals.update_one({"_id": deal["_id"]}, {"$set": {"stalled_since": None}})
 

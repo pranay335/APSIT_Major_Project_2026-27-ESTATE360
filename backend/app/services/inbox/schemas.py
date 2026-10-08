@@ -38,8 +38,10 @@ class EscalationOut(BaseModel):
     resolved_at: datetime | None = None
     resolution: str | None = None
     resolved_by: str | None = None
+    resolution_note: str | None = None
 
 
 class ResolveIn(BaseModel):
     decision: str
     actor: str = "Manual"
+    note: str | None = None

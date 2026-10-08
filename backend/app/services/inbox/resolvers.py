@@ -14,4 +14,18 @@ async def _followups_exhausted(db, esc: dict, decision: str, actor: str) -> str:
     return "Left in Nurturing; no more automatic follow-ups."
 
 
+DEAL_STALLED = "deal_stalled"
+
+
+async def _deal_stalled(db, esc: dict, decision: str, actor: str) -> str:
+    if decision == "mark_lost":
+        await change_lead_stage(db, str(esc["lead_id"]), LeadStage.LOST, actor=actor)
+        return "Lead marked as Lost."
+    if decision == "nurture":
+        await change_lead_stage(db, str(esc["lead_id"]), LeadStage.NURTURING, actor=actor)
+        return "Moved to Nurturing; automatic follow-ups take over."
+    return "Left with you; no automatic action."
+
+
 register_resolver(FOLLOWUPS_EXHAUSTED, _followups_exhausted)
+register_resolver(DEAL_STALLED, _deal_stalled)

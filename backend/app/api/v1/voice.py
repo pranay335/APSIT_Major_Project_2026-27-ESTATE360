@@ -22,6 +22,7 @@ from app.services.agent_runtime.runtime import (
     get_agent_runtime,
 )
 from app.services.agent_runtime.schemas import CallOutcome
+from app.services.inbox import call_items
 from app.services.lead.dedup import normalize_phone
 from app.services.voice.chunker import SentenceChunker
 from app.services.voice.context import ContextManager
@@ -181,6 +182,17 @@ class CallSessionState:
     def is_generation_current(self, gen_id: int) -> bool:
         """Checks if a generation ID is still valid and has not been superseded or interrupted."""
         return gen_id == self.current_generation_id and not self.interruption_requested
+
+
+async def _raise_call_item(raise_fn, **kwargs) -> None:
+    """Put a callback task in the inbox. Best effort: an inbox problem must never disturb a live call."""
+    try:
+        from app.db.mongo import get_db
+
+        await raise_fn(get_db(), **kwargs)
+    except Exception as e:
+        log_voice_event("inbox_failure", {"error": str(e)})
+        print(f"[Inbox] Could not raise call item: {e}")
 
 
 @router.get("/metrics")
@@ -654,6 +666,15 @@ async def media_stream(ws: WebSocket):
                                 "lead_id": session_state.lead_id,
                                 "payload": event.payload,
                             })
+                            payload = event.payload if isinstance(event.payload, dict) else {}
+                            session_state.track_background_task(asyncio.create_task(_raise_call_item(
+                                call_items.raise_human_requested,
+                                call_ref=session_state.call_sid or session_state.stream_sid or "unknown",
+                                lead_id=session_state.lead_id, phone=session_state.phone,
+                                reason=str(payload.get("reason") or "caller_requested_human"),
+                                priority=str(payload.get("priority") or "normal"),
+                                last_words=session_state.conversation_state.last_user_utterance,
+                            )))
                             continue
 
                         if event.type != AgentRuntimeEventType.TEXT_DELTA:
@@ -1035,6 +1056,7 @@ async def media_stream(ws: WebSocket):
             cancel_flush()
 
     call_error = False
+    call_error_detail = ""
     try:
         async with ws_connect(
             DG_STT_URL,
@@ -1053,6 +1075,7 @@ async def media_stream(ws: WebSocket):
                 session_state.request_interruption()
     except Exception as e:
         call_error = True
+        call_error_detail = f"{type(e).__name__}: {e}"[:200]
         operational_metrics.record_stt_error()
         log_voice_event("call_error", {
             "session_id": session_state.stream_sid,
@@ -1066,6 +1089,15 @@ async def media_stream(ws: WebSocket):
         operational_metrics.record_call_end(str(session_id), duration=call_duration_s, success=not call_error)
         session_state.latency_metrics["call_duration_s"] = call_duration_s
         session_state.latency_metrics["barge_in_count"] = session_state.barge_in_count
+
+        # A broken call needs a person to call back. This runs even if Twilio's "start" event was
+        # never read (e.g. Deepgram refused the connection), so the caller may be unidentified.
+        if call_error:
+            await _raise_call_item(
+                call_items.raise_call_failed,
+                call_ref=session_state.call_sid or session_state.stream_sid or f"ws-{session_id}",
+                lead_id=session_state.lead_id, phone=session_state.phone, detail=call_error_detail,
+            )
 
         # Phase 6: Finalize call record and lead synchronization
         if session_state.stream_sid and not session_state.completed:

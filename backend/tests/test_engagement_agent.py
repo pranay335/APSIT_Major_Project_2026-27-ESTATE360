@@ -213,6 +213,41 @@ async def test_a_deal_is_marked_stalled_after_a_week_and_cleared_when_activity_r
     assert (await db.deals.find_one({}))["stalled_since"] is None
 
 
+async def test_a_stalled_deal_asks_a_person_once_and_mark_lost_closes_the_lead(client, db):
+    lead_id = await _qualified(client, db, prefs={"configuration_preference": "2BHK"})
+    await _unit(client)
+    await client.patch(f"/api/v1/leads/{lead_id}/preferences", json={"location_preference": "Thane"})
+    now = datetime.now(UTC)
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"customer_state.last_interaction_at": now - timedelta(days=9)}})
+
+    await _tick(db, now=now)
+    await _tick(db, now=now)  # same stall — must not ask again
+    items = [i for i in (await client.get("/api/v1/inbox")).json() if i["type"] == "deal_stalled"]
+    assert len(items) == 1
+    assert items[0]["ref_type"] == "deal" and items[0]["lead_id"] == lead_id
+    assert {o["key"] for o in items[0]["options"]} == {"i_will_follow_up", "nurture", "mark_lost"}
+
+    done = await client.post(f"/api/v1/inbox/{items[0]['id']}/resolve", json={"decision": "mark_lost", "actor": "Manager"})
+    assert done.status_code == 200
+    assert await _stage(client, lead_id) == "Lost"
+
+
+async def test_a_deal_that_resumes_and_stalls_again_asks_again(client, db):
+    lead_id = await _qualified(client, db, prefs={"configuration_preference": "2BHK"})
+    await _unit(client)
+    await client.patch(f"/api/v1/leads/{lead_id}/preferences", json={"location_preference": "Thane"})
+    now = datetime.now(UTC)
+    quiet = {"$set": {"customer_state.last_interaction_at": now - timedelta(days=9)}}
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, quiet)
+    await _tick(db, now=now)
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"customer_state.last_interaction_at": now}})
+    await _tick(db, now=now)  # activity resumed: stalled_since cleared
+    later = now + timedelta(days=20)
+    await _tick(db, now=later)  # quiet again, a new episode
+    stalled = [i for i in (await client.get("/api/v1/inbox", params={"status": "all"})).json() if i["type"] == "deal_stalled"]
+    assert len(stalled) == 2
+
+
 async def test_the_orchestrator_waits_while_a_details_form_is_out(client, db, monkeypatch):
     from app.services.orchestrator import service as orchestrator_service
 
