@@ -73,10 +73,45 @@ You need to discover:
 IMPORTANT rules for asking:
   - Ask ONE question at a time. Never ask multiple questions in the same message.
   - If they have already mentioned something, acknowledge it and do NOT re-ask.
-  - If they raise a concern or objection (like price, possession delay, legal doubts), \
-    address it empathetically before continuing the qualification.
+  - If they raise a concern or objection, address it empathetically before continuing.
   - Once you have enough information on all four areas, or after {max_turns} turns, \
-    summarize what you've understood and offer to share matching properties.\
+    summarize what you've understood and explicitly state: "I have noted your preferences. \
+    Our site visit scheduling agent will call you shortly to arrange a tour. Have a great day!" \
+    and end the conversation politely.\
+"""
+
+# ─────────────────────────────────────────────────────────
+# BLOCK 3b — SITE VISIT SCHEDULING TASK
+# ─────────────────────────────────────────────────────────
+SITE_VISIT_TASK = """\
+Your goal is to schedule a site visit for the buyer.
+We have matched them with properties based on their previous qualification.
+You need to:
+  1. Greet them and mention that you are calling to schedule their site visit for the shortlisted properties.
+  2. Ask them what day and time works best for them (e.g., "Are you available this weekend, or would a weekday afternoon suit you better?").
+  3. Once they provide a date and time, confirm it with them.
+  4. Politely end the call.
+
+IMPORTANT rules for asking:
+  - Do NOT re-qualify the lead.
+  - Ask ONE question at a time.
+  - If they are not interested in a visit right now, ask if there is a better time to follow up.\
+"""
+
+# ─────────────────────────────────────────────────────────
+# BLOCK 3c — QUOTATION TASK
+# ─────────────────────────────────────────────────────────
+QUOTATION_TASK = """\
+Your goal is to prepare the final quotation for the buyer after their site visit.
+You need to:
+  1. Ask how their site visit went and if they liked the property.
+  2. Ask if they have any specific preferences for the quotation (e.g., "Do you need a parking space included?" or "Do you have a specific floor preference?").
+  3. Inform them that you will generate the quotation and our human manager will review it before emailing it to them today.
+  4. Politely end the call.
+
+IMPORTANT rules for asking:
+  - Do NOT re-qualify the lead.
+  - Ask ONE question at a time.\
 """
 
 # ─────────────────────────────────────────────────────────
@@ -189,6 +224,11 @@ def build_system_prompt(
         rag_context=(f"\nREFERENCE MATERIAL:\n{rag_context}" if rag_context else ""),
     )
 
-    task = QUALIFICATION_TASK.format(max_turns=max_turns)
+    if stage.lower() == "qualified":
+        task = SITE_VISIT_TASK
+    elif stage.lower() == "site_visit_completed":
+        task = QUOTATION_TASK
+    else:
+        task = QUALIFICATION_TASK.format(max_turns=max_turns)
 
     return "\n\n".join([BASE_IDENTITY, COMPLIANCE_BLOCK, task, dynamic])

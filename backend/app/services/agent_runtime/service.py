@@ -102,15 +102,38 @@ async def run_qualification_agent(
         outcome = CallOutcome.ESCALATED_BY_GOVERNANCE
         disclosure_confirmed = False
     else:
-        outcome = CallOutcome.MOCK_QUALIFICATION_COMPLETED
-        # Hard-coded disclosure delivery, per Agent_Architecture_V1.md §5.2
-        # — not LLM-generated, so it can never drift or be skipped.
-        disclosure_confirmed = True
-        next_stage = _NEXT_STAGE.get(LeadStage(lead_doc["customer_state"]["stage"]))
-        if next_stage:
-            await set_lead_stage(
-                db, lead_id, next_stage, reason="Qualification call completed", actor="QualificationAgent", now=ended_at
-            )
+        from app.core.config import settings
+        
+        if settings.estate360_public_url:
+            from twilio.rest import Client
+            import os
+            
+            account_sid = settings.estate360_telephony_account_sid
+            auth_token = settings.estate360_telephony_auth_token
+            twilio_number = settings.estate360_twilio_from_number
+            my_number = lead_doc.get("phone") or settings.estate360_test_phone_number
+            
+            if not account_sid or not auth_token:
+                raise RuntimeError("Twilio credentials missing in .env")
+                
+            client = Client(account_sid, auth_token)
+            twiml_url = f"{settings.estate360_public_url.rstrip('/')}/api/v1/voice/twiml?lead_id={lead_id}"
+            
+            try:
+                client.calls.create(from_=twilio_number, to=my_number, url=twiml_url)
+                outcome = CallOutcome.IN_PROGRESS
+                disclosure_confirmed = False
+                next_stage = None
+            except Exception as e:
+                raise RuntimeError(f"Twilio call failed: {e}")
+        else:
+            outcome = CallOutcome.MOCK_QUALIFICATION_COMPLETED
+            disclosure_confirmed = True
+            next_stage = _NEXT_STAGE.get(LeadStage(lead_doc["customer_state"]["stage"]))
+            if next_stage:
+                await set_lead_stage(
+                    db, lead_id, next_stage, reason="Qualification call completed", actor="QualificationAgent", now=ended_at
+                )
 
     # PROPERTY_MATCH_CALL — Agent_Architecture_V1.md §3.2: invoked
     # synchronously within a Qualification Agent turn once the call
@@ -183,6 +206,35 @@ async def attach_matched_units(db: AsyncIOMotorDatabase, lead_id: str) -> bool:
         {"_id": deal["_id"]},
         {"$set": {"units_of_interest": [m.unit_id for m in matches], "updated_at": datetime.now(timezone.utc)}},
     )
+
+    # Automatically send property details via email if lead has an email address
+    if lead_doc.get("email"):
+        try:
+            from app.services.channels.service import send_message
+            from app.services.channels.schemas import MessageChannel
+            import logging
+            log = logging.getLogger(__name__)
+
+            body = f"Hello {lead_doc.get('name', '')},\n\nBased on your preferences, we found some excellent properties for you:\n\n"
+            for m in matches:
+                body += f"• {m.project_name} ({m.project_location})\n"
+                body += f"  Configuration: {m.configuration}\n"
+                body += f"  Base Price: ₹{m.base_price:,.0f}\n"
+                body += f"  Why it fits: {', '.join(m.match_reasons)}\n\n"
+            body += "We will reach out to schedule a site visit soon!\n\nBest Regards,\nVastu Realty"
+
+            await send_message(
+                db,
+                lead_id,
+                MessageChannel.EMAIL,
+                subject="Your Matched Properties - Vastu Realty",
+                body=body,
+            )
+            log.info(f"Sent property match email to lead {lead_id}")
+        except Exception as e:
+            log = logging.getLogger(__name__)
+            log.error(f"Failed to send property match email for lead {lead_id}: {e}")
+
     return True
 
 

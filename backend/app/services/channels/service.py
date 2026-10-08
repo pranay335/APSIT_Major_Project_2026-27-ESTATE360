@@ -114,14 +114,12 @@ async def send_message(
 
 
 def choose_message_channel(lead: dict) -> MessageChannel | None:
-    """The channel the system may message this lead on: preferred if consented,
-    else WhatsApp then email. Calls are excluded (no voice channel yet), and
-    email needs an address. None means we can't contact them."""
-    from app.services.followup.policy import choose_channel  # lazy: keeps this module's imports light
-
-    consent = {k: v for k, v in lead.get("consent", {}).items() if k != "call"}
-    ch = choose_channel(consent, lead.get("customer_state", {}).get("preferred_channel"), has_email=bool(lead.get("email")))
-    return MessageChannel(ch.value) if ch else None
+    """The channel the system may message this lead on.
+    Forced to EMAIL only, since WhatsApp is currently simulated and we want
+    all features to be delivered to real email inboxes for testing."""
+    if lead.get("email"):
+        return MessageChannel.EMAIL
+    return None
 
 
 async def list_outbox(db: AsyncIOMotorDatabase, *, lead_id: str | None = None, limit: int = 50) -> list[OutboxOut]:

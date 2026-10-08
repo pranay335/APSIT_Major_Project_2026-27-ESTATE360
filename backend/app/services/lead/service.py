@@ -391,3 +391,20 @@ def pre_lead_to_out(doc: dict) -> PreLeadOut:
         created_at=doc["created_at"],
         **{field: doc.get(field) for field in ATTRIBUTION_FIELDS},
     )
+async def delete_lead_and_data(db: AsyncIOMotorDatabase, lead_id: str) -> bool:
+    try:
+        oid = ObjectId(lead_id)
+        # Delete related data first
+        await db.deals.delete_many({"lead_id": oid})
+        await db.conversations.delete_many({"lead_id": oid})
+        await db.call_records.delete_many({"lead_id": oid})
+        await db.site_visits.delete_many({"lead_id": oid})
+        await db.quotations.delete_many({"lead_id": oid})
+        await db.bookings.delete_many({"lead_id": oid})
+        await db.follow_ups.delete_many({"lead_id": str(oid)})  # sometimes stored as str
+        
+        # Finally delete lead
+        result = await db.leads.delete_one({"_id": oid})
+        return result.deleted_count > 0
+    except Exception:
+        return False

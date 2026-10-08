@@ -41,6 +41,9 @@ class ExtractedPreferences(BaseModel):
     configuration_preference: Configuration | None = None
     location_preference: str | None = Field(default=None, max_length=100)
     timeline: str | None = Field(default=None, max_length=100)
+    site_visit_date: str | None = Field(default=None, max_length=100)
+    site_visit_time: str | None = Field(default=None, max_length=100)
+    quotation_preferences: str | None = Field(default=None, max_length=500)
 
     @field_validator("configuration_preference", mode="before")
     @classmethod
