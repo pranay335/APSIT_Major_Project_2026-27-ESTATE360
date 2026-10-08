@@ -42,6 +42,7 @@ from app.services.site_visit.service import (
     book_site_visit,
     reschedule_site_visit,
 )
+from app.services.visit_agent.confirmation import send_visit_confirmation
 from app.services.visit_agent.evaluation import evaluate_reviews
 from app.services.visit_agent.slots import generate_slots, label, pick_slots
 
@@ -185,6 +186,30 @@ async def create_invitation(
     return doc
 
 
+async def offer_slots_now(
+    db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_id: str, *, reschedule_visit_id: str | None = None, now: datetime | None = None
+) -> dict:
+    """A person asks the system to offer the lead time options right now (the manual twin of the
+    autonomous invite). Any open invitation is replaced so the lead only ever has one live set of
+    times. Raises VisitAgentError with a plain reason when nothing can be sent."""
+    now = now or datetime.now(timezone.utc)
+    lead = await get_lead(db, lead_id)
+    if not lead:
+        raise VisitAgentError("Lead not found.")
+    if choose_message_channel(lead) is None:
+        raise VisitAgentError("The lead hasn't agreed to WhatsApp or email, so time options can't be sent. Book a time yourself instead.")
+    previous = await get_pending_invitation(db, lead["_id"])
+    inv = await create_invitation(db, lead_id, reschedule_visit_id=reschedule_visit_id, attempt=1, now=now)
+    if not inv:
+        raise VisitAgentError("There are no free slots to offer, or the lead has no open deal.")
+    if await send_invitation(db, llm, inv, now=now) != "sent":
+        await db.visit_invitations.update_one({"_id": inv["_id"]}, {"$set": {"status": "closed"}})
+        raise VisitAgentError("The time options could not be delivered. Try again, or book a time yourself.")
+    if previous:
+        await db.visit_invitations.update_one({"_id": previous["_id"]}, {"$set": {"status": "closed"}})
+    return {"invitation_id": str(inv["_id"]), "slots": inv["slots"]}
+
+
 async def get_pending_invitation(db: AsyncIOMotorDatabase, lead_id: ObjectId) -> dict | None:
     return await db.visit_invitations.find_one({"lead_id": lead_id, "status": "pending"})
 
@@ -251,8 +276,7 @@ async def book_from_invitation(db: AsyncIOMotorDatabase, invitation_id: str, cho
         raise VisitAgentError(str(e)) from e
 
     await db.visit_invitations.update_one({"_id": inv["_id"]}, {"$set": {"status": "booked", "visit_id": visit.id, "booked_at": now}})
-    await _send_plain(db, str(inv["lead_id"]), T_CONFIRM, "Your site visit is confirmed",
-                      f"Your site visit is confirmed for {label(when)}. We look forward to seeing you!", now, related=("site_visit", visit.id))
+    await send_visit_confirmation(db, visit.id, rescheduled=bool(inv.get("reschedule_visit_id")), now=now)
     return f"Your visit is booked for {label(when)}. We'll send you a reminder."
 
 
@@ -373,8 +397,11 @@ async def record_lead_feedback(
 
 # ---- deciding -------------------------------------------------------------------------------------
 
-async def try_evaluate(db: AsyncIOMotorDatabase, llm: LLMClient | None, visit_id: str, *, now: datetime | None = None) -> str:
-    """Read the two reviews. Returns a short status."""
+async def try_evaluate(
+    db: AsyncIOMotorDatabase, llm: LLMClient | None, visit_id: str, *, now: datetime | None = None, wait_for_lead: bool = True
+) -> str:
+    """Read the two reviews. Returns a short status. `wait_for_lead=False` (a person chose to go ahead) skips
+    the wait for the lead's feedback and decides on the site head's review alone."""
     now = now or datetime.now(timezone.utc)
     doc = await _visit_doc(db, visit_id)
     if doc.get("evaluation"):
@@ -386,7 +413,7 @@ async def try_evaluate(db: AsyncIOMotorDatabase, llm: LLMClient | None, visit_id
         return "skipped:no_review"
     lead_fb = doc.get("lead_feedback")
     asked = doc.get("feedback_requested_at")
-    if not lead_fb and asked and now < _aware(asked) + timedelta(days=FEEDBACK_WAIT_DAYS):
+    if wait_for_lead and not lead_fb and asked and now < _aware(asked) + timedelta(days=FEEDBACK_WAIT_DAYS):
         return "skipped:waiting_for_lead"
 
     ev = evaluate_reviews(head["outcome"], lead_fb["rating"] if lead_fb else None, lead_fb["intent"] if lead_fb else None)

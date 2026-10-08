@@ -16,7 +16,6 @@ import {
   ShieldCheck,
   History,
   Sparkles,
-  CalendarPlus,
   Check,
   X,
   Send,
@@ -31,16 +30,20 @@ import {
   ChevronRight,
   ArrowRight,
   Info,
+  MoreHorizontal,
+  Pencil,
+  Wallet,
+  Home,
 } from "lucide-react";
-import { Trash2 } from "lucide-react";
-import { callLeadAgain, changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
+import { Eraser, Trash2 } from "lucide-react";
+import { callLeadAgain, changeLeadStage, eraseLead, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, qualifyLeadManually, runQualificationAgent } from "../api/agentRuntime";
 import { listDeals, updateDealValue } from "../api/deals";
-import { bookSiteVisit, listSiteVisits, markAttendance } from "../api/siteVisits";
-import { acceptQuotation, approveQuotation, cancelQuotation, confirmQuotation, createQuotation, dispatchQuotation, listQuotations, quotationPdfUrl } from "../api/quotations";
-import { confirmDispatch, createBooking, getPaymentSchedule, listBookings, recordPayment } from "../api/bookings";
+import { acceptQuotation, approveQuotation, cancelQuotation, confirmQuotation, createQuotation, dispatchQuotation, listQuotations, prepareQuotation, quotationPdfUrl } from "../api/quotations";
+import { bookManually, confirmDispatch, createBooking, getPaymentSchedule, listBookings, recordPayment } from "../api/bookings";
+import { listUnits } from "../api/properties";
 import { formatCurrency, formatRelativeTime, humanizeStage } from "../utils/format";
 import StatusBadge from "../components/StatusBadge";
 import AIConversationPanel from "../components/lead/AIConversationPanel";
@@ -49,6 +52,7 @@ import NextActionPanel from "../components/lead/NextActionPanel";
 import FollowUpPanel from "../components/lead/FollowUpPanel";
 import OutboxPanel from "../components/lead/OutboxPanel";
 import SiteVisitPanel from "../components/lead/SiteVisitPanel";
+import SelectedPropertyPanel from "../components/lead/SelectedPropertyPanel";
 import BookingAgentPanel from "../components/lead/BookingAgentPanel";
 import DecisionBadge from "../components/DecisionBadge";
 import PageHeader from "../components/ui/PageHeader";
@@ -139,6 +143,19 @@ export default function LeadDetail() {
     }
   }
 
+  async function handleEraseLead() {
+    if (!window.confirm(`Erase all personal data for ${lead.name}? Their name, phone, email, conversations, call transcripts and messages are anonymised and every consent is withdrawn. Deals, quotations and bookings are kept without anything that identifies them. This cannot be undone.`)) {
+      return;
+    }
+    try {
+      await eraseLead(leadId);
+      setLead(await getLead(leadId));
+      setCallNote({ ok: true, text: "Personal data erased. Consent is withdrawn on every channel." });
+    } catch (err) {
+      setCallNote({ ok: false, text: err.response?.data?.error?.message ?? "Couldn't erase the data." });
+    }
+  }
+
   async function handleDeleteLead() {
     if (!window.confirm("Are you sure you want to delete this lead? This will also delete all related deals, conversations, calls, visits, and quotations. This action cannot be undone.")) {
       return;
@@ -165,17 +182,19 @@ export default function LeadDetail() {
   const [matches, setMatches] = useState([]);
   const [prefsForm, setPrefsForm] = useState({ budgetMin: "", budgetMax: "", configuration: "", location: "" });
   const [prefsSaving, setPrefsSaving] = useState(false);
+  const [prefsEditing, setPrefsEditing] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false); // the "⋯" menu holding Erase data and Delete
   const [prefsError, setPrefsError] = useState(null);
   const [deal, setDeal] = useState(null);
   const [dealValueInput, setDealValueInput] = useState("");
   const [dealSaving, setDealSaving] = useState(false);
   const [dealError, setDealError] = useState(null);
-  const [siteVisit, setSiteVisit] = useState(null);
-  const [visitDateInput, setVisitDateInput] = useState("");
-  const [visitSaving, setVisitSaving] = useState(false);
-  const [visitError, setVisitError] = useState(null);
   const [quotations, setQuotations] = useState([]);
   const [quoteForm, setQuoteForm] = useState({ basePrice: "", discountPct: "" });
+  const [quoteNote, setQuoteNote] = useState(null);
+  const [prepUnitId, setPrepUnitId] = useState("");
+  const [prepDiscount, setPrepDiscount] = useState("");
+  const [unitLabels, setUnitLabels] = useState({}); // unit id → "Project · Tower A · 301 · 2BHK · ₹75,00,000"
   const [quoteSaving, setQuoteSaving] = useState(false);
   const [quoteError, setQuoteError] = useState(null);
   const [booking, setBooking] = useState(null);
@@ -183,6 +202,8 @@ export default function LeadDetail() {
   const [bookingForm, setBookingForm] = useState({ paymentPlanType: "DownPayment", bookingAmountPaid: "", installmentDueDate: "", installmentAmount: "" });
   const [bookingSaving, setBookingSaving] = useState(false);
   const [bookingError, setBookingError] = useState(null);
+  const [manualUnits, setManualUnits] = useState([]);
+  const [manualUnitId, setManualUnitId] = useState("");
 
   function reloadBooking(dealId) {
     listBookings({ dealId: dealId ?? deal?.id }).then((bookings) => {
@@ -191,6 +212,35 @@ export default function LeadDetail() {
       if (b) getPaymentSchedule(b.id).then(setPaymentSchedule).catch(() => {});
       else setPaymentSchedule([]);
     }).catch(() => {});
+  }
+
+  async function handleBookManually(e) {
+    e.preventDefault();
+    const unit = manualUnits.find((u) => u.id === manualUnitId);
+    if (!window.confirm(`Book ${unit ? `${unit.project_name} unit ${unit.unit_number}` : "this unit"} for ${lead.name}? The lead moves straight to Booked, skipping the remaining steps, and the unit is taken off the market.`)) {
+      return;
+    }
+    setBookingSaving(true);
+    setBookingError(null);
+    try {
+      const installments = bookingForm.installmentDueDate && bookingForm.installmentAmount
+        ? [{ due_date: bookingForm.installmentDueDate, amount_due: Number(bookingForm.installmentAmount) }]
+        : [];
+      await bookManually({
+        deal_id: deal.id, lead_id: leadId, unit_id: manualUnitId,
+        payment_plan_type: bookingForm.paymentPlanType,
+        booking_amount_paid: Number(bookingForm.bookingAmountPaid),
+        installments,
+      });
+      setLead(await getLead(leadId));
+      reloadBooking(deal.id);
+      reloadDeal();
+      reloadAuditLog();
+    } catch (err) {
+      setBookingError(err.response?.data?.error?.message ?? "Failed to book");
+    } finally {
+      setBookingSaving(false);
+    }
   }
 
   async function handleCreateBooking(e) {
@@ -268,6 +318,30 @@ export default function LeadDetail() {
     }
   }
 
+  // Prepare the quotation from the unit's price and send it (or leave a draft) — the manual twin of the agent.
+  async function handlePrepareQuotation(sendNow) {
+    setQuoteSaving(true);
+    setQuoteError(null);
+    setQuoteNote(null);
+    try {
+      const unitId = prepUnitId || deal.units_of_interest[0] || null;
+      const out = await prepareQuotation({ leadId, unitId, discountPct: prepDiscount === "" ? 0 : Number(prepDiscount), sendNow });
+      setQuoteNote({
+        delivered: "Quotation sent to the lead with the PDF attached.",
+        held: "Confirmed — but this is a deal over ₹1 Cr, so a manager must approve before it reaches the lead (see the Inbox).",
+        undelivered: "Quotation created, but it could not be delivered to the lead — see Messages sent.",
+        drafted: "Draft saved — check the PDF below, then confirm to send it.",
+      }[out.result] ?? "Done.");
+      reloadQuotations(deal.id);
+      reloadDeal();
+      setFollowUpKey((k) => k + 1);
+    } catch (err) {
+      setQuoteError(err.response?.data?.error?.message ?? "Couldn't prepare the quotation.");
+    } finally {
+      setQuoteSaving(false);
+    }
+  }
+
   async function handleApproveQuotation(quotationId) {
     setQuoteSaving(true);
     setQuoteError(null);
@@ -307,7 +381,7 @@ export default function LeadDetail() {
       reloadDeal();
       setFollowUpKey((k) => k + 1);
     } catch (err) {
-      setQuoteError(err.response?.data?.detail?.error?.message ?? "That didn't work. Please try again.");
+      setQuoteError(err.response?.data?.error?.message ?? "That didn't work. Please try again.");
     } finally {
       setQuoteSaving(false);
     }
@@ -339,42 +413,6 @@ export default function LeadDetail() {
       setDealValueInput(d?.deal_value ?? "");
     }).catch(() => {});
     getLead(leadId).then(setLead).catch(() => {});
-  }
-
-  function reloadSiteVisit() {
-    listSiteVisits({ leadId }).then((visits) => setSiteVisit(visits[visits.length - 1] ?? null)).catch(() => {});
-  }
-
-  async function handleBookSiteVisit(e) {
-    e.preventDefault();
-    setVisitSaving(true);
-    setVisitError(null);
-    try {
-      const unitId = deal.units_of_interest[0] ?? null;
-      const visit = await bookSiteVisit({
-        leadId, dealId: deal.id, unitId, scheduledAt: new Date(visitDateInput).toISOString(),
-      });
-      setSiteVisit(visit);
-      reloadDeal();
-    } catch (err) {
-      setVisitError(err.response?.data?.error?.message ?? "Failed to book site visit");
-    } finally {
-      setVisitSaving(false);
-    }
-  }
-
-  async function handleMarkAttendance(attended) {
-    setVisitSaving(true);
-    setVisitError(null);
-    try {
-      const updated = await markAttendance(siteVisit.id, attended);
-      setSiteVisit(updated);
-      reloadDeal();
-    } catch (err) {
-      setVisitError(err.response?.data?.error?.message ?? "Failed to update attendance");
-    } finally {
-      setVisitSaving(false);
-    }
   }
 
   async function handleSaveDealValue(e) {
@@ -432,6 +470,7 @@ export default function LeadDetail() {
       });
       setLead(updated);
       reloadMatches();
+      setPrefsEditing(false);
     } catch (err) {
       setPrefsError(err.response?.data?.error?.message ?? "Failed to save preferences");
     } finally {
@@ -510,10 +549,30 @@ export default function LeadDetail() {
     }
   }
 
+  // A person can book any open deal by hand (the form with a unit picker below). The normal booking
+  // form already covers an approved quotation that has a unit, so the manual one is for everything else.
+  const manualBookable =
+    !!deal && !booking && !["Booked", "Won", "Lost"].includes(deal.stage) &&
+    (!BOOKABLE_STAGES.has(deal.stage) || deal.units_of_interest.length === 0);
+
+  useEffect(() => {
+    if (!deal || !QUOTABLE_STAGES.has(deal.stage)) return;
+    listUnits()
+      .then((all) =>
+        setUnitLabels(Object.fromEntries(all.map((u) => [u.id, `${u.project_name} · ${u.tower ? `Tower ${u.tower} · ` : ""}Unit ${u.unit_number} · ${u.configuration} · ${formatCurrency(u.base_price)}`]))),
+      )
+      .catch(() => {});
+  }, [deal?.id, deal?.stage]);
+
+  useEffect(() => {
+    if (!manualBookable) return;
+    listUnits({ availabilityStatus: "Available" }).then(setManualUnits).catch(() => {});
+  }, [manualBookable]);
+
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getLead(leadId), getPreLeads(leadId), getAuditLog({ leadId }), getCallRecords(leadId), getMatches(leadId), listDeals({ leadId }), listSiteVisits({ leadId })])
-      .then(([leadData, preLeadData, auditData, callRecordData, matchData, dealData, visitData]) => {
+    Promise.all([getLead(leadId), getPreLeads(leadId), getAuditLog({ leadId }), getCallRecords(leadId), getMatches(leadId), listDeals({ leadId })])
+      .then(([leadData, preLeadData, auditData, callRecordData, matchData, dealData]) => {
         if (cancelled) return;
         setLead(leadData);
         setPreLeads(preLeadData);
@@ -523,7 +582,6 @@ export default function LeadDetail() {
         const d = dealData[0] ?? null;
         setDeal(d);
         setDealValueInput(d?.deal_value ?? "");
-        setSiteVisit(visitData[visitData.length - 1] ?? null);
         setPrefsForm({
           budgetMin: leadData.customer_state.budget_min ?? "",
           budgetMax: leadData.customer_state.budget_max ?? "",
@@ -634,9 +692,28 @@ export default function LeadDetail() {
             <button onClick={handleCallAgain} disabled={calling} className="btn-primary gap-1.5 py-1.5 px-3 disabled:opacity-60">
               <Phone size={14} /> <span className="hidden sm:inline">{calling ? "Calling…" : "Call again"}</span>
             </button>
-            <button onClick={handleDeleteLead} className="btn-secondary text-danger hover:border-danger/40 gap-1.5 py-1.5 px-3">
-              <Trash2 size={14} /> <span className="hidden sm:inline">Delete</span>
-            </button>
+            <div className="relative">
+              <button
+                onClick={() => setMoreOpen((o) => !o)}
+                onBlur={() => setTimeout(() => setMoreOpen(false), 150)}
+                aria-label="More actions"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                className="btn-secondary py-1.5 px-2.5"
+              >
+                <MoreHorizontal size={16} />
+              </button>
+              {moreOpen && (
+                <div role="menu" className="absolute right-0 mt-1 w-56 card p-1 z-20 shadow-lift">
+                  <button role="menuitem" onClick={handleEraseLead} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left rounded-lg hover:bg-gray-100" title="Data-erasure request: anonymise this lead's personal data">
+                    <Eraser size={14} /> Erase personal data
+                  </button>
+                  <button role="menuitem" onClick={handleDeleteLead} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left rounded-lg text-danger hover:bg-gray-100">
+                    <Trash2 size={14} /> Delete lead
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="w-px h-12 bg-gray-200 hidden sm:block" />
             {scoresUnlocked(stage) ? (
               <>
@@ -679,7 +756,22 @@ export default function LeadDetail() {
           </Panel>
 
           <Panel id="preferences" icon={UserRound} title="Preferences" subtitle="What the lead wants — filled in by the AI conversation, or by hand here">
-            <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
+            {!prefsEditing && (
+              <>
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                  <PrefTile icon={Wallet} label="Budget" value={formatBudgetRange(lead.customer_state.budget_min, lead.customer_state.budget_max)} />
+                  <PrefTile icon={Home} label="Configuration" value={lead.customer_state.configuration_preference} />
+                  <PrefTile icon={MapPin} label="Location" value={lead.customer_state.location_preference} />
+                </div>
+                <div className="mt-3 flex items-center justify-between gap-3">
+                  <p className="text-[11px] text-neutral">Updated automatically when an AI conversation captures them.</p>
+                  <button type="button" onClick={() => setPrefsEditing(true)} className="btn-secondary btn-sm shrink-0">
+                    <Pencil size={13} /> Edit
+                  </button>
+                </div>
+              </>
+            )}
+            {prefsEditing && <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
               <input
                 type="number"
                 min="0"
@@ -718,13 +810,13 @@ export default function LeadDetail() {
                 value={prefsForm.location}
                 onChange={(e) => setPrefsForm((f) => ({ ...f, location: e.target.value }))}
               />
-              <div className="col-span-2 md:col-span-4 flex items-center justify-between gap-3">
-                <p className="text-[11px] text-neutral">Updated automatically when an AI conversation captures them — or enter them yourself.</p>
+              <div className="col-span-2 md:col-span-4 flex items-center justify-end gap-2">
+                <button type="button" onClick={() => setPrefsEditing(false)} className="btn-ghost btn-sm shrink-0">Cancel</button>
                 <button type="submit" disabled={prefsSaving} className="btn-primary btn-sm shrink-0">
                   {prefsSaving ? "Saving…" : "Save preferences"}
                 </button>
               </div>
-            </form>
+            </form>}
             {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
           </Panel>
 
@@ -742,6 +834,21 @@ export default function LeadDetail() {
             )}
           </Panel>
 
+          {deal && (
+            <Panel id="selected-property" icon={Home} title="Selected property" subtitle="The unit this lead is going forward with — the site visit, quotation and booking all use it">
+              <SelectedPropertyPanel
+                deal={deal}
+                refreshKey={`${deal.stage}|${deal.confirmed_unit_id}|${deal.units_of_interest.join(",")}`}
+                onChanged={() => {
+                  reloadDeal();
+                  reloadMatches();
+                  reloadQuotations(deal.id);
+                  setFollowUpKey((k) => k + 1);
+                }}
+              />
+            </Panel>
+          )}
+
           <Panel id="ai-conversation" icon={MessageCircle} title="AI conversation & communication timeline" subtitle="Aarav qualifies the lead in a live chat — preferences are extracted and the stage moves on the outcome. Governance runs first.">
             <AIConversationPanel
               leadId={leadId}
@@ -752,7 +859,7 @@ export default function LeadDetail() {
             />
           </Panel>
 
-          <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen by the orchestrator from this lead's stage and facts. Governance is checked first.">
+          <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen from this lead's stage and facts; Governance checked first">
             <NextActionPanel
               leadId={leadId}
               refreshKey={`${stage}|${deal?.stage}|${deal?.units_of_interest?.length ?? 0}|${matches.length}|${lead.consent?.call?.granted}|${aiReloadKey}|${followUpKey}`}
@@ -760,7 +867,7 @@ export default function LeadDetail() {
             />
           </Panel>
 
-          <Panel id="follow-up" icon={Send} title="Follow-ups" subtitle="Re-engaging Nurturing leads — the agent drafts on a cadence, only on a channel the lead agreed to; a person sends it">
+          <Panel id="follow-up" icon={Send} title="Follow-ups" subtitle="Re-engaging Nurturing leads on a cadence, on agreed channels">
             <FollowUpPanel
               leadId={leadId}
               refreshKey={followUpKey}
@@ -774,9 +881,11 @@ export default function LeadDetail() {
           </Panel>
 
           {deal && (
-            <Panel id="site-visit" icon={MapPin} title="Site visit" subtitle="The system offers the lead time slots and books their choice; the site head then records how it went, the lead gives feedback, and both are read together to complete the visit">
+            <Panel id="site-visit" icon={MapPin} title="Site visit" subtitle="Offers the lead time slots, then records how the visit went">
               <SiteVisitPanel
                 leadId={leadId}
+                dealId={deal.id}
+                dealStage={deal.stage}
                 dealUnitIds={deal.units_of_interest ?? []}
                 refreshKey={`${stage}|${deal.stage}|${followUpKey}|${aiReloadKey}|${lead.updated_at}`}
                 onChanged={async () => {
@@ -790,9 +899,10 @@ export default function LeadDetail() {
           )}
 
           {deal && (
-            <Panel id="booking-agent" icon={BadgeIndianRupee} title="Booking" subtitle="After the buyer approves a quotation the system sends a booking form; you confirm the booking, and payment reminders then go out automatically">
+            <Panel id="booking-agent" icon={BadgeIndianRupee} title="Booking" subtitle="Booking form after quotation approval; you confirm, reminders follow">
               <BookingAgentPanel
                 leadId={leadId}
+                stage={stage}
                 refreshKey={`${stage}|${deal.stage}|${followUpKey}|${lead.updated_at}`}
                 onChanged={async () => {
                   setLead(await getLead(leadId));
@@ -804,7 +914,7 @@ export default function LeadDetail() {
             </Panel>
           )}
 
-          <Panel id="outbox" icon={Mail} title="Messages sent" subtitle="Everything the system sent, or was stopped from sending, to this lead — email goes out for real only if SMTP is configured; WhatsApp is simulated">
+          <Panel id="outbox" icon={Mail} title="Messages sent" subtitle="Everything sent, or blocked from sending, to this lead">
             <OutboxPanel leadId={leadId} refreshKey={`${followUpKey}-${aiReloadKey}-${lead.updated_at}`} />
           </Panel>
 
@@ -837,51 +947,57 @@ export default function LeadDetail() {
                   </button>
                 </form>
               </div>
-              <p className="text-xs text-neutral mb-4 flex items-start gap-1.5">
-                <ShieldCheck size={13} className="text-primary shrink-0 mt-px" />
-                Sending a quotation on a deal over ₹1 Cr is Governance-gated (FR-GOV-008) — the deal waits at Site Visit Completed for manager review.
-              </p>
+              {(deal.deal_value ?? 0) > 1_00_00_000 && (
+                <p className="text-xs text-neutral mb-4 flex items-start gap-1.5">
+                  <ShieldCheck size={13} className="text-primary shrink-0 mt-px" />
+                  This deal is over ₹1 Cr, so sending a quotation waits for manager review (FR-GOV-008).
+                </p>
+              )}
 
               {dealError && <div className="mb-3"><InlineError>{dealError}</InlineError></div>}
 
               {deal.stage === "Qualified" && (
-                <SubSection title="Book a site visit" icon={CalendarPlus}>
-                  <form onSubmit={handleBookSiteVisit} className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    <input
-                      type="datetime-local"
-                      aria-label="Site visit date and time"
-                      className="field !h-9 sm:!w-60"
-                      value={visitDateInput}
-                      onChange={(e) => setVisitDateInput(e.target.value)}
-                      required
-                    />
-                    <button type="submit" disabled={visitSaving || !visitDateInput} className="btn-primary btn-sm h-9">
-                      {visitSaving ? "Booking…" : "Book site visit"}
-                    </button>
-                  </form>
-                </SubSection>
+                <p className="mb-3 text-xs text-neutral">
+                  Site visits are booked, rescheduled and marked in the <a href="#site-visit" className="text-primary hover:underline">Site visit</a> panel above.
+                </p>
               )}
-
-              {deal.stage === "SiteVisitScheduled" && siteVisit && (
-                <SubSection title="Site visit" icon={MapPin}>
-                  <p className="text-sm text-gray-700 mb-3">
-                    Scheduled for <span className="font-medium">{new Date(siteVisit.scheduled_at).toLocaleString()}</span>
-                  </p>
-                  <div className="flex gap-2">
-                    <button onClick={() => handleMarkAttendance(true)} disabled={visitSaving} className="btn btn-sm bg-success text-white hover:bg-success/90">
-                      <Check size={13} /> Mark attended
-                    </button>
-                    <button onClick={() => handleMarkAttendance(false)} disabled={visitSaving} className="btn-secondary btn-sm">
-                      <X size={13} /> Not attended
-                    </button>
-                  </div>
-                </SubSection>
-              )}
-
-              {visitError && <div className="mb-3"><InlineError>{visitError}</InlineError></div>}
 
               {QUOTABLE_STAGES.has(deal.stage) && (
                 <SubSection title="Quotations" icon={FileText}>
+                  {["SiteVisitCompleted", "QuotationSent"].includes(deal.stage) && !quotations.some((q) => q.awaiting_confirmation) && (
+                    <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4">
+                      <p className="text-sm font-medium text-gray-900">
+                        {deal.stage === "SiteVisitCompleted" ? "The visit is done — send the lead their quotation" : "Send a revised quotation"}
+                      </p>
+                      <p className="mt-1 text-xs text-neutral">
+                        Priced from the unit's list price, with GST and charges added and a PDF attached. It goes to the lead by email and WhatsApp, with a link to approve or ask for changes.
+                        {deal.stage === "SiteVisitCompleted" && " The agent only does this by itself after a positive site-head review — this works after any visit."}
+                      </p>
+                      <div className="mt-3 flex flex-col sm:flex-row gap-2">
+                        <select aria-label="Unit to quote" className="field !h-9 sm:flex-1 min-w-0" value={prepUnitId} onChange={(e) => setPrepUnitId(e.target.value)}>
+                          <option value="">
+                            {deal.units_of_interest.length ? `Shortlisted: ${unitLabels[deal.units_of_interest[0]] ?? "first unit"}` : "Choose a unit…"}
+                          </option>
+                          {Object.entries(unitLabels).map(([id, label]) => (
+                            <option key={id} value={id}>{label}</option>
+                          ))}
+                        </select>
+                        <input
+                          type="number" min="0" max="100" step="0.5" placeholder="Discount %" aria-label="Discount percent for the quotation"
+                          className="field !h-9 sm:!w-32" value={prepDiscount} onChange={(e) => setPrepDiscount(e.target.value)}
+                        />
+                      </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button onClick={() => handlePrepareQuotation(true)} disabled={quoteSaving} className="btn-primary btn-sm">
+                          <Send size={13} /> {quoteSaving ? "Working…" : "Create & send to lead"}
+                        </button>
+                        <button onClick={() => handlePrepareQuotation(false)} disabled={quoteSaving} className="btn-secondary btn-sm">
+                          Save as draft to review first
+                        </button>
+                      </div>
+                      {quoteNote && <p role="status" className="mt-2 text-xs text-success">{quoteNote}</p>}
+                    </div>
+                  )}
                   {deal.units_of_interest.length === 0 ? (
                     <p className="text-xs text-neutral">No unit of interest on this Deal yet — set Preferences below so Property Matching can attach one.</p>
                   ) : (
@@ -1027,8 +1143,74 @@ export default function LeadDetail() {
                 </SubSection>
               )}
 
+              {manualBookable && (
+                <SubSection title="Book manually" icon={BadgeIndianRupee}>
+                  <p className="text-xs text-neutral mb-3">
+                    For a deal closed outside the system. The lead moves straight to Booked, skipping the site visit and quotation steps; the unit is taken off the market.
+                  </p>
+                  <form onSubmit={handleBookManually} className="grid sm:grid-cols-2 gap-2">
+                    <select
+                      aria-label="Unit to book"
+                      className="field !h-9 sm:col-span-2"
+                      value={manualUnitId}
+                      onChange={(e) => setManualUnitId(e.target.value)}
+                      required
+                    >
+                      <option value="">{manualUnits.length ? "Choose a unit…" : "No available units"}</option>
+                      {manualUnits.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.project_name} · {u.tower ? `Tower ${u.tower} · ` : ""}Unit {u.unit_number} · {u.configuration} · {formatCurrency(u.base_price)}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Payment plan"
+                      className="field !h-9"
+                      value={bookingForm.paymentPlanType}
+                      onChange={(e) => setBookingForm((f) => ({ ...f, paymentPlanType: e.target.value }))}
+                    >
+                      {PAYMENT_PLAN_TYPES.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Booking amount paid (₹)"
+                      aria-label="Booking amount paid"
+                      className="field !h-9"
+                      value={bookingForm.bookingAmountPaid}
+                      onChange={(e) => setBookingForm((f) => ({ ...f, bookingAmountPaid: e.target.value }))}
+                      required
+                    />
+                    <input
+                      type="date"
+                      aria-label="Balance installment due date"
+                      className="field !h-9"
+                      value={bookingForm.installmentDueDate}
+                      onChange={(e) => setBookingForm((f) => ({ ...f, installmentDueDate: e.target.value }))}
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Balance installment (₹, optional)"
+                      aria-label="Balance installment amount"
+                      className="field !h-9"
+                      value={bookingForm.installmentAmount}
+                      onChange={(e) => setBookingForm((f) => ({ ...f, installmentAmount: e.target.value }))}
+                    />
+                    <div className="sm:col-span-2">
+                      <button type="submit" disabled={bookingSaving || !manualUnitId} className="btn-primary btn-sm h-9">
+                        {bookingSaving ? "Booking…" : "Book manually"}
+                      </button>
+                    </div>
+                  </form>
+                  {bookingError && <div className="mt-2"><InlineError>{bookingError}</InlineError></div>}
+                </SubSection>
+              )}
+
               {booking && (
-                <SubSection title={`Booking · ${booking.payment_plan_type} · ${formatCurrency(booking.booking_amount_paid)} paid`} icon={Receipt}>
+                <SubSection title={`Booking ·${booking.payment_plan_type} · ${formatCurrency(booking.booking_amount_paid)} paid`} icon={Receipt}>
                   <div className="mb-3">
                     {booking.dispatch_confirmed_by ? (
                       <span className="pill-success">
@@ -1087,7 +1269,7 @@ export default function LeadDetail() {
             </Panel>
           )}
 
-          <Panel icon={Bot} title="Qualification Agent" subtitle="Mocked call — the Governance check (DNC, calling hours, consent) is real and mandatory before every run">
+          <Panel icon={Bot} title="Qualification Agent" subtitle="Governance (DNC, calling hours, consent) is checked before every run">
             <div className="flex flex-wrap items-center gap-3 mb-4">
               <button onClick={handleRunQualificationAgent} disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)} className="btn-primary btn-shine">
                 {agentRunning ? (
@@ -1241,7 +1423,10 @@ export default function LeadDetail() {
                 {auditLog.map((entry) => (
                   <li key={entry.id} className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-mono text-xs text-gray-900 truncate">{entry.action_type}</p>
+                      <p className="text-sm text-gray-900 truncate">{ACTION_LABELS[entry.action_type] ?? entry.action_type.replace(/_/g, " ")}</p>
+                      {entry.decision !== "Allowed" && entry.rules_checked?.find((r) => !r.result) && (
+                        <p className="text-[11px] text-danger">{entry.rules_checked.find((r) => !r.result).reason}</p>
+                      )}
                       <p className="text-[11px] text-neutral">{new Date(entry.timestamp).toLocaleString()}</p>
                     </div>
                     <DecisionBadge decision={entry.decision} />
@@ -1287,6 +1472,42 @@ function Panel({ id, icon: Icon, title, subtitle, children }) {
     </section>
   );
 }
+
+// ₹85 L, ₹1.2 Cr — Indian units, readable at a glance.
+function inr(n) {
+  if (n >= 1_00_00_000) return `₹${(n / 1_00_00_000).toFixed(2).replace(/\.?0+$/, "")} Cr`;
+  if (n >= 1_00_000) return `₹${(n / 1_00_000).toFixed(2).replace(/\.?0+$/, "")} L`;
+  return `₹${Math.round(n).toLocaleString("en-IN")}`;
+}
+
+function formatBudgetRange(min, max) {
+  if (min == null && max == null) return null;
+  if (min != null && max != null) return min === max ? inr(min) : `${inr(min)} – ${inr(max)}`;
+  return max != null ? `Up to ${inr(max)}` : `From ${inr(min)}`;
+}
+
+function PrefTile({ icon: Icon, label, value }) {
+  return (
+    <div className="rounded-xl border border-gray-100 bg-gray-50/70 p-3.5">
+      <p className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-neutral">
+        <Icon size={13} className="text-primary" /> {label}
+      </p>
+      <p className={`mt-1.5 text-[15px] font-semibold tabular-nums ${value ? "text-gray-900" : "text-gray-400 font-normal"}`}>{value ?? "Not captured yet"}</p>
+    </div>
+  );
+}
+
+const ACTION_LABELS = {
+  outbound_call: "Outbound call",
+  whatsapp_send: "WhatsApp message",
+  email_send: "Email",
+  quotation_dispatch: "Quotation sent",
+  deal_stage_change: "Deal stage change",
+  site_visit_booking: "Site visit booking",
+  booking_dispatch_confirmation: "Booking confirmation",
+  manual_booking: "Manual booking",
+  data_erasure: "Data erasure",
+};
 
 function SubSection({ title, icon: Icon, children }) {
   return (
@@ -1459,7 +1680,7 @@ function ConsentSwitch({ label, granted, updating, onToggle, isDefault = false }
     >
       <span className={`text-xs font-medium ${granted ? "text-success" : "text-neutral"}`}>
         {updating ? "…" : granted ? "Granted" : "Not granted"}
-        {granted && isDefault && !updating && <span className="ml-1 font-normal text-neutral" title="Switched on automatically (demo mode), not given by the lead">(default)</span>}
+        {granted && isDefault && !updating && <span className="ml-1 font-normal text-neutral" title="Switched on automatically (demo mode), not given by the lead">(assumed)</span>}
       </span>
       <span className={`relative w-9 h-5 rounded-full transition-colors ${granted ? "bg-success" : "bg-gray-300"}`}>
         <motion.span

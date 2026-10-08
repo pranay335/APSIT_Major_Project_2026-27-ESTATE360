@@ -17,7 +17,9 @@ MOCK_DNC_REGISTRY: set[str] = {
 MOCK_DLT_TEMPLATE_REGISTRY: set[str] = {
     "site_visit_confirmation_v1",
     "payment_reminder_t7_v1",
+    "payment_reminder_t3_v1",
     "payment_reminder_t0_v1",
+    "payment_overdue_notice_v1",
     "lead_ack_v1",
     "nurture_followup_v1",
     "site_visit_invite_v1",

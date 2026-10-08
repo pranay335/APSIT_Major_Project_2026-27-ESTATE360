@@ -22,6 +22,17 @@ export async function markFollowUpSent(id) {
   return data;
 }
 
+// The system sends the draft now (governance-checked, recorded in Messages sent) — the manual twin of autonomy.
+export async function sendFollowUpNow(id) {
+  const { data } = await apiClient.post(`/follow-ups/${id}/send-now`);
+  return data;
+}
+
+export async function editFollowUp(id, { message, subject }) {
+  const { data } = await apiClient.patch(`/follow-ups/${id}`, { message, subject: subject ?? null });
+  return data;
+}
+
 export async function discardFollowUp(id) {
   const { data } = await apiClient.post(`/follow-ups/${id}/discard`);
   return data;

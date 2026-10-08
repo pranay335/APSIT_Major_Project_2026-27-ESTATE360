@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     # Public URL of the frontend, used to build links sent to leads (the lead portal).
     estate360_public_base_url: str = "http://localhost:5173"
 
+    # Who the lead is told to ask for: shown on site-visit confirmation emails. Leave the phone empty to omit it.
+    estate360_company_name: str = "Vastu Realty"
+    estate360_agent_name: str = "Site Head"
+    estate360_agent_phone: str = ""
+    estate360_agent_email: str = ""
+
     # Email sending. Leave the host empty to simulate (messages are recorded in the
     # outbox but not delivered). Works with any SMTP server, e.g. Gmail with an app password.
     estate360_smtp_host: str = ""

@@ -27,26 +27,28 @@ class ProviderResult:
 class Provider(Protocol):
     name: str
 
-    async def send(self, *, to: str, subject: str | None, body: str, attachments: list[Attachment]) -> ProviderResult: ...
+    async def send(self, *, to: str, subject: str | None, body: str, attachments: list[Attachment], html: str | None = None) -> ProviderResult: ...
 
 
 class SimulatedProvider:
     def __init__(self, name: str):
         self.name = name
 
-    async def send(self, *, to: str, subject: str | None, body: str, attachments: list[Attachment]) -> ProviderResult:
+    async def send(self, *, to: str, subject: str | None, body: str, attachments: list[Attachment], html: str | None = None) -> ProviderResult:
         return ProviderResult(OutboxStatus.SIMULATED, self.name)
 
 
 class SmtpEmailProvider:
     name = "smtp"
 
-    def _deliver(self, to: str, subject: str | None, body: str, attachments: list[Attachment]) -> None:
+    def _deliver(self, to: str, subject: str | None, body: str, attachments: list[Attachment], html: str | None = None) -> None:
         msg = EmailMessage()
         msg["From"] = settings.estate360_smtp_from or settings.estate360_smtp_user
         msg["To"] = to
         msg["Subject"] = subject or "Message from Vastu Realty"
         msg.set_content(body)
+        if html:
+            msg.add_alternative(html, subtype="html")
         for a in attachments:
             maintype, _, subtype = a.content_type.partition("/")
             msg.add_attachment(a.data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=a.filename)
@@ -57,9 +59,9 @@ class SmtpEmailProvider:
                 smtp.login(settings.estate360_smtp_user, settings.estate360_smtp_password)
             smtp.send_message(msg)
 
-    async def send(self, *, to: str, subject: str | None, body: str, attachments: list[Attachment]) -> ProviderResult:
+    async def send(self, *, to: str, subject: str | None, body: str, attachments: list[Attachment], html: str | None = None) -> ProviderResult:
         try:
-            await asyncio.to_thread(self._deliver, to, subject, body, attachments)
+            await asyncio.to_thread(self._deliver, to, subject, body, attachments, html)
         except (smtplib.SMTPException, OSError) as e:
             # Type only — the message text can echo the address or credentials.
             raise ProviderError(f"SMTP delivery failed: {type(e).__name__}") from e

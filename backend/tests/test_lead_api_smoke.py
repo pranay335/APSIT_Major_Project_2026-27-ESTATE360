@@ -72,3 +72,10 @@ async def test_a_repeat_touchpoint_does_not_re_dispatch_the_qualification_agent(
 
     records_resp = await client.get(f"/api/v1/agent-runtime/leads/{lead_id}/call-records")
     assert len(records_resp.json()) == 1  # only from the first creation, not the repeat touchpoint
+
+
+async def test_a_single_lead_reports_its_touchpoint_count(client):
+    """The lead page's Attribution card reads pre_lead_count from GET /leads/{id}; it must match the contact history."""
+    child_id = await _make_child_campaign(client)
+    lead = (await client.post("/api/v1/leads", json={"name": "Asha Rao", "phone": "9876500123", "campaign_id": child_id, "channel": "webform"})).json()
+    assert (await client.get(f"/api/v1/leads/{lead['id']}")).json()["pre_lead_count"] == 1

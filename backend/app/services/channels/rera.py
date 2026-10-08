@@ -4,6 +4,8 @@ A message that is about a project must carry that project's RERA disclosure. Whi
 is about: the ones the sender names, otherwise the projects behind the units on the lead's open deal.
 A message that refers to no project (e.g. a first "tell us your requirements" note) gets no footer.
 """
+from html import escape
+
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -42,3 +44,16 @@ def with_disclosure(body: str, projects: list[dict]) -> str:
     if not lines or MARKER in body:
         return body
     return body.rstrip() + f"\n\n{MARKER}\n" + "\n".join(f"• {line}" for line in lines)
+
+
+def html_with_disclosure(html: str, projects: list[dict]) -> str:
+    """The HTML twin of `with_disclosure`: the same lines in a small footer, once."""
+    lines = [disclosure_line(p) for p in projects if has_number(p)]
+    if not lines or MARKER in html:
+        return html
+    footer = (
+        '<p style="margin:16px 0 0;font-size:11px;line-height:1.5;color:#6b7280;">'
+        f"<strong>{MARKER}</strong><br>" + "<br>".join(f"&bull; {escape(line)}" for line in lines) + "</p>"
+    )
+    marker = "<!--rera-->"
+    return html.replace(marker, footer + marker, 1) if marker in html else html + footer

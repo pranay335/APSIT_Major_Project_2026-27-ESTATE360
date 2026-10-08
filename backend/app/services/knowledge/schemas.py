@@ -36,6 +36,8 @@ class PropertyProjectCreate(BaseModel):
     # Optional wording for the RERA disclosure added to buyer messages; the default sentence is used if empty.
     rera_disclosure: str | None = None
     possession_date: date | None = None
+    # Link to the site on a map (e.g. a Google Maps share link). Sent in site-visit emails; if empty, a map search for the name and location is used.
+    map_url: str | None = None
 
 
 class PropertyProjectOut(BaseModel):
@@ -45,7 +47,33 @@ class PropertyProjectOut(BaseModel):
     rera_registration_number: str
     rera_disclosure: str | None = None
     possession_date: date | None = None
+    map_url: str | None = None
     created_at: datetime
+
+
+class PropertyProjectUpdate(BaseModel):
+    """Edit a project. Only the fields sent change; the registration number cannot be blanked
+    (a project without one cannot be messaged about)."""
+
+    name: str | None = Field(default=None, min_length=1)
+    location: str | None = Field(default=None, min_length=1)
+    rera_registration_number: str | None = Field(default=None, min_length=1)
+    rera_disclosure: str | None = None  # "" clears the custom wording
+    possession_date: date | None = None
+    map_url: str | None = None  # "" clears it
+
+
+class PropertyUnitDetailsUpdate(BaseModel):
+    """FR-INV-001 — edit a unit's descriptive fields. Price and availability have their own endpoints
+    (price changes append to the history, FR-INV-004)."""
+
+    tower: str | None = None
+    floor: int | None = None
+    unit_number: str | None = Field(default=None, min_length=1)
+    carpet_area: float | None = Field(default=None, gt=0)
+    facing: str | None = None
+    configuration: Configuration | None = None
+    amenities: list[str] | None = None
 
 
 class PropertyUnitPriceUpdate(BaseModel):

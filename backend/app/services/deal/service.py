@@ -198,11 +198,55 @@ async def update_deal_value(db: AsyncIOMotorDatabase, deal_id: str, deal_value: 
     return _to_out(updated)
 
 
+class UnitSelectionError(ValueError):
+    """The chosen unit can't be selected for this deal (taken, booked, or the deal is closed)."""
+
+
+async def select_unit(db: AsyncIOMotorDatabase, deal_id: str, unit_id: str, *, actor: str = "Manual") -> dict:
+    """The property this deal is about: put it first on the shortlist and remember it as the confirmed unit, so the
+    site visit, quotation and booking all use it. A unit already booked or sold can't be chosen. Returns the deal and
+    whether an already-sent quotation is now for a different unit."""
+    from datetime import datetime, timezone
+
+    from bson import ObjectId
+
+    deal = await db.deals.find_one({"_id": ObjectId(deal_id)}) if ObjectId.is_valid(deal_id) else None
+    if not deal:
+        raise DealNotFoundError(f"Deal {deal_id!r} does not exist")
+    if deal["stage"] in (LeadStage.BOOKED.value, LeadStage.WON.value, LeadStage.LOST.value):
+        raise UnitSelectionError(f"This deal is already {deal['stage']}, so its property can't be changed.")
+    if await db.bookings.find_one({"deal_id": deal["_id"]}):
+        raise UnitSelectionError("This deal already has a booking.")
+    unit = await db.property_units.find_one({"_id": ObjectId(unit_id)}) if ObjectId.is_valid(unit_id) else None
+    if not unit:
+        raise UnitSelectionError("That unit doesn't exist.")
+    shortlisted = [str(u) for u in deal.get("units_of_interest") or []]
+    status = unit.get("availability_status", "Available")
+    if status in ("Booked", "Sold") or (status in ("Reserved", "OnHold") and unit_id not in shortlisted):
+        raise UnitSelectionError(f"That unit is {status}, so it can't be selected.")
+
+    now = datetime.now(timezone.utc)
+    ordered = [unit_id] + [u for u in shortlisted if u != unit_id]
+    await db.deals.update_one(
+        {"_id": deal["_id"]}, {"$set": {"units_of_interest": ordered, "confirmed_unit_id": unit_id, "updated_at": now}}
+    )
+    # What is still to happen should point at the new unit: the options not yet answered, and a visit not yet held.
+    await db.visit_invitations.update_many({"deal_id": deal["_id"], "status": "pending"}, {"$set": {"unit_id": unit_id}})
+    await db.site_visits.update_many(
+        {"deal_id": deal["_id"], "evaluation": {"$exists": False}, "site_head_review": {"$exists": False}}, {"$set": {"unit_id": unit_id}}
+    )
+    stale = await db.quotations.count_documents(
+        {"deal_id": deal["_id"], "unit_id": {"$ne": unit_id}, "status": {"$in": ["Sent", "Accepted"]}}
+    ) > 0
+    return {"deal": _to_out(await db.deals.find_one({"_id": deal["_id"]})), "quotation_stale": stale}
+
+
 def _to_out(doc: dict) -> DealOut:
     return DealOut(
         id=str(doc["_id"]),
         lead_id=str(doc["lead_id"]),
         units_of_interest=doc.get("units_of_interest", []),
+        confirmed_unit_id=doc.get("confirmed_unit_id"),
         deal_value=doc.get("deal_value"),
         stage=LeadStage(doc["stage"]),
         win_probability=doc.get("win_probability"),

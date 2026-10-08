@@ -62,6 +62,7 @@ async def send_message(
     *,
     body: str,
     subject: str | None = None,
+    html: str | None = None,
     attachments: list[Attachment] | None = None,
     template_id: str | None = None,
     related: dict | None = None,
@@ -82,11 +83,12 @@ async def send_message(
     projects = await rera.referenced_projects(db, lead, project_ids)
     projects_missing_rera = [p.get("name", "?") for p in projects if not rera.has_number(p)]
     body = rera.with_disclosure(body, projects)
+    html = rera.html_with_disclosure(html, projects) if html and channel == MessageChannel.EMAIL else None
 
     to = lead.get("email") if channel == MessageChannel.EMAIL else lead.get("phone")
     base = {
         "lead_id": lead["_id"], "channel": channel.value, "to": to, "subject": subject, "body": body,
-        "attachments": [a.meta() for a in attachments], "template_id": template_id,
+        "attachments": [a.meta() for a in attachments], "has_html": bool(html), "template_id": template_id,
         "related": related, "created_at": now, "sent_at": None, "error": None,
     }
 
@@ -116,7 +118,7 @@ async def send_message(
 
     provider = providers.get_email_provider() if channel == MessageChannel.EMAIL else providers.get_whatsapp_provider()
     try:
-        result = await provider.send(to=to, subject=subject, body=body, attachments=attachments)
+        result = await provider.send(to=to, subject=subject, body=body, attachments=attachments, html=html)
     except providers.ProviderError as e:
         out = await record(OutboxStatus.FAILED, provider.name, str(e))
         raise ChannelSendError(str(e), out) from e

@@ -108,6 +108,24 @@ def test_discount_threshold_passes_when_no_discount_requested():
     assert result.result is True
 
 
+def test_discount_threshold_follows_the_configured_limit(monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "estate360_quotation_max_auto_discount_pct", 2.0)
+    assert check_discount_threshold(3.0).result is False  # fine at 5%, too much at a stricter 2%
+    assert "2.0% auto-approval threshold" in check_discount_threshold(3.0).reason
+
+    monkeypatch.setattr(settings, "estate360_quotation_max_auto_discount_pct", 12.0)
+    assert check_discount_threshold(10.0).result is True  # was refused at the old hardcoded 5%
+    assert check_discount_threshold(12.5).result is False
+
+
+def test_the_default_limit_is_still_five_percent():
+    from app.core.config import Settings
+
+    assert Settings.model_fields["estate360_quotation_max_auto_discount_pct"].default == 5.0
+
+
 # --- High-value deal gate (FR-GOV-008) -----------------------------------
 
 def test_high_value_gate_passes_under_threshold():

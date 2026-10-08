@@ -54,6 +54,13 @@ export async function callLeadAgain(leadId) {
   return data;
 }
 
+// A data-erasure request: anonymises the lead's personal data and withdraws all consent. Deals, quotations
+// and bookings are kept without anything that identifies the person.
+export async function eraseLead(leadId) {
+  const { data } = await apiClient.post(`/leads/${leadId}/erase`);
+  return data;
+}
+
 export async function deleteLead(leadId) {
   const { data } = await apiClient.delete(`/leads/${leadId}`);
   return data;

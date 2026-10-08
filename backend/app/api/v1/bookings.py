@@ -3,6 +3,7 @@ FR-PAY-001 through FR-PAY-007."""
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import BaseModel
 
 from app.db.mongo import get_db
 from app.services.deal.service import DealNotFoundError
@@ -19,6 +20,8 @@ from app.services.booking.service import (
     BookingNotFoundError,
     DispatchAlreadyConfirmedError,
     InstallmentNotFoundError,
+    ManualBookingError,
+    book_manually,
     confirm_dispatch,
     create_booking,
     get_booking,
@@ -77,6 +80,21 @@ async def _decide_request(db, request_id: str, decision: str, actor: str):
         raise HTTPException(status_code=409, detail={"error": {"code": "invalid_state", "message": str(e)}})
 
 
+class SendFormIn(BaseModel):
+    lead_id: str
+
+
+@router.post("/requests/send-form", status_code=201)
+async def post_send_form(payload: SendFormIn, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Send (or re-send) the booking form now — the manual twin of the autonomous step."""
+    from app.services.booking_agent.service import BookingAgentError, send_form_now
+
+    try:
+        return await send_form_now(db, payload.lead_id)
+    except BookingAgentError as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "cannot_send", "message": str(e)}})
+
+
 @router.post("/requests/{request_id}/confirm")
 async def post_confirm_request(request_id: str, payload: ConfirmDispatch, db: AsyncIOMotorDatabase = Depends(get_db)):
     return await _decide_request(db, request_id, "confirm", payload.confirmed_by)
@@ -101,6 +119,22 @@ async def post_booking(payload: BookingCreate, db: AsyncIOMotorDatabase = Depend
         )
     except (LeadNotFoundError, DealNotFoundError, UnitNotFoundError) as e:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+
+
+@router.post("/manual", response_model=BookingOut, status_code=201)
+async def post_manual_booking(payload: BookingCreate, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """A person books a unit for a deal closed offline: the deal is walked to Booked, skipping the
+    site-visit and quotation steps that were never recorded."""
+    try:
+        return await book_manually(
+            db, deal_id=payload.deal_id, lead_id=payload.lead_id, unit_id=payload.unit_id,
+            payment_plan_type=payload.payment_plan_type, booking_amount_paid=payload.booking_amount_paid,
+            installments=payload.installments,
+        )
+    except (LeadNotFoundError, DealNotFoundError, UnitNotFoundError) as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+    except ManualBookingError as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "cannot_book", "message": str(e)}})
 
 
 @router.get("", response_model=list[BookingOut])

@@ -32,6 +32,7 @@ async def create_project(db: AsyncIOMotorDatabase, payload: PropertyProjectCreat
         "rera_registration_number": payload.rera_registration_number,
         "rera_disclosure": (payload.rera_disclosure or "").strip() or None,
         "possession_date": payload.possession_date.isoformat() if payload.possession_date else None,
+        "map_url": (payload.map_url or "").strip() or None,
         "created_at": now,
     }
     result = await db.property_projects.insert_one(doc)
@@ -116,6 +117,67 @@ async def update_unit_availability(db: AsyncIOMotorDatabase, unit_id: str, avail
     return await get_unit(db, unit_id)
 
 
+class NothingToChangeError(ValueError):
+    """The update named no field."""
+
+
+class UnitInUseError(ValueError):
+    """The unit is part of a deal, quotation, booking or site visit and cannot be deleted."""
+
+
+def _oid(value: str) -> ObjectId:
+    return ObjectId(value) if ObjectId.is_valid(value or "") else ObjectId("0" * 24)
+
+
+async def update_project(db: AsyncIOMotorDatabase, project_id: str, changes: dict) -> PropertyProjectOut:
+    if not changes:
+        raise NothingToChangeError("Send at least one field to change.")
+    if not await db.property_projects.find_one({"_id": _oid(project_id)}):
+        raise ProjectNotFoundError(f"project_id {project_id!r} does not reference an existing PropertyProject")
+    if "possession_date" in changes and changes["possession_date"] is not None:
+        changes["possession_date"] = changes["possession_date"].isoformat()
+    if "map_url" in changes:
+        changes["map_url"] = (changes["map_url"] or "").strip() or None
+    if "rera_disclosure" in changes:
+        changes["rera_disclosure"] = (changes["rera_disclosure"] or "").strip() or None
+    for field in ("name", "location", "rera_registration_number"):
+        if field in changes:
+            changes[field] = changes[field].strip()
+    await db.property_projects.update_one({"_id": _oid(project_id)}, {"$set": changes})
+    return _project_to_out(await db.property_projects.find_one({"_id": _oid(project_id)}))
+
+
+async def update_unit_details(db: AsyncIOMotorDatabase, unit_id: str, changes: dict) -> PropertyUnitOut:
+    if not changes:
+        raise NothingToChangeError("Send at least one field to change.")
+    if not await db.property_units.find_one({"_id": _oid(unit_id)}):
+        raise UnitNotFoundError(f"unit_id {unit_id!r} does not reference an existing PropertyUnit")
+    if "configuration" in changes and changes["configuration"] is not None:
+        changes["configuration"] = changes["configuration"].value
+    changes["updated_at"] = datetime.now(timezone.utc)
+    await db.property_units.update_one({"_id": _oid(unit_id)}, {"$set": changes})
+    return await get_unit(db, unit_id)
+
+
+async def delete_unit(db: AsyncIOMotorDatabase, unit_id: str) -> None:
+    """Remove a unit that nothing refers to. A unit that is on a deal's shortlist, quoted, booked or
+    has a site visit keeps its record: deleting it would break those, so it is refused instead."""
+    oid = _oid(unit_id)
+    if not await db.property_units.find_one({"_id": oid}):
+        raise UnitNotFoundError(f"unit_id {unit_id!r} does not reference an existing PropertyUnit")
+    forms = [oid, str(oid)]  # references are stored as either an ObjectId or its string
+    used_by = {
+        "deals": await db.deals.count_documents({"units_of_interest": {"$in": forms}}),
+        "quotations": await db.quotations.count_documents({"unit_id": {"$in": forms}}),
+        "bookings": await db.bookings.count_documents({"unit_id": {"$in": forms}}),
+        "site visits": await db.site_visits.count_documents({"unit_id": {"$in": forms}}),
+    }
+    in_use = {name: n for name, n in used_by.items() if n}
+    if in_use:
+        raise UnitInUseError("This unit is in use (" + ", ".join(f"{n} {name}" for name, n in in_use.items()) + ") and cannot be deleted.")
+    await db.property_units.delete_one({"_id": oid})
+
+
 async def list_units(
     db: AsyncIOMotorDatabase,
     *,
@@ -156,6 +218,7 @@ def _project_to_out(doc: dict) -> PropertyProjectOut:
         rera_registration_number=doc["rera_registration_number"],
         rera_disclosure=doc.get("rera_disclosure"),
         possession_date=doc.get("possession_date"),
+        map_url=doc.get("map_url"),
         created_at=doc["created_at"],
     )
 

@@ -54,6 +54,7 @@ class DealOut(BaseModel):
     id: str
     lead_id: str
     units_of_interest: list[str] = Field(default_factory=list)
+    confirmed_unit_id: str | None = None  # the property this deal is about (chosen by a person or the lead)
     deal_value: float | None = None
     stage: LeadStage
     win_probability: int | None = None

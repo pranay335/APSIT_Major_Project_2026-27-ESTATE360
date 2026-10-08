@@ -12,7 +12,6 @@ from app.core.config import settings
 from app.services.governance.schemas import RuleCheckResult
 
 HIGH_VALUE_DEAL_THRESHOLD_INR = 1_00_00_000  # ₹1 Crore, VD §8.11 / FR-GOV-008
-DEFAULT_DISCOUNT_THRESHOLD_PCT = 5.0  # placeholder until business config exists
 IST = ZoneInfo("Asia/Kolkata")
 
 
@@ -81,13 +80,15 @@ def check_discount_threshold(discount_pct: float | None) -> RuleCheckResult:
     """FR-GOV-007 — discounts beyond threshold require manager approval.
     Note: a failed check here means ESCALATE, not BLOCK outright (see
     service.py's decision assembly) — this function only reports the fact."""
+    # Configurable (ESTATE360_QUOTATION_MAX_AUTO_DISCOUNT_PCT): the same limit the quotation agent offers on its own.
+    threshold = settings.estate360_quotation_max_auto_discount_pct
     if discount_pct is None or discount_pct <= 0:
         return RuleCheckResult(rule="discount_threshold", result=True, reason="No discount requested")
-    if discount_pct > DEFAULT_DISCOUNT_THRESHOLD_PCT:
+    if discount_pct > threshold:
         return RuleCheckResult(
             rule="discount_threshold",
             result=False,
-            reason=f"{discount_pct}% exceeds the {DEFAULT_DISCOUNT_THRESHOLD_PCT}% auto-approval threshold",
+            reason=f"{discount_pct}% exceeds the {threshold}% auto-approval threshold",
         )
     return RuleCheckResult(rule="discount_threshold", result=True, reason=f"{discount_pct}% within auto-approval threshold")
 

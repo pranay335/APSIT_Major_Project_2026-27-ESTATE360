@@ -44,6 +44,42 @@ export async function submitSiteHeadReview(visitId, { outcome, likedUnitId, note
   return data;
 }
 
+// Finishing a visit by hand — the manual twins of the lead's feedback link and the Inbox decision.
+export async function requestFeedback(visitId) {
+  const { data } = await apiClient.post(`/site-visits/${visitId}/request-feedback`);
+  return data;
+}
+
+export async function enterLeadFeedback(visitId, { rating, intent, likedUnitId, comments }) {
+  const { data } = await apiClient.post(`/site-visits/${visitId}/lead-feedback`, {
+    rating, intent, liked_unit_id: likedUnitId || null, comments: comments || null,
+  });
+  return data;
+}
+
+export async function decideNow(visitId) {
+  const { data } = await apiClient.post(`/site-visits/${visitId}/decide-now`);
+  return data;
+}
+
+// decision: "positive" (go ahead with a quotation) | "nurture" | "second_visit"
+export async function decideVisit(visitId, decision) {
+  const { data } = await apiClient.post(`/site-visits/${visitId}/decide`, { decision });
+  return data;
+}
+
+// Send the lead a fresh set of time options now (replaces any open set).
+export async function offerTimes(leadId) {
+  const { data } = await apiClient.post("/site-visits/invitations", { lead_id: leadId });
+  return data;
+}
+
+// Offer new times for an existing visit (a no-show, or a change of plan).
+export async function offerNewTimes(visitId) {
+  const { data } = await apiClient.post(`/site-visits/${visitId}/offer-new-times`);
+  return data;
+}
+
 // Slot invitations the system has sent a lead (newest first).
 export async function listVisitInvitations(leadId) {
   const { data } = await apiClient.get("/site-visits/invitations", { params: { lead_id: leadId } });
