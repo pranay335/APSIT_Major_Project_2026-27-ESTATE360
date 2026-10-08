@@ -34,6 +34,36 @@ const ACTION_LABELS = {
   booking_escalated: "booking items escalated",
 };
 
+// Plain-English name for each kind of inbox item (raw type keys never reach the screen).
+const TYPE_LABELS = {
+  call_human_requested: "Caller wants a person",
+  call_failed: "Call broke down",
+  deal_stalled: "Deal gone quiet",
+  followups_exhausted: "Follow-ups used up",
+  lead_unresponsive: "Lead unresponsive",
+  no_matching_inventory: "No matching property",
+  quotation_confirm: "Confirm quotation",
+  quotation_high_value: "High-value approval",
+  quotation_undeliverable: "Quotation not delivered",
+  quotation_discount_request: "Discount request",
+  quotation_needs_human: "Quotation needs you",
+  quotation_no_response: "Quotation unanswered",
+  visit_not_scheduling: "Visit not scheduled",
+  visit_overdue: "Visit overdue",
+  visit_reviews_conflict: "Visit reviews disagree",
+  booking_confirm: "Confirm booking",
+  payment_verify: "Verify payment",
+  booking_complete: "Booking complete?",
+  payment_overdue: "Payment overdue",
+  booking_needs_human: "Booking needs you",
+};
+
+function typeLabel(type) {
+  return TYPE_LABELS[type] ?? type.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+const VIEWS = [["open", "Needs you"], ["resolved", "Handled"], ["dismissed", "Dismissed"]];
+
 function describeActions(actions) {
   const entries = Object.entries(actions ?? {});
   if (!entries.length) return "nothing needed doing";
@@ -126,6 +156,8 @@ function AutonomyCard({ status, onChange }) {
 function ItemCard({ item, onChanged }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
+  const [note, setNote] = useState("");
+  const [noting, setNoting] = useState(false);
   const open = item.status === "open";
 
   async function act(key, fn) {
@@ -145,7 +177,10 @@ function ItemCard({ item, onChanged }) {
     <li className="card p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <p className="font-medium text-gray-900">{item.title}</p>
+          <p className="font-medium text-gray-900">
+            <span className="pill-neutral mr-2 align-middle">{typeLabel(item.type)}</span>
+            {item.title}
+          </p>
           <p className="mt-1 text-sm text-neutral max-w-2xl">{item.reason}</p>
           <p className="mt-2 text-xs text-neutral flex flex-wrap items-center gap-x-3 gap-y-1">
             {item.lead_id && (
@@ -162,6 +197,23 @@ function ItemCard({ item, onChanged }) {
             {!open && <span className="pill-neutral">{item.status === "dismissed" ? "Dismissed" : "Handled"}{item.resolved_by ? ` by ${item.resolved_by}` : ""}</span>}
           </p>
           {!open && item.resolution && <p className="mt-1 text-xs text-gray-700">{item.resolution}</p>}
+          {!open && item.resolution_note && <p className="mt-1 text-xs text-gray-700">Note: {item.resolution_note}</p>}
+          {open && (
+            noting ? (
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                maxLength={500}
+                placeholder="Note with your decision (optional)"
+                aria-label="Note with your decision"
+                className="mt-3 w-full max-w-md rounded-lg border border-gray-200 px-3 py-1.5 text-sm"
+              />
+            ) : (
+              <button onClick={() => setNoting(true)} className="mt-3 text-xs text-primary hover:underline">
+                Add a note
+              </button>
+            )
+          )}
         </div>
         {open && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -169,7 +221,7 @@ function ItemCard({ item, onChanged }) {
               <button
                 key={o.key}
                 disabled={busy !== null}
-                onClick={() => act(o.key, () => resolveInboxItem(item.id, o.key))}
+                onClick={() => act(o.key, () => resolveInboxItem(item.id, o.key, note))}
                 className={o.style === "primary" ? "btn-primary btn-sm" : o.style === "danger" ? "btn-ghost btn-sm text-danger" : "btn-secondary btn-sm"}
               >
                 {busy === o.key ? "Working…" : o.label}
@@ -191,6 +243,8 @@ export default function Inbox() {
   const [items, setItems] = useState(null);
   const [status, setStatus] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [kind, setKind] = useState("all");
+  const [turningOn, setTurningOn] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -205,8 +259,25 @@ export default function Inbox() {
 
   useEffect(() => {
     setItems(null);
+    setKind("all");
     load();
   }, [load]);
+
+  async function turnAutonomyOn() {
+    setTurningOn(true);
+    try {
+      await setAutonomy(true);
+      await load();
+    } finally {
+      setTurningOn(false);
+    }
+  }
+
+  // Counts per kind for the filter chips; a chip for a kind that has since emptied disappears.
+  const counts = (items ?? []).reduce((acc, i) => ({ ...acc, [i.type]: (acc[i.type] ?? 0) + 1 }), {});
+  const activeKind = kind === "all" || counts[kind] ? kind : "all"; // the chosen kind may have just emptied
+  const shown = (items ?? []).filter((i) => activeKind === "all" || i.type === activeKind);
+  const autonomyOff = status && !status.enabled;
 
   // Keep it live while the page is open.
   useEffect(() => {
@@ -222,7 +293,7 @@ export default function Inbox() {
         description="Everything the system won't decide on its own — and the switch that controls how much it does by itself."
         actions={
           <div className="flex rounded-xl border border-gray-200 p-0.5 text-sm">
-            {[["open", "Needs you"], ["resolved", "Handled"]].map(([v, label]) => (
+            {VIEWS.map(([v, label]) => (
               <button key={v} onClick={() => setView(v)} className={`px-3 h-8 rounded-lg font-medium ${view === v ? "bg-primary/10 text-primary" : "text-neutral hover:text-gray-900"}`}>
                 {label}
               </button>
@@ -238,15 +309,50 @@ export default function Inbox() {
       ) : !items ? (
         <Skeleton className="h-28" />
       ) : items.length === 0 ? (
-        <EmptyState
-          icon={view === "open" ? CheckCheck : InboxIcon}
-          title={view === "open" ? "Nothing needs you" : "Nothing handled yet"}
-          description={view === "open" ? "The system has no open decisions waiting for a person." : "Items you resolve will appear here."}
-        />
+        view === "open" ? (
+          <EmptyState
+            icon={CheckCheck}
+            title="Nothing needs you"
+            description={
+              autonomyOff
+                ? "Autonomy is off, so follow-up, visit and payment items only appear once it's on. Calls that need a person and quotation or booking requests from leads show up here either way."
+                : "The system has no open decisions waiting for a person."
+            }
+            action={
+              autonomyOff ? (
+                <button onClick={turnAutonomyOn} disabled={turningOn} className="btn-primary btn-sm">
+                  <Bot size={13} /> {turningOn ? "Turning on…" : "Turn autonomy on"}
+                </button>
+              ) : null
+            }
+          />
+        ) : (
+          <EmptyState
+            icon={InboxIcon}
+            title={view === "resolved" ? "Nothing handled yet" : "Nothing dismissed"}
+            description={view === "resolved" ? "Items you resolve will appear here." : "Items you dismiss will appear here."}
+          />
+        )
       ) : (
-        <ul className="space-y-3">
-          {items.map((i) => <ItemCard key={i.id} item={i} onChanged={load} />)}
-        </ul>
+        <>
+          {Object.keys(counts).length > 1 && (
+            <div className="flex flex-wrap gap-2 mb-4" role="group" aria-label="Filter by kind">
+              {[["all", "All", items.length], ...Object.entries(counts).map(([t, n]) => [t, typeLabel(t), n])].map(([t, label, n]) => (
+                <button
+                  key={t}
+                  onClick={() => setKind(t)}
+                  aria-pressed={activeKind === t}
+                  className={`px-3 h-8 rounded-full text-xs font-medium border ${activeKind === t ? "bg-primary/10 text-primary border-primary/30" : "text-neutral border-gray-200 hover:text-gray-900"}`}
+                >
+                  {label} · {n}
+                </button>
+              ))}
+            </div>
+          )}
+          <ul className="space-y-3">
+            {shown.map((i) => <ItemCard key={i.id} item={i} onChanged={load} />)}
+          </ul>
+        </>
       )}
     </div>
   );

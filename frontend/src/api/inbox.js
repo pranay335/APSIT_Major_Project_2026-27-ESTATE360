@@ -11,8 +11,10 @@ export async function getInboxCount() {
   return data.open;
 }
 
-export async function resolveInboxItem(id, decision) {
-  const { data } = await apiClient.post(`/inbox/${id}/resolve`, { decision });
+export async function resolveInboxItem(id, decision, note) {
+  const body = { decision };
+  if (note && note.trim()) body.note = note.trim();
+  const { data } = await apiClient.post(`/inbox/${id}/resolve`, body);
   return data;
 }
 
