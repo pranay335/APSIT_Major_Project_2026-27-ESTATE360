@@ -7,8 +7,12 @@ import json
 import time
 
 from datetime import datetime, timezone
+from xml.sax.saxutils import quoteattr
 import httpx
-from fastapi import APIRouter, WebSocket, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, Request, Response
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
+from app.db.mongo import get_db
 from websockets.asyncio.client import connect as ws_connect
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
@@ -21,6 +25,7 @@ from app.services.agent_runtime.runtime import (
     get_agent_runtime,
 )
 from app.services.agent_runtime.schemas import CallOutcome
+from app.services.inbox import call_items
 from app.services.lead.dedup import normalize_phone
 from app.services.voice.chunker import SentenceChunker
 from app.services.voice.context import ContextManager
@@ -31,9 +36,10 @@ from app.services.voice.intelligence import (
     create_intelligence_provider,
 )
 from app.services.voice.memory import get_conversation_memory
+from app.services.voice.outbound import CallPlacementError, place_ai_call
 from app.services.voice.observability import log_voice_event, operational_metrics
 from app.services.voice.persistence import get_voice_persistence
-from app.services.voice.prompts import DISCLOSURE_STATEMENT, build_system_prompt
+from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, build_system_prompt
 from app.services.voice.security import (
     reconstruct_public_webhook_url,
     validate_lead_id,
@@ -182,6 +188,26 @@ class CallSessionState:
         return gen_id == self.current_generation_id and not self.interruption_requested
 
 
+async def _raise_call_item(raise_fn, **kwargs) -> None:
+    """Put a callback task in the inbox. Best effort: an inbox problem must never disturb a live call."""
+    try:
+        from app.db.mongo import get_db
+
+        await raise_fn(get_db(), **kwargs)
+    except Exception as e:
+        log_voice_event("inbox_failure", {"error": str(e)})
+        print(f"[Inbox] Could not raise call item: {e}")
+
+
+@router.post("/leads/{lead_id}/call")
+async def call_lead_again(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The lead page's "Call again": the AI agent rings this lead now (governance applies)."""
+    try:
+        return await place_ai_call(db, lead_id, actor="Manual")
+    except CallPlacementError as e:
+        raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
+
+
 @router.get("/metrics")
 async def get_voice_metrics():
     """Retrieve operational metrics for voice calls."""
@@ -285,27 +311,79 @@ async def get_twiml(request: Request):
         except Exception:
             lead_id = None
 
-    query_parts = []
-    if from_num:
-        query_parts.append(f"from={from_num}")
-    if call_sid:
-        query_parts.append(f"call_sid={call_sid}")
-    if lead_id:
-        query_parts.append(f"lead_id={lead_id}")
-    query_str = ("?" + "&".join(query_parts)) if query_parts else ""
-    # XML requires & → &amp; inside attribute values; Twilio decodes it correctly.
-    query_str_xml = query_str.replace("&", "&amp;")
+    # Twilio drops any query string on a <Stream> URL, so identifiers travel as <Parameter>
+    # elements and arrive in the WebSocket "start" event under customParameters.
+    stream_params = {"from": from_num, "call_sid": call_sid, "lead_id": lead_id}
+    param_xml = "".join(
+        f"\n            <Parameter name={quoteattr(k)} value={quoteattr(str(v))} />"
+        for k, v in stream_params.items()
+        if v
+    )
 
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
+    stream_url = f"wss://{host}/api/v1/voice/media-stream"
+    if lead_id:
+        # Unlike a query string, a path segment survives Twilio. It lets the WebSocket name the lead
+        # from the first byte, even if the call fails before Twilio's "start" event arrives.
+        stream_url += f"/{lead_id}"
 
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Connect>
-        <Stream url="wss://{host}/api/v1/voice/media-stream{query_str_xml}" />
+        <Stream url={quoteattr(stream_url)}>{param_xml}
+        </Stream>
     </Connect>
     <Pause length="120"/>
 </Response>"""
     return Response(content=twiml, media_type="application/xml")
+
+
+_CALL_STATUS_PROBLEMS = {
+    "failed": "could not be connected",
+    "busy": "found the line busy",
+    "no-answer": "was not answered",
+    "canceled": "was cancelled before it connected",
+}
+
+
+@router.post("/status")
+async def twilio_call_status(request: Request):
+    """Twilio's final word on a call this app placed. A call that never connected is a callback task."""
+    client_ip = request.client.host if request.client else "unknown"
+    if not webhook_rate_limiter.is_allowed(client_ip):
+        return Response(content="Rate limit exceeded", status_code=429)
+
+    from urllib.parse import parse_qs
+
+    parsed = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True)
+    form = {k: v[0] if len(v) == 1 else v for k, v in parsed.items()}
+    signature = request.headers.get("X-Twilio-Signature")
+    if not validate_twilio_signature(str(request.url), form, signature, headers=dict(request.headers)):
+        return Response(content="Invalid Twilio signature", status_code=403)
+
+    status = str(form.get("CallStatus", "")).lower()
+    problem = _CALL_STATUS_PROBLEMS.get(status)
+    cause = "The phone network reported that the call did not connect"
+    detail = f"Twilio status: {status}"
+    if problem:
+        if form.get("ErrorCode"):
+            detail += f", error {form['ErrorCode']}: {form.get('ErrorMessage') or 'no message'}"
+    elif status == "completed" and str(form.get("CallDuration", "")).isdigit():
+        # Carrier voicemail "answers" at once, so an unanswered call often shows up as a very short
+        # completed call rather than as no-answer.
+        seconds = int(form["CallDuration"])
+        if seconds <= settings.estate360_short_call_seconds:
+            problem = "ended after a few seconds, so it was probably not answered"
+            cause = "The call connected but ended almost at once, which usually means voicemail or no pick-up"
+            detail += f", lasted {seconds}s"
+    if problem:
+        await _raise_call_item(
+            call_items.raise_call_failed,
+            call_ref=form.get("CallSid") or "unknown",
+            lead_id=validate_lead_id(request.query_params.get("lead_id")),
+            phone=form.get("To"), detail=detail, what=problem, cause=cause,
+        )
+    return Response(status_code=204)
 
 
 async def tts(text: str) -> bytes:
@@ -376,7 +454,8 @@ async def play_audio(
 
 
 @router.websocket("/media-stream")
-async def media_stream(ws: WebSocket):
+@router.websocket("/media-stream/{lead_id}")
+async def media_stream(ws: WebSocket, lead_id: str | None = None):
     """Main Twilio Media Stream WebSocket handler supporting full-duplex audio, streaming LLM, and barge-in."""
     await ws.accept()
 
@@ -401,7 +480,7 @@ async def media_stream(ws: WebSocket):
     query_params = ws.query_params
     session_state.phone = query_params.get("from") or query_params.get("From")
     session_state.call_sid = query_params.get("call_sid") or query_params.get("CallSid")
-    session_state.lead_id = query_params.get("lead_id")
+    session_state.lead_id = validate_lead_id(lead_id) or query_params.get("lead_id")
     if session_state.lead_id:
         session_state.conversation_state.lead_id = session_state.lead_id
 
@@ -653,6 +732,15 @@ async def media_stream(ws: WebSocket):
                                 "lead_id": session_state.lead_id,
                                 "payload": event.payload,
                             })
+                            payload = event.payload if isinstance(event.payload, dict) else {}
+                            session_state.track_background_task(asyncio.create_task(_raise_call_item(
+                                call_items.raise_human_requested,
+                                call_ref=session_state.call_sid or session_state.stream_sid or "unknown",
+                                lead_id=session_state.lead_id, phone=session_state.phone,
+                                reason=str(payload.get("reason") or "caller_requested_human"),
+                                priority=str(payload.get("priority") or "normal"),
+                                last_words=session_state.conversation_state.last_user_utterance,
+                            )))
                             continue
 
                         if event.type != AgentRuntimeEventType.TEXT_DELTA:
@@ -793,7 +881,14 @@ async def media_stream(ws: WebSocket):
                 event = msg.get("event")
 
                 if event == "start":
-                    session_state.stream_sid = msg["start"]["streamSid"]
+                    start_info = msg["start"]
+                    custom = start_info.get("customParameters") or {}
+                    session_state.call_sid = start_info.get("callSid") or custom.get("call_sid") or session_state.call_sid
+                    session_state.lead_id = validate_lead_id(custom.get("lead_id")) or session_state.lead_id
+                    session_state.phone = custom.get("from") or session_state.phone
+                    if session_state.lead_id:
+                        session_state.conversation_state.lead_id = session_state.lead_id
+                    session_state.stream_sid = start_info["streamSid"]
                     session_state.conversation_state.session_id = session_state.stream_sid
                     log_voice_event("call_started", {
                         "session_id": session_state.stream_sid,
@@ -854,6 +949,15 @@ async def media_stream(ws: WebSocket):
 
         except Exception:
             stop_event.set()
+        finally:
+            # The Twilio side is finished; close Deepgram now so the call is finalized promptly
+            # instead of waiting for Deepgram's own idle timeout.
+            stop_event.set()
+            if dg_ws_holder[0]:
+                try:
+                    await dg_ws_holder[0].close()
+                except Exception:
+                    pass
 
     async def keepalive():
         try:
@@ -867,8 +971,98 @@ async def media_stream(ws: WebSocket):
         except asyncio.CancelledError:
             pass
 
+    async def speak_canned(text: str, gen_id: int, heard: str):
+        """Speaks a fixed line (no LLM) and records it; used to ask the caller to repeat."""
+        try:
+            session_state.assistant_is_speaking = True
+            tts_task = asyncio.create_task(tts(text))
+            session_state.active_tts_tasks.add(tts_task)
+            session_state.current_tts_task = tts_task
+            audio = await tts_task
+            session_state.active_tts_tasks.discard(tts_task)
+
+            if not session_state.is_generation_current(gen_id):
+                session_state.assistant_is_speaking = False
+                return
+
+            if audio and session_state.stream_sid:
+                playback_task = asyncio.create_task(
+                    play_audio(ws, audio, session_state.stream_sid, f"reprompt_gen_{gen_id}", gen_id, session_state)
+                )
+                session_state.current_playback_task = playback_task
+                await playback_task
+            else:
+                session_state.assistant_is_speaking = False
+
+            now = datetime.now(timezone.utc).isoformat()
+            for role, line in (("user", f"[unclear] {heard}"), ("assistant", text)):
+                session_state.transcript.append({"role": role, "text": line, "timestamp": now})
+                if session_state.stream_sid:
+                    session_state.track_background_task(
+                        asyncio.create_task(persistence.append_turn(session_state.stream_sid, role, line))
+                    )
+        except asyncio.CancelledError:
+            session_state.assistant_is_speaking = False
+        except Exception as e:
+            session_state.assistant_is_speaking = False
+            print(f"[Reprompt error] {e}")
+
     async def transcriber():
         dg_ws = dg_ws_holder[0]
+        # Deepgram splits one spoken sentence into several finals at every short pause. Hold them
+        # for a moment and answer the whole utterance once, instead of replying to each fragment.
+        pending: list[tuple[str, float]] = []
+        flush_task: asyncio.Task | None = None
+        reprompts_in_row = 0
+        last_final_time = 0.0
+
+        def cancel_flush():
+            nonlocal flush_task
+            if flush_task and not flush_task.done():
+                flush_task.cancel()
+            flush_task = None
+
+        async def dispatch_pending():
+            nonlocal flush_task, reprompts_in_row
+            await asyncio.sleep(settings.estate360_voice_turn_merge_window_seconds)
+            parts = list(pending)
+            pending.clear()
+            flush_task = None
+            if not parts:
+                return
+
+            text = " ".join(t for t, _ in parts)
+            words = sum(len(t.split()) for t, _ in parts) or 1
+            confidence = sum(c * len(t.split()) for t, c in parts) / words
+            log_voice_event("stt_final", {
+                "session_id": session_state.stream_sid,
+                "call_sid": session_state.call_sid,
+                "length": len(text),
+                "fragments": len(parts),
+                "confidence": round(confidence, 3),
+            })
+
+            session_state.current_generation_id += 1
+            gen_id = session_state.current_generation_id
+
+            if confidence < settings.estate360_voice_min_stt_confidence and reprompts_in_row < 2:
+                reprompts_in_row += 1
+                print(f"[Caller unclear] confidence={confidence:.2f} heard={text!r}")
+                log_voice_event("stt_low_confidence", {
+                    "session_id": session_state.stream_sid,
+                    "call_sid": session_state.call_sid,
+                    "confidence": round(confidence, 3),
+                })
+                session_state.current_generation_task = asyncio.create_task(
+                    speak_canned(REPROMPT_TEXT, gen_id, text)
+                )
+                return
+
+            reprompts_in_row = 0
+            session_state.current_generation_task = asyncio.create_task(
+                process_turn(text, gen_id, last_final_time)
+            )
+
         try:
             async for raw in dg_ws:
                 if stop_event.is_set():
@@ -883,6 +1077,7 @@ async def media_stream(ws: WebSocket):
                     continue
 
                 transcript = alts[0].get("transcript", "").strip()
+                confidence = float(alts[0].get("confidence", 1.0) or 0.0)
                 is_final = result.get("is_final", False)
 
                 if not transcript:
@@ -902,6 +1097,8 @@ async def media_stream(ws: WebSocket):
 
                 if not is_final:
                     session_state.user_is_speaking = True
+                    if is_meaningful_speech(transcript):
+                        cancel_flush()  # caller is still talking: keep collecting
                     continue
 
                 # Final transcript received for caller utterance
@@ -911,26 +1108,21 @@ async def media_stream(ws: WebSocket):
                 if not is_meaningful_speech(transcript):
                     continue
 
-                log_voice_event("stt_final", {
-                    "session_id": session_state.stream_sid,
-                    "call_sid": session_state.call_sid,
-                    "length": len(transcript),
-                })
-
-                session_state.current_generation_id += 1
-                gen_id = session_state.current_generation_id
-                stt_final_time = time.perf_counter()
-                session_state.current_generation_task = asyncio.create_task(
-                    process_turn(transcript, gen_id, stt_final_time)
-                )
+                pending.append((transcript, confidence))
+                last_final_time = time.perf_counter()
+                cancel_flush()
+                flush_task = session_state.track_background_task(asyncio.create_task(dispatch_pending()))
 
         except asyncio.CancelledError:
             pass
         except Exception as e:
             operational_metrics.record_stt_error()
             print(f"[Transcriber error] {e}")
+        finally:
+            cancel_flush()
 
     call_error = False
+    call_error_detail = ""
     try:
         async with ws_connect(
             DG_STT_URL,
@@ -949,6 +1141,7 @@ async def media_stream(ws: WebSocket):
                 session_state.request_interruption()
     except Exception as e:
         call_error = True
+        call_error_detail = f"{type(e).__name__}: {e}"[:200]
         operational_metrics.record_stt_error()
         log_voice_event("call_error", {
             "session_id": session_state.stream_sid,
@@ -962,6 +1155,15 @@ async def media_stream(ws: WebSocket):
         operational_metrics.record_call_end(str(session_id), duration=call_duration_s, success=not call_error)
         session_state.latency_metrics["call_duration_s"] = call_duration_s
         session_state.latency_metrics["barge_in_count"] = session_state.barge_in_count
+
+        # A broken call needs a person to call back. This runs even if Twilio's "start" event was
+        # never read (e.g. Deepgram refused the connection), so the caller may be unidentified.
+        if call_error:
+            await _raise_call_item(
+                call_items.raise_call_failed,
+                call_ref=session_state.call_sid or session_state.stream_sid or f"ws-{session_id}",
+                lead_id=session_state.lead_id, phone=session_state.phone, detail=call_error_detail,
+            )
 
         # Phase 6: Finalize call record and lead synchronization
         if session_state.stream_sid and not session_state.completed:

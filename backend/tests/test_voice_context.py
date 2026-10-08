@@ -387,7 +387,9 @@ def test_long_conversation_bounded_context_scaling():
     # Difference between turn 10, turn 50, and turn 100 must be negligible (< 10%)
     assert abs(size_50 - size_10) < 150
     assert abs(size_100 - size_50) < 150
-    assert size_100 < 3500  # Total context remains compact and bounded
+    # Total context stays compact. The flat-growth checks above are the real boundedness test;
+    # this ceiling only has to clear the static prompt text, which has grown with new rules.
+    assert size_100 < 4000
 
 
 # ─── Test 16: Section 22 Context Size Diagnostics Measurement ─────────────────

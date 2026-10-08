@@ -16,6 +16,8 @@ Version: qualification_v1
 # CallRecord.disclosure_confirmed is set True by the node
 # that delivers this — never by LLM output.
 # ─────────────────────────────────────────────────────────
+REPROMPT_TEXT = "Sorry, the line was a bit unclear. Could you please say that again?"
+
 DISCLOSURE_STATEMENT = (
     "Hello! I'm NEXUS, an AI assistant from Estate360. "
     "This conversation is being recorded for quality and training purposes. "
@@ -43,7 +45,10 @@ connect them with a human sales representative.\
 # ─────────────────────────────────────────────────────────
 COMPLIANCE_BLOCK = """\
 STRICT RULES — never violate these under any circumstances:
-1. Never fabricate or guess property details, prices, possession dates, or legal clauses.
+1. Never fabricate or guess property details, prices, possession dates, or legal clauses. \
+   State facts on a project, unit, occupancy, tenancy, availability, rental policy, or how \
+   Estate360 sells homes ONLY if it appears in REFERENCE MATERIAL or property results given \
+   to you here; otherwise a human representative will confirm it, then carry on.
 2. Never discuss or recommend properties not in our inventory.
 3. If the buyer asks to speak to a human, a real person, a manager, or says anything \
    like "connect me to someone", "I want to talk to a person", "transfer me" — \

@@ -33,7 +33,7 @@ import {
   Info,
 } from "lucide-react";
 import { Trash2 } from "lucide-react";
-import { changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
+import { callLeadAgain, changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, runQualificationAgent } from "../api/agentRuntime";
@@ -70,6 +70,7 @@ const PAYMENT_PLAN_TYPES = ["DownPayment", "CLP", "Flexi"];
 
 const CALL_OUTCOME_LABELS = {
   mock_qualification_completed: "Qualification Call Initiated",
+  in_progress: "Call in progress",
   blocked_by_governance: "Blocked by Governance",
   escalated_by_governance: "Escalated by Governance",
 };
@@ -109,7 +110,24 @@ export default function LeadDetail() {
   const { hash } = useLocation();
   const navigate = useNavigate();
   const [lead, setLead] = useState(null);
-  
+  const [calling, setCalling] = useState(false);
+  const [callNote, setCallNote] = useState(null); // { ok, text } — what happened to the last "Call again"
+
+  async function handleCallAgain() {
+    setCalling(true);
+    setCallNote(null);
+    try {
+      const placed = await callLeadAgain(leadId);
+      setCallNote({ ok: true, text: `Calling ${lead.name} now (call …${placed.call_sid.slice(-6)}). If they don't pick up, it will show in the Inbox.` });
+      getLead(leadId).then(setLead).catch(() => {}); // a new lead moves to Contact Attempted on the lead map
+    } catch (err) {
+      // api/client.js unwraps FastAPI's {detail: {...}}, so the message sits at data.error.message
+      setCallNote({ ok: false, text: err.response?.data?.error?.message ?? "Couldn't place the call." });
+    } finally {
+      setCalling(false);
+    }
+  }
+
   async function handleDeleteLead() {
     if (!window.confirm("Are you sure you want to delete this lead? This will also delete all related deals, conversations, calls, visits, and quotations. This action cannot be undone.")) {
       return;
@@ -575,9 +593,15 @@ export default function LeadDetail() {
                   <CalendarDays size={13} /> Created {formatRelativeTime(lead.created_at)}
                 </span>
               </p>
+              {callNote && (
+                <p role="status" className={`mt-2 text-xs ${callNote.ok ? "text-success" : "text-danger"}`}>{callNote.text}</p>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-4 lg:gap-6 shrink-0">
+            <button onClick={handleCallAgain} disabled={calling} className="btn-primary gap-1.5 py-1.5 px-3 disabled:opacity-60">
+              <Phone size={14} /> <span className="hidden sm:inline">{calling ? "Calling…" : "Call again"}</span>
+            </button>
             <button onClick={handleDeleteLead} className="btn-secondary text-danger hover:border-danger/40 gap-1.5 py-1.5 px-3">
               <Trash2 size={14} /> <span className="hidden sm:inline">Delete</span>
             </button>

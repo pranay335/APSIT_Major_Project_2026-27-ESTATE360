@@ -46,6 +46,7 @@ async def _to_out(db: AsyncIOMotorDatabase, doc: dict) -> EscalationOut:
         options=[DecisionOption(**o) for o in doc.get("options", [])],
         created_at=doc["created_at"], resolved_at=doc.get("resolved_at"),
         resolution=doc.get("resolution"), resolved_by=doc.get("resolved_by"),
+        resolution_note=doc.get("resolution_note"),
     )
 
 
@@ -77,13 +78,19 @@ async def raise_escalation(
 
 
 async def list_escalations(db: AsyncIOMotorDatabase, status: str = "open", limit: int = 100) -> list[EscalationOut]:
-    query = {} if status == "all" else {"status": status}
+    # Only inbox-shaped documents: the same collection can hold records written by other
+    # components (e.g. a voice transfer record) that have no type/title/options.
+    query: dict = {"type": {"$exists": True}}
+    if status != "all":
+        query["status"] = status
     cursor = db.escalations.find(query).sort("created_at", -1).limit(limit)
     return [await _to_out(db, d) async for d in cursor]
 
 
 async def count_open(db: AsyncIOMotorDatabase) -> int:
-    return await db.escalations.count_documents({"status": EscalationStatus.OPEN.value})
+    return await db.escalations.count_documents(
+        {"type": {"$exists": True}, "status": EscalationStatus.OPEN.value}
+    )
 
 
 async def _get_doc(db: AsyncIOMotorDatabase, escalation_id: str) -> dict:
@@ -97,7 +104,8 @@ async def _get_doc(db: AsyncIOMotorDatabase, escalation_id: str) -> dict:
 
 
 async def resolve(
-    db: AsyncIOMotorDatabase, escalation_id: str, decision: str, *, actor: str = "Manual", now: datetime | None = None
+    db: AsyncIOMotorDatabase, escalation_id: str, decision: str, *, actor: str = "Manual",
+    note: str | None = None, now: datetime | None = None,
 ) -> EscalationOut:
     doc = await _get_doc(db, escalation_id)
     if doc["status"] != EscalationStatus.OPEN.value:
@@ -110,7 +118,10 @@ async def resolve(
     now = now or datetime.now(timezone.utc)
     claimed = await db.escalations.update_one(
         {"_id": doc["_id"], "status": EscalationStatus.OPEN.value},
-        {"$set": {"status": EscalationStatus.RESOLVED.value, "resolved_at": now, "resolved_by": actor, "resolution": decision}},
+        {"$set": {
+            "status": EscalationStatus.RESOLVED.value, "resolved_at": now, "resolved_by": actor,
+            "resolution": decision, "resolution_note": (note or "").strip() or None,
+        }},
     )
     if claimed.modified_count == 0:
         raise EscalationClosedError("This item has already been handled.")
@@ -120,7 +131,7 @@ async def resolve(
         # The action failed — put it back so it isn't lost.
         await db.escalations.update_one(
             {"_id": doc["_id"]},
-            {"$set": {"status": EscalationStatus.OPEN.value, "resolved_at": None, "resolved_by": None, "resolution": None}},
+            {"$set": {"status": EscalationStatus.OPEN.value, "resolved_at": None, "resolved_by": None, "resolution": None, "resolution_note": None}},
         )
         raise
     await db.escalations.update_one({"_id": doc["_id"]}, {"$set": {"resolution": f"{decision}: {result}"}})

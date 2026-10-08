@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     estate360_smtp_password: str = ""
     estate360_smtp_from: str = ""
     estate360_smtp_use_tls: bool = True
+    # Send every message by email, ignoring the lead's channel preference. For testing real delivery
+    # while WhatsApp is only simulated; a lead with no email address can't be reached while it is on.
+    estate360_force_email_channel: bool = False
 
     # Site-visit slots offered to leads (IST). Weekday numbers: Monday=0 … Sunday=6.
     estate360_visit_slot_start_hour: int = 10
@@ -129,6 +132,10 @@ class Settings(BaseSettings):
         ),
     )
     estate360_voice_llm_model: str = "qwen/qwen3.8-27b"
+    # Speech fragments arriving within this many seconds of each other form ONE caller turn.
+    estate360_voice_turn_merge_window_seconds: float = 0.8
+    # Below this average Deepgram confidence the agent asks the caller to repeat instead of guessing.
+    estate360_voice_min_stt_confidence: float = 0.55
     estate360_deepgram_language: str = "en-IN"
     estate360_deepgram_model: str = Field(
         default="nova-2",
@@ -196,6 +203,11 @@ class Settings(BaseSettings):
     estate360_telephony_transfer_provider: str = "mock"
     estate360_operator_destination_number: str = ""
     estate360_twilio_from_number: str = ""
+    # Minimum gap between two AI calls to the same lead (stops a double click dialling twice).
+    estate360_call_again_cooldown_seconds: int = 60
+    # A call Twilio calls "completed" but that lasted this many seconds or fewer was almost never a
+    # conversation (carrier voicemail answers instantly), so it is treated as not answered.
+    estate360_short_call_seconds: int = 20
 
     # Timezone (default Asia/Kolkata)
     estate360_office_timezone: str = "Asia/Kolkata"

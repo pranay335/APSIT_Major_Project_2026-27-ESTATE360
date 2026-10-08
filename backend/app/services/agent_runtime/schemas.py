@@ -29,6 +29,7 @@ class NBAAction(str, Enum):
 
 class CallOutcome(str, Enum):
     MOCK_QUALIFICATION_COMPLETED = "mock_qualification_completed"
+    IN_PROGRESS = "in_progress"  # a real call has been placed and is under way
     BLOCKED_BY_GOVERNANCE = "blocked_by_governance"
     ESCALATED_BY_GOVERNANCE = "escalated_by_governance"
     COMPLETED = "completed"

@@ -33,6 +33,22 @@ def _pin_agent_clock(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_side_effects(monkeypatch):
+    """A developer's .env holds real Twilio/SMTP credentials and a public URL. Tests must never
+    dial a phone or send an email because of them, and must not depend on them. Tests that need
+    one of these settings set it themselves."""
+    for name in (
+        "estate360_public_url", "estate360_smtp_host",
+        "estate360_telephony_account_sid", "estate360_telephony_auth_token", "estate360_twilio_from_number",
+    ):
+        monkeypatch.setattr(settings, name, "")
+    monkeypatch.setattr(settings, "estate360_force_email_channel", False)
+    # Calling hours are a TRAI rule; tests assume the standard window, not a testing override.
+    monkeypatch.setattr(settings, "estate360_governance_calling_hour_start", 9)
+    monkeypatch.setattr(settings, "estate360_governance_calling_hour_end", 21)
+
+
+@pytest.fixture(autouse=True)
 def mock_agent_runtime_now_for_nighttime(monkeypatch):
     """Ensure API smoke tests that trigger run_qualification_agent don't fail when run outside TRAI calling hours (09:00-21:00 IST)."""
     # 14:00 UTC is 19:30 IST, safely within 09:00-21:00 IST
