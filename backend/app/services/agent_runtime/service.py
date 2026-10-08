@@ -192,17 +192,16 @@ async def list_call_records(db: AsyncIOMotorDatabase, lead_id: str) -> list[Call
 
 
 def _to_call_record(doc: dict) -> CallRecord:
+    """Call records come from two writers: the simulated Qualification Agent (has `nba_action`,
+    `matched_units`) and the voice pipeline (inbound calls: no `nba_action`, but a transcript,
+    duration, call/stream SIDs …). Read whichever fields are present — a record from either
+    writer must never break the page that lists them."""
+    special = {"id", "lead_id", "nba_action", "matched_units"}
+    data = {k: doc[k] for k in CallRecord.model_fields if k in doc and k not in special}
     return CallRecord(
         id=str(doc["_id"]),
-        lead_id=str(doc["lead_id"]),
-        direction=doc["direction"],
-        nba_action=NBAAction(doc["nba_action"]),
-        disclosure_confirmed=doc["disclosure_confirmed"],
-        outcome=CallOutcome(doc["outcome"]),
-        mocked=doc["mocked"],
-        governance_decision=doc["governance_decision"],
+        lead_id=str(doc["lead_id"]) if doc.get("lead_id") else None,
+        nba_action=NBAAction(doc["nba_action"]) if doc.get("nba_action") else None,
         matched_units=[MatchedUnit(**m) for m in doc.get("matched_units", [])],
-        started_at=doc["started_at"],
-        ended_at=doc["ended_at"],
-        created_at=doc["created_at"],
+        **data,
     )

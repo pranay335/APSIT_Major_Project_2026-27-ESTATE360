@@ -6,7 +6,9 @@ Booking and a successful (attended) visit both auto-advance the linked
 Deal's stage — the same "system-created side effect, not a manual step"
 discipline the Deal module itself already follows.
 """
+import re
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
