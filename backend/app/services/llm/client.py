@@ -54,6 +54,8 @@ def _extract_json(text: str) -> dict:
     return data
 
 
+from langsmith import traceable
+
 class OpenAICompatClient:
     def __init__(
         self, *, name: str, base_url: str, api_key: str, model: str, timeout: float,
@@ -66,6 +68,7 @@ class OpenAICompatClient:
         self._extra_payload = extra_payload or {}
         self._headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json", **(extra_headers or {})}
 
+    @traceable(name="LLM JSON Completion")
     async def complete_json(self, messages: list[dict]) -> dict:
         payload = {
             "model": self._model,
