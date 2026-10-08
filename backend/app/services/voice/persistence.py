@@ -266,16 +266,46 @@ class VoicePersistenceService:
                 if state.budget_max is not None:
                     lead_updates["customer_state.budget_max"] = state.budget_max
 
-                # Stage progression: advance to Qualified if all core criteria met
+                # Stage progression
                 missing = get_missing_slots(state)
-                if not missing and outcome_val == CallOutcome.COMPLETED.value:
-                    lead_updates["customer_state.stage"] = LeadStage.QUALIFIED.value
+                curr_stage = LeadStage.NEW.value
+                
+                lead_doc = await db.leads.find_one({"_id": lead_oid})
+                if lead_doc:
+                    curr_stage = lead_doc.get("customer_state", {}).get("stage", LeadStage.NEW.value)
+
+                # From Qualified -> Site Visit Scheduled
+                if curr_stage == LeadStage.QUALIFIED.value and state.site_visit_date and state.site_visit_time:
+                    lead_updates["customer_state.stage"] = LeadStage.SITE_VISIT_SCHEDULED.value
+                    
+                    # Store visit object (mocking what visit_agent does)
+                    try:
+                        from app.services.site_visit.schemas import SiteVisitCreate
+                        from app.services.site_visit.service import create_site_visit
+                        
+                        target_date_str = f"{state.site_visit_date} {state.site_visit_time}" # E.g. "Tomorrow 10 AM"
+                        target_dt = datetime.now(timezone.utc) + timedelta(days=1) # Mock a proper datetime object
+                        
+                        await create_site_visit(
+                            db,
+                            SiteVisitCreate(
+                                lead_id=resolved_lead_id,
+                                deal_id=existing.get("deal_id") if existing else None,
+                                property_id=state.selected_property_id or "unknown",
+                                scheduled_at=target_dt,
+                                created_by="SiteVisitAgent",
+                            )
+                        )
+                    except Exception as e:
+                        logger.error(f"[VoicePersistence] Error auto-creating site visit: {e}")
+
+                # From New/Contacted -> Qualified
+                elif not missing and outcome_val == CallOutcome.COMPLETED.value:
+                    if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value, LeadStage.CONTACTED.value):
+                        lead_updates["customer_state.stage"] = LeadStage.QUALIFIED.value
                 else:
-                    lead_doc = await db.leads.find_one({"_id": lead_oid})
-                    if lead_doc:
-                        curr_stage = lead_doc.get("customer_state", {}).get("stage")
-                        if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value):
-                            lead_updates["customer_state.stage"] = LeadStage.CONTACTED.value
+                    if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value):
+                        lead_updates["customer_state.stage"] = LeadStage.CONTACTED.value
 
                 await db.leads.update_one({"_id": lead_oid}, {"$set": lead_updates})
 

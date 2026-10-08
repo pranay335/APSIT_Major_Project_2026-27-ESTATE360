@@ -315,6 +315,15 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
     elif re.search(r'\b(?:within\s+(?:a|1)\s+year|next\s+year)\b', raw_text, re.IGNORECASE):
         patch["timeline"] = "within 1 year"
 
+    # 5. Site Visit Date/Time (basic detection for demo)
+    day_match = re.search(r'\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', raw_text, re.IGNORECASE)
+    if day_match:
+        patch["site_visit_date"] = day_match.group(1).capitalize()
+    
+    time_match = re.search(r'\b(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b', raw_text, re.IGNORECASE)
+    if time_match:
+        patch["site_visit_time"] = time_match.group(1).upper()
+
     return patch
 
 
@@ -349,6 +358,11 @@ def apply_state_patch(state: ConversationState, patch: dict[str, Any]) -> Conver
 
     if "uncertainty_detected" in patch:
         state.uncertainty_detected = bool(patch["uncertainty_detected"])
+        
+    if patch.get("site_visit_date"):
+        state.site_visit_date = patch["site_visit_date"]
+    if patch.get("site_visit_time"):
+        state.site_visit_time = patch["site_visit_time"]
 
     if patch.get("stage") is not None:
         state.stage = patch["stage"]

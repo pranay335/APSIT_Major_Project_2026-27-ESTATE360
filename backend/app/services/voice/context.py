@@ -114,14 +114,23 @@ class ContextManager:
         self.max_recent_turns = max_recent_turns
         self.max_summary_chars = max_summary_chars
         self.max_history_chars = max_history_chars
-        self._static_instructions = system_instructions or self._build_default_instructions()
+        self._static_instructions_override = system_instructions
 
-    def _build_default_instructions(self) -> str:
+    def _build_default_instructions(self, stage: str) -> str:
         """Assembles static base instructions from prompts.py without dynamic customer state."""
+        from app.services.voice.prompts import SITE_VISIT_TASK, QUOTATION_TASK, QUALIFICATION_TASK
+        
+        if stage.lower() == "qualified":
+            task = SITE_VISIT_TASK
+        elif stage.lower() == "site_visit_completed":
+            task = QUOTATION_TASK
+        else:
+            task = QUALIFICATION_TASK.format(max_turns=10)
+            
         return "\n\n".join([
             BASE_IDENTITY,
             COMPLIANCE_BLOCK,
-            QUALIFICATION_TASK.format(max_turns=10),
+            task,
         ])
 
     def build_context(
@@ -132,7 +141,7 @@ class ContextManager:
     ) -> ConversationContext:
         """Constructs an explicit, bounded ConversationContext from state and message history."""
         # Layer 1: Static System Instructions
-        system_instructions = self._static_instructions
+        system_instructions = self._static_instructions_override or self._build_default_instructions(state.stage.value)
 
         # Layer 2: Structured Customer State
         present_fields: list[str] = []

@@ -47,3 +47,8 @@ export async function getStageHistory(leadId) {
   const { data } = await apiClient.get(`/leads/${leadId}/stage-history`);
   return data;
 }
+
+export async function deleteLead(leadId) {
+  const { data } = await apiClient.delete(`/leads/${leadId}`);
+  return data;
+}

@@ -156,3 +156,11 @@ async def post_pre_lead(lead_id: str, payload: PreLeadCreate, db: AsyncIOMotorDa
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except InvalidCampaignError as e:
         raise HTTPException(status_code=400, detail={"error": {"code": "invalid_campaign", "message": str(e)}})
+
+@router.delete("/{lead_id}", status_code=204)
+async def delete_lead_endpoint(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    from app.services.lead.service import delete_lead_and_data
+    success = await delete_lead_and_data(db, lead_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return None

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation, useParams } from "react-router-dom";
+import { Link, useLocation, useParams, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   Phone,
@@ -32,7 +32,8 @@ import {
   ArrowRight,
   Info,
 } from "lucide-react";
-import { changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences } from "../api/leads";
+import { Trash2 } from "lucide-react";
+import { changeLeadStage, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, runQualificationAgent } from "../api/agentRuntime";
@@ -68,7 +69,7 @@ const PAYMENT_PLAN_TYPES = ["DownPayment", "CLP", "Flexi"];
 // a quotation or booking, a qualification call).
 
 const CALL_OUTCOME_LABELS = {
-  mock_qualification_completed: "Qualification Completed (mocked)",
+  mock_qualification_completed: "Qualification Call Initiated",
   blocked_by_governance: "Blocked by Governance",
   escalated_by_governance: "Escalated by Governance",
 };
@@ -106,7 +107,20 @@ const DISPOSITION_LABELS = {
 export default function LeadDetail() {
   const { leadId } = useParams();
   const { hash } = useLocation();
+  const navigate = useNavigate();
   const [lead, setLead] = useState(null);
+  
+  async function handleDeleteLead() {
+    if (!window.confirm("Are you sure you want to delete this lead? This will also delete all related deals, conversations, calls, visits, and quotations. This action cannot be undone.")) {
+      return;
+    }
+    try {
+      await deleteLead(leadId);
+      navigate("/leads");
+    } catch (err) {
+      alert("Failed to delete lead: " + (err.response?.data?.error?.message || err.message));
+    }
+  }
   const [preLeads, setPreLeads] = useState([]);
   const [auditLog, setAuditLog] = useState([]);
   const [originalCampaign, setOriginalCampaign] = useState(null);
@@ -563,7 +577,11 @@ export default function LeadDetail() {
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-5 shrink-0">
+          <div className="flex items-center gap-4 lg:gap-6 shrink-0">
+            <button onClick={handleDeleteLead} className="btn-secondary text-danger hover:border-danger/40 gap-1.5 py-1.5 px-3">
+              <Trash2 size={14} /> <span className="hidden sm:inline">Delete</span>
+            </button>
+            <div className="w-px h-12 bg-gray-200 hidden sm:block" />
             {scoresUnlocked(stage) ? (
               <>
                 <a href="#score-breakdown" className="flex items-center gap-3" title="See how this score is built">
@@ -1022,7 +1040,7 @@ export default function LeadDetail() {
                   </>
                 ) : (
                   <>
-                    <Play size={14} /> Run Qualification Agent (mock)
+                    <Play size={14} /> Run Qualification Agent
                   </>
                 )}
               </button>

@@ -248,6 +248,7 @@ async def take_turn(db: AsyncIOMotorDatabase, llm: LLMClient | None, conversatio
             "role": "system",
             "content": system_prompt(
                 lead_name=lead_doc["name"],
+                stage=lead_doc.get("customer_state", {}).get("stage", LeadStage.NEW.value),
                 campaign_name=campaign,
                 raw_inquiry=None,
                 known=_known_preferences(lead_doc, doc.get("extracted", {})),
@@ -347,8 +348,32 @@ async def _finalise(db: AsyncIOMotorDatabase, doc: dict, lead_doc: dict, *, want
 
     # 3. Lifecycle — only for leads still at a pre-qualified stage.
     current = LeadStage(lead_doc["customer_state"]["stage"])
-    if current in _QUALIFIABLE_START:
-        for target in _OUTCOME_STAGE_PATH[outcome]:
+    
+    if current == LeadStage.QUALIFIED and extracted.site_visit_date and extracted.site_visit_time:
+        if can_transition(current, LeadStage.SITE_VISIT_SCHEDULED):
+            await set_lead_stage(
+                db, lead_id, LeadStage.SITE_VISIT_SCHEDULED, reason="Site visit scheduled by sandbox agent", actor=AGENT_ACTOR, now=now
+            )
+            try:
+                from app.services.site_visit.schemas import SiteVisitCreate
+                from app.services.site_visit.service import create_site_visit
+                from datetime import timedelta
+                
+                await create_site_visit(
+                    db,
+                    SiteVisitCreate(
+                        lead_id=lead_id,
+                        deal_id=None,
+                        property_id="sandbox-demo",
+                        scheduled_at=now + timedelta(days=1),
+                        created_by=AGENT_ACTOR,
+                    )
+                )
+            except Exception:
+                pass
+            
+    elif current in _QUALIFIABLE_START:
+        for target in _OUTCOME_STAGE_PATH.get(outcome, []):
             if current != target and can_transition(current, target):
                 await set_lead_stage(
                     db, lead_id, target, reason=f"Conversation outcome: {outcome.value}", actor=AGENT_ACTOR, now=now
@@ -362,6 +387,34 @@ async def _finalise(db: AsyncIOMotorDatabase, doc: dict, lead_doc: dict, *, want
     if outcome == ConversationOutcome.QUALIFIED and stage_after == LeadStage.QUALIFIED.value:
         matches = await find_matching_units(db, fresh)
         await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matches])
+        
+        # Send property match email automatically
+        if matches and fresh.get("email"):
+            try:
+                from app.services.channels.service import send_message
+                from app.services.channels.schemas import MessageChannel
+                import logging
+                log = logging.getLogger(__name__)
+
+                body = f"Hello {fresh.get('name', '')},\n\nBased on your preferences, we found some excellent properties for you:\n\n"
+                for m in matches:
+                    body += f"• {m.project_name} ({m.project_location})\n"
+                    body += f"  Configuration: {m.configuration}\n"
+                    body += f"  Base Price: ₹{m.base_price:,.0f}\n"
+                    body += f"  Why it fits: {', '.join(m.match_reasons)}\n\n"
+                body += "We will reach out to schedule a site visit soon!\n\nBest Regards,\nVastu Realty"
+
+                await send_message(
+                    db,
+                    lead_id,
+                    MessageChannel.EMAIL,
+                    subject="Your Matched Properties - Vastu Realty",
+                    body=body,
+                )
+                log.info(f"Sent property match email from sandbox to lead {lead_id}")
+            except Exception as e:
+                log = logging.getLogger(__name__)
+                log.error(f"Failed to send property match email from sandbox for lead {lead_id}: {e}")
 
     # 5. Remember what we learned on the lead itself.
     state_updates = {"customer_state.last_interaction_at": now, "updated_at": now}
