@@ -119,6 +119,7 @@ export default function LeadDetail() {
     try {
       const placed = await callLeadAgain(leadId);
       setCallNote({ ok: true, text: `Calling ${lead.name} now (call …${placed.call_sid.slice(-6)}). If they don't pick up, it will show in the Inbox.` });
+      getLead(leadId).then(setLead).catch(() => {}); // a new lead moves to Contact Attempted on the lead map
     } catch (err) {
       // api/client.js unwraps FastAPI's {detail: {...}}, so the message sits at data.error.message
       setCallNote({ ok: false, text: err.response?.data?.error?.message ?? "Couldn't place the call." });

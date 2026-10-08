@@ -55,8 +55,9 @@ def twilio(monkeypatch):
     return calls
 
 
-async def _lead(db, *, consent=True) -> str:
+async def _lead(db, *, consent=True, stage="New") -> str:
     doc = {"name": "Asha Rao", "phone": "+919876543210", "created_at": NOON_IST,
+           "customer_state": {"stage": stage},
            "consent": {"call": {"granted": True}} if consent else {}}
     return str((await db.leads.insert_one(doc)).inserted_id)
 
@@ -145,6 +146,42 @@ async def test_a_twilio_refusal_is_shown_and_keeps_the_item_open(client, db, mon
     assert await db.call_attempts.count_documents({}) == 0  # a refused call is not an attempt
 
 
+# --- a placed call moves a new lead to "Contact Attempted" --------------------------------------------
+
+async def _stage(db, lead_id):
+    return (await db.leads.find_one({"_id": ObjectId(lead_id)}))["customer_state"]["stage"]
+
+
+async def test_placing_a_call_moves_a_new_lead_to_contact_attempted_and_records_it(db, twilio):
+    lead_id = await _lead(db, stage="New")
+    await outbound.place_ai_call(db, lead_id, actor="Manager", now=NOON_IST)
+    assert await _stage(db, lead_id) == "ContactAttempted"
+    (event,) = await db.lead_stage_events.find({"lead_id": ObjectId(lead_id)}).to_list(length=None)
+    assert event["to_stage"] == "ContactAttempted" and event["actor"] == "Manager"
+
+
+@pytest.mark.parametrize("stage", ["Contacted", "Qualified", "Nurturing"])
+async def test_a_lead_further_along_keeps_its_stage_when_called_again(db, twilio, stage):
+    lead_id = await _lead(db, stage=stage)
+    await outbound.place_ai_call(db, lead_id, now=NOON_IST)
+    assert await _stage(db, lead_id) == stage
+
+
+async def test_a_blocked_call_leaves_the_lead_in_new(client, db, twilio):
+    lead_id = await _lead(db, consent=False, stage="New")
+    assert (await client.post(f"/api/v1/voice/leads/{lead_id}/call")).status_code == 423
+    assert await _stage(db, lead_id) == "New"
+
+
+async def test_a_stage_problem_after_the_call_is_out_does_not_fail_the_call(db, twilio, monkeypatch):
+    async def boom(*args, **kwargs):
+        raise RuntimeError("db hiccup")
+
+    monkeypatch.setattr(outbound, "set_lead_stage", boom)
+    placed = await outbound.place_ai_call(db, await _lead(db), now=NOON_IST)
+    assert placed["call_sid"] == "CAnew1"
+
+
 # --- the lead page's button -------------------------------------------------------------------------
 
 async def test_the_lead_page_button_places_the_same_governed_call(client, db, twilio):
@@ -207,6 +244,23 @@ async def test_a_failed_call_shows_twilios_error_code_and_message(client, db):
     await _status(client, lead_id, form)
     (item,) = (await client.get("/api/v1/inbox")).json()
     assert "30003" in item["reason"] and "Unreachable destination handset" in item["reason"]
+
+
+async def test_a_call_that_connects_for_a_few_seconds_is_treated_as_not_answered(client, db):
+    # Carrier voicemail answers at once, so Twilio calls it "completed", not "no-answer".
+    lead_id = await _lead(db)
+    form = {"CallSid": "CA910", "CallStatus": "completed", "CallDuration": "14", "To": "+919876543210"}
+    assert (await _status(client, lead_id, form)).status_code == 204
+    (item,) = (await client.get("/api/v1/inbox")).json()
+    assert "probably not answered" in item["title"] and "lasted 14s" in item["reason"]
+    assert item["lead_id"] == lead_id and item["options"][0]["key"] == "call_again"
+
+
+async def test_a_real_conversation_is_not_flagged(client, db):
+    lead_id = await _lead(db)
+    await _status(client, lead_id, {"CallSid": "CA911", "CallStatus": "completed", "CallDuration": "95", "To": "+919876543210"})
+    await _status(client, lead_id, {"CallSid": "CA912", "CallStatus": "completed", "To": "+919876543210"})  # no duration given
+    assert (await client.get("/api/v1/inbox")).json() == []
 
 
 @pytest.mark.parametrize("status", ["completed", "ringing", "in-progress"])

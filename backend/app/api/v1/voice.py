@@ -363,16 +363,25 @@ async def twilio_call_status(request: Request):
 
     status = str(form.get("CallStatus", "")).lower()
     problem = _CALL_STATUS_PROBLEMS.get(status)
+    cause = "The phone network reported that the call did not connect"
+    detail = f"Twilio status: {status}"
     if problem:
-        detail = f"Twilio status: {status}"
         if form.get("ErrorCode"):
             detail += f", error {form['ErrorCode']}: {form.get('ErrorMessage') or 'no message'}"
+    elif status == "completed" and str(form.get("CallDuration", "")).isdigit():
+        # Carrier voicemail "answers" at once, so an unanswered call often shows up as a very short
+        # completed call rather than as no-answer.
+        seconds = int(form["CallDuration"])
+        if seconds <= settings.estate360_short_call_seconds:
+            problem = "ended after a few seconds, so it was probably not answered"
+            cause = "The call connected but ended almost at once, which usually means voicemail or no pick-up"
+            detail += f", lasted {seconds}s"
+    if problem:
         await _raise_call_item(
             call_items.raise_call_failed,
             call_ref=form.get("CallSid") or "unknown",
             lead_id=validate_lead_id(request.query_params.get("lead_id")),
-            phone=form.get("To"), detail=detail, what=problem,
-            cause="The phone network reported that the call did not connect",
+            phone=form.get("To"), detail=detail, what=problem, cause=cause,
         )
     return Response(status_code=204)
 

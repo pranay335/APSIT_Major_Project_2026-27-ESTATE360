@@ -205,6 +205,9 @@ class Settings(BaseSettings):
     estate360_twilio_from_number: str = ""
     # Minimum gap between two AI calls to the same lead (stops a double click dialling twice).
     estate360_call_again_cooldown_seconds: int = 60
+    # A call Twilio calls "completed" but that lasted this many seconds or fewer was almost never a
+    # conversation (carrier voicemail answers instantly), so it is treated as not answered.
+    estate360_short_call_seconds: int = 20
 
     # Timezone (default Asia/Kolkata)
     estate360_office_timezone: str = "Asia/Kolkata"

@@ -132,6 +132,10 @@ async def run_qualification_agent(
                 next_stage = None
             except Exception as e:
                 raise RuntimeError(f"Twilio call failed: {e}")
+
+            # The call is out, so a brand-new lead is now "Contact Attempted".
+            from app.services.voice.outbound import mark_contact_attempted
+            await mark_contact_attempted(db, lead_doc, actor="QualificationAgent", now=started_at)
         else:
             outcome = CallOutcome.MOCK_QUALIFICATION_COMPLETED
             disclosure_confirmed = True

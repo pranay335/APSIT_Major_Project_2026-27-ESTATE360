@@ -11,7 +11,7 @@ from app.services.agent_runtime.service import run_qualification_agent
 from app.services.campaign.schemas import CampaignCreate, CampaignType, SourceType
 from app.services.campaign.service import create_campaign
 from app.services.lead.schemas import ConsentChannelName, ConsentUpdate, LeadCreate
-from app.services.lead.service import create_lead, update_consent
+from app.services.lead.service import create_lead, get_lead, update_consent
 
 WITHIN_HOURS = datetime(2026, 9, 3, 14, 0, tzinfo=timezone.utc)
 
@@ -52,6 +52,8 @@ async def test_the_automated_call_carries_a_status_callback_for_the_lead(db, mon
     record = await run_qualification_agent(db, lead_id, now=WITHIN_HOURS)
 
     assert record.outcome == CallOutcome.IN_PROGRESS
+    # the call is out, so the new lead is now "Contact Attempted" on the lead map
+    assert (await get_lead(db, lead_id))["customer_state"]["stage"] == "ContactAttempted"
     assert sent["url"] == f"https://voice.example.com/api/v1/voice/twiml?lead_id={lead_id}"
     assert sent["status_callback"] == f"https://voice.example.com/api/v1/voice/status?lead_id={lead_id}"
     assert sent["status_callback_event"] == ["completed"]

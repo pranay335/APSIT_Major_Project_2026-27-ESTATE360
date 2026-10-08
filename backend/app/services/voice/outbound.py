@@ -4,6 +4,7 @@ Every call goes through the same governance checkpoint as any other outbound cal
 (DNC, calling hours, consent), is rate-limited per lead so a double click cannot dial
 twice, and tells Twilio where to send both the call instructions and its final status.
 """
+import logging
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -13,6 +14,10 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from app.core.config import settings
 from app.services.governance.schemas import ActionType, Decision, GovernanceCheckRequest
 from app.services.governance.service import evaluate
+from app.services.lead.lifecycle import set_lead_stage
+from app.services.lead.schemas import LeadStage
+
+log = logging.getLogger(__name__)
 
 
 class CallPlacementError(Exception):
@@ -126,4 +131,20 @@ async def place_ai_call(
     await db.call_attempts.insert_one(
         {"lead_id": lead["_id"], "call_sid": call_sid, "to": phone, "placed_by": actor, "placed_at": now}
     )
+    await mark_contact_attempted(db, lead, actor=actor, now=now)
     return {"call_sid": call_sid, "to": phone}
+
+
+async def mark_contact_attempted(db: AsyncIOMotorDatabase, lead: dict, *, actor: str, now: datetime) -> bool:
+    """A call has been placed, so a brand-new lead is now "Contact Attempted". Leads further along keep
+    their stage. The call is already out, so a failure here must not be reported as a failed call."""
+    if lead.get("customer_state", {}).get("stage") != LeadStage.NEW.value:
+        return False
+    try:
+        await set_lead_stage(
+            db, lead["_id"], LeadStage.CONTACT_ATTEMPTED, reason="AI call placed", actor=actor, now=now
+        )
+    except Exception:
+        log.exception("Could not move lead %s to Contact Attempted after placing a call", lead["_id"])
+        return False
+    return True
