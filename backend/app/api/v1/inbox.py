@@ -26,6 +26,7 @@ from app.services.inbox.service import (
     resolve,
 )
 from app.services.deal.service import DealStageBlockedByGovernanceError, InvalidDealStageTransitionError
+from app.services.voice.outbound import CallPlacementError
 from app.services.lead.stage_actions import InvalidStageTransitionError
 
 router = APIRouter()
@@ -61,6 +62,8 @@ async def post_resolve(escalation_id: str, payload: ResolveIn, db: AsyncIOMotorD
         raise _err(400, "invalid_transition", str(e))
     except DealStageBlockedByGovernanceError as e:
         raise _err(423, "governance_blocked", str(e))
+    except CallPlacementError as e:
+        raise _err(e.status, e.code, str(e))
 
 
 @router.post("/{escalation_id}/dismiss", response_model=EscalationOut)

@@ -113,7 +113,7 @@ class CallHarness:
 
 @contextmanager
 def run_call(*, script=(), custom_parameters=None, hold: float = 1.0, window: float = 0.15,
-             runtime=None, dg_error: Exception | None = None):
+             runtime=None, dg_error: Exception | None = None, ws_path: str = "/api/v1/voice/media-stream"):
     """Open a call, replay `script` from Deepgram, wait `hold` seconds, hang up.
 
     The fake Deepgram socket stays open for the whole call, as a real one does.
@@ -131,7 +131,7 @@ def run_call(*, script=(), custom_parameters=None, hold: float = 1.0, window: fl
          patch.object(voice, "get_conversation_memory", lambda: harness.memory), \
          patch.object(settings, "estate360_voice_turn_merge_window_seconds", window):
         client = TestClient(app)
-        with client.websocket_connect("/api/v1/voice/media-stream") as ws:
+        with client.websocket_connect(ws_path) as ws:
             start = {"streamSid": "MZtest", "callSid": CALL_SID, "customParameters": custom_parameters or {}}
             ws.send_text(json.dumps({"event": "start", "start": start}))
             time.sleep(hold)
@@ -170,6 +170,8 @@ async def test_twiml_includes_authorized_lead_id_and_stays_well_formed():
     stream = ET.fromstring(resp.text).find("Connect/Stream")
     params = {p.get("name"): p.get("value") for p in stream.findall("Parameter")}
     assert params["lead_id"] == LEAD_ID
+    # the lead also rides in the URL path (Twilio drops query strings but keeps paths)
+    assert stream.get("url") == f"wss://example.com/api/v1/voice/media-stream/{LEAD_ID}"
 
 
 def test_media_stream_takes_lead_phone_and_call_sid_from_start_event():
@@ -295,3 +297,11 @@ def test_a_call_that_breaks_down_is_flagged_for_a_callback_even_before_the_calle
     assert item["type"] == "call_failed" and item["status"] == "open"
     assert item["ref_id"].startswith("ws-")  # Twilio's start event was never read
     assert "401 unauthorized" in item["reason"]
+
+
+def test_a_call_that_fails_before_twilio_says_start_still_names_the_lead_from_the_url_path():
+    path = f"/api/v1/voice/media-stream/{LEAD_ID}"
+    with run_call(dg_error=RuntimeError("401 unauthorized"), ws_path=path, hold=0.6) as h:
+        pass  # no custom parameters: the lead can only have come from the path
+    (item,) = _inbox(h)
+    assert item["type"] == "call_failed" and str(item["lead_id"]) == LEAD_ID

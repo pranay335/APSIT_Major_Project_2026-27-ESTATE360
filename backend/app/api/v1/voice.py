@@ -309,6 +309,10 @@ async def get_twiml(request: Request):
 
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
     stream_url = f"wss://{host}/api/v1/voice/media-stream"
+    if lead_id:
+        # Unlike a query string, a path segment survives Twilio. It lets the WebSocket name the lead
+        # from the first byte, even if the call fails before Twilio's "start" event arrives.
+        stream_url += f"/{lead_id}"
 
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
@@ -319,6 +323,45 @@ async def get_twiml(request: Request):
     <Pause length="120"/>
 </Response>"""
     return Response(content=twiml, media_type="application/xml")
+
+
+_CALL_STATUS_PROBLEMS = {
+    "failed": "could not be connected",
+    "busy": "found the line busy",
+    "no-answer": "was not answered",
+    "canceled": "was cancelled before it connected",
+}
+
+
+@router.post("/status")
+async def twilio_call_status(request: Request):
+    """Twilio's final word on a call this app placed. A call that never connected is a callback task."""
+    client_ip = request.client.host if request.client else "unknown"
+    if not webhook_rate_limiter.is_allowed(client_ip):
+        return Response(content="Rate limit exceeded", status_code=429)
+
+    from urllib.parse import parse_qs
+
+    parsed = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True)
+    form = {k: v[0] if len(v) == 1 else v for k, v in parsed.items()}
+    signature = request.headers.get("X-Twilio-Signature")
+    if not validate_twilio_signature(str(request.url), form, signature, headers=dict(request.headers)):
+        return Response(content="Invalid Twilio signature", status_code=403)
+
+    status = str(form.get("CallStatus", "")).lower()
+    problem = _CALL_STATUS_PROBLEMS.get(status)
+    if problem:
+        detail = f"Twilio status: {status}"
+        if form.get("ErrorCode"):
+            detail += f", error {form['ErrorCode']}: {form.get('ErrorMessage') or 'no message'}"
+        await _raise_call_item(
+            call_items.raise_call_failed,
+            call_ref=form.get("CallSid") or "unknown",
+            lead_id=validate_lead_id(request.query_params.get("lead_id")),
+            phone=form.get("To"), detail=detail, what=problem,
+            cause="The phone network reported that the call did not connect",
+        )
+    return Response(status_code=204)
 
 
 async def tts(text: str) -> bytes:
@@ -389,7 +432,8 @@ async def play_audio(
 
 
 @router.websocket("/media-stream")
-async def media_stream(ws: WebSocket):
+@router.websocket("/media-stream/{lead_id}")
+async def media_stream(ws: WebSocket, lead_id: str | None = None):
     """Main Twilio Media Stream WebSocket handler supporting full-duplex audio, streaming LLM, and barge-in."""
     await ws.accept()
 
@@ -414,7 +458,7 @@ async def media_stream(ws: WebSocket):
     query_params = ws.query_params
     session_state.phone = query_params.get("from") or query_params.get("From")
     session_state.call_sid = query_params.get("call_sid") or query_params.get("CallSid")
-    session_state.lead_id = query_params.get("lead_id")
+    session_state.lead_id = validate_lead_id(lead_id) or query_params.get("lead_id")
     if session_state.lead_id:
         session_state.conversation_state.lead_id = session_state.lead_id
 

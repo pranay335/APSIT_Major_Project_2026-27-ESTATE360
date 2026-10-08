@@ -193,6 +193,10 @@ class Settings(BaseSettings):
     estate360_telephony_transfer_provider: str = "mock"
     estate360_operator_destination_number: str = ""
     estate360_twilio_from_number: str = ""
+    # Public https address of THIS backend (e.g. the ngrok URL). Twilio calls it back for the
+    # call instructions and the final call status when the app places a call.
+    estate360_voice_public_url: str = ""
+    estate360_call_again_cooldown_seconds: int = 60
 
     # Timezone (default Asia/Kolkata)
     estate360_office_timezone: str = "Asia/Kolkata"
