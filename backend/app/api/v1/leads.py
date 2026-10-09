@@ -174,5 +174,5 @@ async def delete_lead_endpoint(lead_id: str, db: AsyncIOMotorDatabase = Depends(
     from app.services.lead.service import delete_lead_and_data
     success = await delete_lead_and_data(db, lead_id)
     if not success:
-        raise HTTPException(status_code=404, detail="Lead not found")
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "Lead not found"}})
     return None

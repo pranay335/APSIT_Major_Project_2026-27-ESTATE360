@@ -391,20 +391,31 @@ def pre_lead_to_out(doc: dict) -> PreLeadOut:
         created_at=doc["created_at"],
         **{field: doc.get(field) for field in ATTRIBUTION_FIELDS},
     )
+
+
+# Everything keyed by the lead. Ids are stored as ObjectId in most collections and as a string in a few, so both are matched.
+_LEAD_OWNED = (
+    "deals", "conversations", "call_records", "site_visits", "visit_invitations", "quotations", "quotation_unit_requests",
+    "bookings", "booking_requests", "follow_ups", "pre_leads", "outbox", "call_attempts", "escalations", "portal_links",
+    "lead_stage_events",
+)
+
+
 async def delete_lead_and_data(db: AsyncIOMotorDatabase, lead_id: str) -> bool:
-    try:
-        oid = ObjectId(lead_id)
-        # Delete related data first
-        await db.deals.delete_many({"lead_id": oid})
-        await db.conversations.delete_many({"lead_id": oid})
-        await db.call_records.delete_many({"lead_id": oid})
-        await db.site_visits.delete_many({"lead_id": oid})
-        await db.quotations.delete_many({"lead_id": oid})
-        await db.bookings.delete_many({"lead_id": oid})
-        await db.follow_ups.delete_many({"lead_id": str(oid)})  # sometimes stored as str
-        
-        # Finally delete lead
-        result = await db.leads.delete_one({"_id": oid})
-        return result.deleted_count > 0
-    except Exception:
+    """Permanently delete a lead and everything attached to it. False only if the lead doesn't exist; a database
+    error is raised, not hidden. The governance audit log is kept (it is the compliance record)."""
+    if not ObjectId.is_valid(lead_id):
         return False
+    oid = ObjectId(lead_id)
+    if not await db.leads.find_one({"_id": oid}, {"_id": 1}):
+        return False
+    both = [oid, str(oid)]
+    booking_ids = [b["_id"] async for b in db.bookings.find({"lead_id": {"$in": both}}, {"_id": 1})]
+    if booking_ids:
+        await db.payment_installments.delete_many({"booking_id": {"$in": booking_ids + [str(b) for b in booking_ids]}})
+    deal_ids = [d["_id"] async for d in db.deals.find({"lead_id": {"$in": both}}, {"_id": 1})]
+    if deal_ids:
+        await db.quotation_unit_requests.delete_many({"deal_id": {"$in": deal_ids}})
+    for name in _LEAD_OWNED:
+        await db[name].delete_many({"lead_id": {"$in": both}})
+    return (await db.leads.delete_one({"_id": oid})).deleted_count > 0
