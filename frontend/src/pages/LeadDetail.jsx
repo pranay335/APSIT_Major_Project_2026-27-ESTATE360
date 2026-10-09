@@ -53,6 +53,7 @@ import FollowUpPanel from "../components/lead/FollowUpPanel";
 import OutboxPanel from "../components/lead/OutboxPanel";
 import SiteVisitPanel from "../components/lead/SiteVisitPanel";
 import SelectedPropertyPanel from "../components/lead/SelectedPropertyPanel";
+import PdfPreview from "../components/ui/PdfPreview";
 import BookingAgentPanel from "../components/lead/BookingAgentPanel";
 import DecisionBadge from "../components/DecisionBadge";
 import PageHeader from "../components/ui/PageHeader";
@@ -201,6 +202,7 @@ export default function LeadDetail() {
   const [quotations, setQuotations] = useState([]);
   const [quoteForm, setQuoteForm] = useState({ basePrice: "", discountPct: "" });
   const [quoteNote, setQuoteNote] = useState(null);
+  const [pdfPreview, setPdfPreview] = useState(null); // the quotation whose PDF is open
   const [prepUnitId, setPrepUnitId] = useState("");
   const [prepDiscount, setPrepDiscount] = useState("");
   const [unitLabels, setUnitLabels] = useState({}); // unit id → "Project · Tower A · 301 · 2BHK · ₹75,00,000"
@@ -1049,7 +1051,7 @@ export default function LeadDetail() {
                               {q.discount_pct > 0 && <span className="text-xs text-neutral">({q.discount_pct}% off)</span>}
                             </span>
                             <span className="flex items-center gap-2">
-                              {q.has_pdf && <a href={quotationPdfUrl(q.id)} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline">PDF</a>}
+                              <button onClick={() => setPdfPreview(q)} className="btn-secondary btn-sm"><FileText size={13} /> Preview PDF</button>
                               {q.awaiting_confirmation ? <span className="pill-warning">Awaiting your confirmation</span> : <span className="pill-neutral">{q.status}</span>}
                             </span>
                           </div>
@@ -1445,6 +1447,8 @@ export default function LeadDetail() {
           </Panel>
         </aside>
       </div>
+
+      <PdfPreview open={!!pdfPreview} url={pdfPreview ? quotationPdfUrl(pdfPreview.id) : ""} title={pdfPreview ? `Quotation ${pdfPreview.quotation_no} · v${pdfPreview.version}` : "Quotation"} onClose={() => setPdfPreview(null)} />
 
       <ConfirmDialog
         open={!!pendingDanger}

@@ -64,6 +64,8 @@ class QuotationOut(BaseModel):
     agent_generated: bool = False
     awaiting_confirmation: bool = False   # drafted by the agent, waiting for a person to confirm
     has_pdf: bool = False
+    quotation_no: str = ""                # the reference printed on the PDF, e.g. Q-A1B2C3
+    delivery_channels: list[str] = Field(default_factory=list)  # where it was sent: email / whatsapp
     delivered_at: datetime | None = None  # when it was forwarded to the lead
     change_note: str | None = None        # what the lead asked to change
     created_at: datetime

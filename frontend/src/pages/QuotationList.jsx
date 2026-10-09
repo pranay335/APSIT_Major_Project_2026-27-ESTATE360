@@ -2,12 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import { FileText, ShieldCheck, Send, CheckCircle2, Clock3, CalendarDays, Building2, UserRound, BadgePercent } from "lucide-react";
-import { acceptQuotation, approveQuotation, dispatchQuotation, listQuotations } from "../api/quotations";
+import { acceptQuotation, approveQuotation, dispatchQuotation, listQuotations, quotationPdfUrl } from "../api/quotations";
 import { getLead } from "../api/leads";
 import { listUnits } from "../api/properties";
 import PageHeader from "../components/ui/PageHeader";
 import SegmentedControl from "../components/ui/SegmentedControl";
 import ConfirmDialog from "../components/ui/ConfirmDialog";
+import PdfPreview from "../components/ui/PdfPreview";
 import { useToast } from "../components/ui/Toast";
 import { CardGridSkeleton, EmptyState, ErrorState, InlineError } from "../components/ui/States";
 import { EASE } from "../components/animations/motion";
@@ -43,6 +44,7 @@ export default function QuotationList() {
   const [actioningId, setActioningId] = useState(null);
   const [actionError, setActionError] = useState(null);
   const [confirm, setConfirm] = useState(null); // { kind: "approve"|"dispatch", q }
+  const [preview, setPreview] = useState(null); // the quotation whose PDF is open
 
   function reload() {
     setLoading(true);
@@ -169,10 +171,13 @@ export default function QuotationList() {
               onApprove={() => setConfirm({ kind: "approve", q })}
               onDispatch={() => setConfirm({ kind: "dispatch", q })}
               onAccept={() => setConfirm({ kind: "accept", q })}
+              onPreview={() => setPreview(q)}
             />
           ))}
         </div>
       )}
+
+      <PdfPreview open={!!preview} url={preview ? quotationPdfUrl(preview.id) : ""} title={preview ? `Quotation ${preview.quotation_no} · v${preview.version}` : "Quotation"} onClose={() => setPreview(null)} />
 
       <ConfirmDialog
         open={!!confirm}
@@ -208,7 +213,7 @@ export default function QuotationList() {
   );
 }
 
-function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch, onAccept }) {
+function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch, onAccept, onPreview }) {
   const needsApproval = q.human_approval_required && !q.approved;
   const canDispatch = q.status === "Draft" && (!q.human_approval_required || q.approved);
   const canAccept = q.status === "Sent";
@@ -226,20 +231,24 @@ function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch, 
             <span className="absolute -bottom-1 -right-1 text-[9px] font-semibold px-1 rounded bg-primary text-white">v{q.version}</span>
           </span>
           <div className="min-w-0">
-            <p className="font-mono text-[11px] text-neutral truncate">QT-{q.id.slice(-6).toUpperCase()}</p>
+            <p className="font-mono text-[11px] text-neutral truncate">{q.quotation_no || `Q-${q.id.slice(-6).toUpperCase()}`}</p>
             <Link to={`/leads/${q.lead_id}#deal`} className="flex items-center gap-1.5 text-sm font-semibold text-gray-900 hover:text-primary transition-colors truncate">
               <UserRound size={13} className="text-gray-400 shrink-0" />
               {leadName ?? q.lead_id}
             </Link>
           </div>
         </div>
-        {q.has_pdf && <a href={`/api/v1/quotations/${q.id}/pdf`} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline mr-2">PDF</a>}
         {q.awaiting_confirmation ? <span className="pill-warning">Awaiting confirmation</span> : <span className={STATUS_STYLES[q.status] ?? "pill-neutral"}>{q.status}</span>}
       </div>
 
       <p className="mt-3 flex items-center gap-1.5 text-xs text-neutral truncate">
         <Building2 size={12} className="shrink-0" />
-        {unit ? `${unit.project_name} · ${unit.unit_number}` : "Unit details unavailable"}
+        {unit ? `${unit.project_name} · ${unit.tower ? `Tower ${unit.tower} · ` : ""}${unit.floor != null ? `Floor ${unit.floor} · ` : ""}Unit ${unit.unit_number}` : "Unit details unavailable"}
+      </p>
+      <p className="mt-1 text-[11px] text-neutral">
+        {q.delivered_at
+          ? `Sent to the lead${q.delivery_channels?.length ? ` by ${q.delivery_channels.join(" & ")}` : ""} · ${new Date(q.delivered_at).toLocaleString()}`
+          : q.status === "Draft" ? "Not sent to the lead yet" : "Not delivered to the lead yet"}
       </p>
 
       <div className="mt-4 pt-4 border-t border-dashed border-gray-200 grid grid-cols-2 gap-3">
@@ -281,8 +290,14 @@ function QuotationCard({ q, index, leadName, unit, busy, onApprove, onDispatch, 
         </span>
       </div>
 
+      <div className="mt-4">
+        <button onClick={onPreview} className="btn-secondary btn-sm w-full">
+          <FileText size={13} /> Preview PDF
+        </button>
+      </div>
+
       {(needsApproval || canDispatch || canAccept) && (
-        <div className="mt-4 flex gap-2">
+        <div className="mt-3 flex gap-2">
           {canAccept && (
             <button onClick={onAccept} disabled={busy} className="btn-primary btn-sm flex-1">
               <CheckCircle2 size={13} /> Mark approved by buyer

@@ -104,18 +104,24 @@ async def post_dispatch(quotation_id: str, db: AsyncIOMotorDatabase = Depends(ge
 
 
 @router.get("/{quotation_id}/pdf")
-async def get_quotation_pdf(quotation_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
-    """The quotation as a PDF — only exists for quotations the agent drafted."""
+async def get_quotation_pdf(quotation_id: str, download: bool = False, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The quotation as a PDF. Shown inline (for the in-page preview) unless `?download=true`. A quotation made by
+    hand has no PDF yet, so it is built on the first request."""
     from bson import ObjectId
+
+    from app.services.quotation_agent.service import render_pdf
 
     try:
         doc = await db.quotations.find_one({"_id": ObjectId(quotation_id)})
     except Exception:
         doc = None
-    if not doc or not doc.get("pdf"):
-        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "No PDF for this quotation"}})
-    return Response(content=bytes(doc["pdf"]), media_type="application/pdf",
-                    headers={"Content-Disposition": f'inline; filename="Quotation-{quotation_id[-6:].upper()}.pdf"'})
+    if not doc:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "Quotation not found"}})
+    pdf = bytes(doc["pdf"]) if doc.get("pdf") else await render_pdf(db, doc)
+    disposition = "attachment" if download else "inline"
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'{disposition}; filename="Quotation-{quotation_id[-6:].upper()}.pdf"',
+                             "Cache-Control": "private, max-age=60"})
 
 
 async def _decide(db, quotation_id: str, decision: str, actor: str):

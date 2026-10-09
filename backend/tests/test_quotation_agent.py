@@ -470,11 +470,15 @@ async def test_an_old_hand_made_quotation_is_left_alone(client, db):
     assert all("quotation" not in m["body"].lower() for m in await _outbox(client, lead_id))
 
 
-async def test_no_pdf_for_a_hand_made_quotation_and_unknown_ids(client, db):
+async def test_a_hand_made_quotation_gets_its_pdf_on_first_view_and_unknown_ids_are_404(client, db):
     lead_id, units, _ = await _completed_lead(client, db)
     deal = (await client.get("/api/v1/deals", params={"lead_id": lead_id})).json()[0]
     made = (await client.post("/api/v1/quotations", json={"deal_id": deal["id"], "lead_id": lead_id, "unit_id": units[0], "base_price": 7_500_000})).json()
-    assert (await client.get(f"/api/v1/quotations/{made['id']}/pdf")).status_code == 404
+    assert made["has_pdf"] is False
+    shown = await client.get(f"/api/v1/quotations/{made['id']}/pdf")
+    assert shown.status_code == 200 and shown.content.startswith(b"%PDF") and shown.headers["content-disposition"].startswith("inline")
+    assert (await client.get(f"/api/v1/quotations/{made['id']}/pdf?download=true")).headers["content-disposition"].startswith("attachment")
+    assert (await client.get(f"/api/v1/quotations/{made['id']}")).json()["has_pdf"] is True  # kept for next time
     assert (await client.get("/api/v1/quotations/not-an-id/pdf")).status_code == 404
     assert (await client.post("/api/v1/quotations/64b000000000000000000000/confirm", json={})).status_code == 409
 

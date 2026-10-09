@@ -263,6 +263,8 @@ def _to_out(doc: dict) -> QuotationOut:
         agent_generated=bool(doc.get("agent_generated")),
         awaiting_confirmation=bool(doc.get("awaiting_confirmation")),
         has_pdf=bool(doc.get("pdf")),
+        quotation_no=f"Q-{str(doc['_id'])[-6:].upper()}",
+        delivery_channels=list(doc.get("delivery_channels") or []),
         delivered_at=doc.get("delivered_at"),
         change_note=doc.get("change_note"),
         created_at=doc["created_at"],
