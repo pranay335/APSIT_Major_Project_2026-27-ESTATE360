@@ -221,6 +221,9 @@ def _merge_extracted(stored: dict, new: ExtractedPreferences) -> dict:
     return merged
 
 
+from langsmith import traceable
+
+@traceable(name="Sandbox Agent Turn", run_type="chain")
 async def take_turn(db: AsyncIOMotorDatabase, llm: LLMClient | None, conversation_id: str, text: str) -> TurnOut:
     doc = await _get_conversation_doc(db, conversation_id)
     if doc["status"] != ConversationStatus.ACTIVE.value:
