@@ -757,7 +757,7 @@ async def get_leads_for_campaign(db: AsyncIOMotorDatabase, campaign_id: str) -> 
     Child; or any Lead whose campaign_id is one of a Parent's children).
     Never counts a Pre-Lead as a separate Lead."""
     campaign_ids, children = await _resolve_campaign_ids(db, campaign_id)
-    leads = await db.leads.find({"campaign_id": {"$in": campaign_ids}}).sort("created_at", -1).to_list(length=None)
+    leads = await db.leads.find({"campaign_id": {"$in": campaign_ids}, "deleted_at": None}).sort("created_at", -1).to_list(length=None)
     if not leads:
         return []
 

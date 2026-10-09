@@ -336,7 +336,7 @@ async def list_leads(
     Campaign id — a Parent has no Leads of its own (they only ever
     attribute to a Child's campaign_id), so it's resolved to that Parent's
     children first, same as every other Parent rollup query."""
-    query: dict = {}
+    query: dict = {"deleted_at": None}  # an erased lead (data-erasure request) is hidden; it stays reachable by id
     if stage:
         query["customer_state.stage"] = stage
     if campaign_id:
@@ -418,4 +418,8 @@ async def delete_lead_and_data(db: AsyncIOMotorDatabase, lead_id: str) -> bool:
         await db.quotation_unit_requests.delete_many({"deal_id": {"$in": deal_ids}})
     for name in _LEAD_OWNED:
         await db[name].delete_many({"lead_id": {"$in": both}})
+    # Anything else keyed by this lead (runs, logs added later) goes too — the audit log and the lead itself excepted.
+    for name in await db.list_collection_names():
+        if name not in _LEAD_OWNED and name not in ("leads", "governance_audit_log", "payment_installments"):
+            await db[name].delete_many({"lead_id": {"$in": both}})
     return (await db.leads.delete_one({"_id": oid})).deleted_count > 0

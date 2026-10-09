@@ -62,6 +62,16 @@ async def test_deleting_one_lead_leaves_another_alone(client):
     assert await db.pre_leads.count_documents({"lead_id": ObjectId(keep)}) == 1
 
 
+async def test_an_erased_lead_is_hidden_from_the_lists_but_still_reachable_by_id(client):
+    keep, _ = await _qualified_lead(client)
+    erased, _ = await _qualified_lead(client)
+    assert (await client.post(f"/api/v1/leads/{erased}/erase")).status_code in (200, 201)
+
+    listed = [l["id"] for l in (await client.get("/api/v1/leads")).json()]
+    assert keep in listed and erased not in listed
+    assert (await client.get(f"/api/v1/leads/{erased}")).status_code == 200  # the record itself is kept, anonymised
+
+
 async def test_deleting_a_missing_or_malformed_lead_is_a_404_with_a_message(client):
     for bad in (str(ObjectId()), "not-an-id"):
         r = await client.delete(f"/api/v1/leads/{bad}")

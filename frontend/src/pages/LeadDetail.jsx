@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
@@ -147,6 +147,7 @@ export default function LeadDetail() {
   // Asked with the app's own dialog (not window.confirm, which embedded browsers can block without a word).
   const [pendingDanger, setPendingDanger] = useState(null); // "erase" | "delete"
   const [dangerBusy, setDangerBusy] = useState(false);
+  const [dangerError, setDangerError] = useState(null);
 
   async function runDanger() {
     if (pendingDanger === "qualify" || pendingDanger === "book") {
@@ -165,18 +166,17 @@ export default function LeadDetail() {
         navigate("/leads");
         return;
       }
+      setDangerError(null);
+      setPendingDanger(null);
     } catch (err) {
-      setCallNote({
-        ok: false,
-        text: err.response?.data?.error?.message ?? (pendingDanger === "erase" ? "Couldn't erase the data." : "Couldn't delete the lead."),
-      });
+      // Keep the dialog open with the reason, so a failure can't go unnoticed.
+      setDangerError(err.response?.data?.error?.message ?? (pendingDanger === "erase" ? "Couldn't erase the data." : "Couldn't delete the lead."));
     } finally {
       setDangerBusy(false);
-      setPendingDanger(null);
     }
   }
-  const handleEraseLead = () => setPendingDanger("erase");
-  const handleDeleteLead = () => setPendingDanger("delete");
+  const handleEraseLead = () => { setDangerError(null); setPendingDanger("erase"); };
+  const handleDeleteLead = () => { setDangerError(null); setPendingDanger("delete"); };
   const [preLeads, setPreLeads] = useState([]);
   const [auditLog, setAuditLog] = useState([]);
   const [originalCampaign, setOriginalCampaign] = useState(null);
@@ -194,6 +194,17 @@ export default function LeadDetail() {
   const [prefsSaving, setPrefsSaving] = useState(false);
   const [prefsEditing, setPrefsEditing] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false); // the "⋯" menu holding Erase data and Delete
+  const moreRef = useRef(null);
+
+  // Close the menu when the click lands outside it (not on blur: a slow click on a menu item would lose it).
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onDown = (e) => { if (moreRef.current && !moreRef.current.contains(e.target)) setMoreOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") setMoreOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [moreOpen]);
   const [prefsError, setPrefsError] = useState(null);
   const [deal, setDeal] = useState(null);
   const [dealValueInput, setDealValueInput] = useState("");
@@ -702,10 +713,9 @@ export default function LeadDetail() {
             <button onClick={handleCallAgain} disabled={calling} className="btn-primary gap-1.5 py-1.5 px-3 disabled:opacity-60">
               <Phone size={14} /> <span className="hidden sm:inline">{calling ? "Calling…" : "Call again"}</span>
             </button>
-            <div className="relative">
+            <div className="relative" ref={moreRef}>
               <button
                 onClick={() => setMoreOpen((o) => !o)}
-                onBlur={() => setTimeout(() => setMoreOpen(false), 150)}
                 aria-label="More actions"
                 aria-haspopup="menu"
                 aria-expanded={moreOpen}
@@ -715,10 +725,10 @@ export default function LeadDetail() {
               </button>
               {moreOpen && (
                 <div role="menu" className="absolute right-0 mt-1 w-56 card p-1 z-20 shadow-lift">
-                  <button role="menuitem" onClick={handleEraseLead} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left rounded-lg hover:bg-gray-100" title="Data-erasure request: anonymise this lead's personal data">
+                  <button role="menuitem" onClick={() => { setMoreOpen(false); handleEraseLead(); }} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left rounded-lg hover:bg-gray-100" title="Data-erasure request: anonymise this lead's personal data">
                     <Eraser size={14} /> Erase personal data
                   </button>
-                  <button role="menuitem" onClick={handleDeleteLead} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left rounded-lg text-danger hover:bg-gray-100">
+                  <button role="menuitem" onClick={() => { setMoreOpen(false); handleDeleteLead(); }} className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left rounded-lg text-danger hover:bg-gray-100">
                     <Trash2 size={14} /> Delete lead
                   </button>
                 </div>
@@ -1455,7 +1465,7 @@ export default function LeadDetail() {
         tone="danger"
         icon={AlertTriangle}
         title={{ erase: "Erase this lead's personal data?", delete: "Delete this lead?", qualify: "Mark this lead as Qualified?", book: "Book this unit now?" }[pendingDanger] ?? ""}
-        description={{
+        description={(({
           erase: `${lead.name}'s name, phone, email, conversations, call transcripts and messages are anonymised and every consent is withdrawn. Deals, quotations and bookings are kept without anything that identifies them. This cannot be undone.`,
           delete: "The lead is permanently removed with its deals, conversations, calls, site visits, quotations, bookings and messages. This cannot be undone.",
           qualify: `Use this after you have spoken to ${lead.name} yourself. No call is placed; the deal is created and matching properties are attached.`,
@@ -1463,11 +1473,11 @@ export default function LeadDetail() {
             const u = manualUnits.find((x) => x.id === manualUnitId);
             return `Book ${u ? `${u.project_name} unit ${u.unit_number}` : "this unit"} for ${lead.name}? The lead moves straight to Booked, skipping the remaining steps, and the unit is taken off the market.`;
           })(),
-        }[pendingDanger] ?? ""}
+        })[pendingDanger] ?? "") + (dangerError ? `  —  Failed: ${dangerError}` : "")}
         confirmLabel={{ erase: "Erase data", delete: "Delete lead", qualify: "Mark as Qualified", book: "Book unit" }[pendingDanger] ?? "Confirm"}
         {...(pendingDanger === "qualify" || pendingDanger === "book" ? { tone: "primary" } : {})}
         busy={dangerBusy}
-        onCancel={() => setPendingDanger(null)}
+        onCancel={() => { setPendingDanger(null); setDangerError(null); }}
         onConfirm={runDanger}
       />
 
