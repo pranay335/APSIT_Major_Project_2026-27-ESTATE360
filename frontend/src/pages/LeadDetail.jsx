@@ -53,6 +53,7 @@ import FollowUpPanel from "../components/lead/FollowUpPanel";
 import OutboxPanel from "../components/lead/OutboxPanel";
 import SiteVisitPanel from "../components/lead/SiteVisitPanel";
 import SelectedPropertyPanel from "../components/lead/SelectedPropertyPanel";
+import PdfPreview from "../components/ui/PdfPreview";
 import BookingAgentPanel from "../components/lead/BookingAgentPanel";
 import DecisionBadge from "../components/DecisionBadge";
 import PageHeader from "../components/ui/PageHeader";
@@ -143,30 +144,39 @@ export default function LeadDetail() {
     }
   }
 
-  async function handleEraseLead() {
-    if (!window.confirm(`Erase all personal data for ${lead.name}? Their name, phone, email, conversations, call transcripts and messages are anonymised and every consent is withdrawn. Deals, quotations and bookings are kept without anything that identifies them. This cannot be undone.`)) {
-      return;
-    }
-    try {
-      await eraseLead(leadId);
-      setLead(await getLead(leadId));
-      setCallNote({ ok: true, text: "Personal data erased. Consent is withdrawn on every channel." });
-    } catch (err) {
-      setCallNote({ ok: false, text: err.response?.data?.error?.message ?? "Couldn't erase the data." });
-    }
-  }
+  // Asked with the app's own dialog (not window.confirm, which embedded browsers can block without a word).
+  const [pendingDanger, setPendingDanger] = useState(null); // "erase" | "delete"
+  const [dangerBusy, setDangerBusy] = useState(false);
 
-  async function handleDeleteLead() {
-    if (!window.confirm("Are you sure you want to delete this lead? This will also delete all related deals, conversations, calls, visits, and quotations. This action cannot be undone.")) {
-      return;
+  async function runDanger() {
+    if (pendingDanger === "qualify" || pendingDanger === "book") {
+      const kind = pendingDanger;
+      setPendingDanger(null);
+      return kind === "qualify" ? doQualifyManually() : doBookManually();
     }
+    setDangerBusy(true);
     try {
-      await deleteLead(leadId);
-      navigate("/leads");
+      if (pendingDanger === "erase") {
+        await eraseLead(leadId);
+        setLead(await getLead(leadId));
+        setCallNote({ ok: true, text: "Personal data erased. Consent is withdrawn on every channel." });
+      } else {
+        await deleteLead(leadId);
+        navigate("/leads");
+        return;
+      }
     } catch (err) {
-      alert("Failed to delete lead: " + (err.response?.data?.error?.message || err.message));
+      setCallNote({
+        ok: false,
+        text: err.response?.data?.error?.message ?? (pendingDanger === "erase" ? "Couldn't erase the data." : "Couldn't delete the lead."),
+      });
+    } finally {
+      setDangerBusy(false);
+      setPendingDanger(null);
     }
   }
+  const handleEraseLead = () => setPendingDanger("erase");
+  const handleDeleteLead = () => setPendingDanger("delete");
   const [preLeads, setPreLeads] = useState([]);
   const [auditLog, setAuditLog] = useState([]);
   const [originalCampaign, setOriginalCampaign] = useState(null);
@@ -192,6 +202,7 @@ export default function LeadDetail() {
   const [quotations, setQuotations] = useState([]);
   const [quoteForm, setQuoteForm] = useState({ basePrice: "", discountPct: "" });
   const [quoteNote, setQuoteNote] = useState(null);
+  const [pdfPreview, setPdfPreview] = useState(null); // the quotation whose PDF is open
   const [prepUnitId, setPrepUnitId] = useState("");
   const [prepDiscount, setPrepDiscount] = useState("");
   const [unitLabels, setUnitLabels] = useState({}); // unit id → "Project · Tower A · 301 · 2BHK · ₹75,00,000"
@@ -214,12 +225,12 @@ export default function LeadDetail() {
     }).catch(() => {});
   }
 
-  async function handleBookManually(e) {
+  function handleBookManually(e) {
     e.preventDefault();
-    const unit = manualUnits.find((u) => u.id === manualUnitId);
-    if (!window.confirm(`Book ${unit ? `${unit.project_name} unit ${unit.unit_number}` : "this unit"} for ${lead.name}? The lead moves straight to Booked, skipping the remaining steps, and the unit is taken off the market.`)) {
-      return;
-    }
+    setPendingDanger("book");
+  }
+
+  async function doBookManually() {
     setBookingSaving(true);
     setBookingError(null);
     try {
@@ -510,10 +521,9 @@ export default function LeadDetail() {
     reloadDeal();
   }
 
-  async function handleQualifyManually() {
-    if (!window.confirm(`Mark ${lead.name} as Qualified? Use this after you have spoken to them yourself. No call is placed; the deal is created and matching properties are attached.`)) {
-      return;
-    }
+  const handleQualifyManually = () => setPendingDanger("qualify");
+
+  async function doQualifyManually() {
     setAgentRunning(true);
     setAgentError(null);
     setQualifyNote(null);
@@ -1041,7 +1051,7 @@ export default function LeadDetail() {
                               {q.discount_pct > 0 && <span className="text-xs text-neutral">({q.discount_pct}% off)</span>}
                             </span>
                             <span className="flex items-center gap-2">
-                              {q.has_pdf && <a href={quotationPdfUrl(q.id)} target="_blank" rel="noreferrer" className="text-xs text-primary hover:underline">PDF</a>}
+                              <button onClick={() => setPdfPreview(q)} className="btn-secondary btn-sm"><FileText size={13} /> Preview PDF</button>
                               {q.awaiting_confirmation ? <span className="pill-warning">Awaiting your confirmation</span> : <span className="pill-neutral">{q.status}</span>}
                             </span>
                           </div>
@@ -1437,6 +1447,29 @@ export default function LeadDetail() {
           </Panel>
         </aside>
       </div>
+
+      <PdfPreview open={!!pdfPreview} url={pdfPreview ? quotationPdfUrl(pdfPreview.id) : ""} title={pdfPreview ? `Quotation ${pdfPreview.quotation_no} · v${pdfPreview.version}` : "Quotation"} onClose={() => setPdfPreview(null)} />
+
+      <ConfirmDialog
+        open={!!pendingDanger}
+        tone="danger"
+        icon={AlertTriangle}
+        title={{ erase: "Erase this lead's personal data?", delete: "Delete this lead?", qualify: "Mark this lead as Qualified?", book: "Book this unit now?" }[pendingDanger] ?? ""}
+        description={{
+          erase: `${lead.name}'s name, phone, email, conversations, call transcripts and messages are anonymised and every consent is withdrawn. Deals, quotations and bookings are kept without anything that identifies them. This cannot be undone.`,
+          delete: "The lead is permanently removed with its deals, conversations, calls, site visits, quotations, bookings and messages. This cannot be undone.",
+          qualify: `Use this after you have spoken to ${lead.name} yourself. No call is placed; the deal is created and matching properties are attached.`,
+          book: (() => {
+            const u = manualUnits.find((x) => x.id === manualUnitId);
+            return `Book ${u ? `${u.project_name} unit ${u.unit_number}` : "this unit"} for ${lead.name}? The lead moves straight to Booked, skipping the remaining steps, and the unit is taken off the market.`;
+          })(),
+        }[pendingDanger] ?? ""}
+        confirmLabel={{ erase: "Erase data", delete: "Delete lead", qualify: "Mark as Qualified", book: "Book unit" }[pendingDanger] ?? "Confirm"}
+        {...(pendingDanger === "qualify" || pendingDanger === "book" ? { tone: "primary" } : {})}
+        busy={dangerBusy}
+        onCancel={() => setPendingDanger(null)}
+        onConfirm={runDanger}
+      />
 
       <ConfirmDialog
         open={!!pendingTransition}

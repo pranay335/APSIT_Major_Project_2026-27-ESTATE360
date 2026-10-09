@@ -28,6 +28,7 @@ from app.services.knowledge.service import UnitNotFoundError
 from app.services.lead.schemas import LeadStage
 from app.services.lead.service import get_lead
 from app.services.quotation.pdf import build_quotation_pdf, inr, rs
+from app.services.quotation_agent.email import build_quotation_email
 from app.services.quotation.schemas import Charges, QuotationCreate, QuotationStatus
 from app.services.quotation.service import (
     accept_quotation,
@@ -104,6 +105,15 @@ def deliverable_channels(lead: dict) -> list[MessageChannel]:
 
 # ---- drafting -------------------------------------------------------------------------------
 
+def agent_contact_lines() -> list[str]:
+    """Who to ask for, from settings — shown on the quotation PDF and in its email. Empty parts are left out."""
+    lines = [settings.estate360_agent_name]
+    for value in (settings.estate360_agent_phone.strip(), settings.estate360_agent_email.strip()):
+        if value:
+            lines.append(value)
+    return lines
+
+
 def charges_for(base_price: float, discount_pct: float) -> Charges:
     taxable = base_price * (1 - discount_pct / 100)
     return Charges(
@@ -126,6 +136,9 @@ async def render_pdf(db: AsyncIOMotorDatabase, doc: dict) -> bytes:
         unit={k: (unit or {}).get(k) for k in ("tower", "floor", "unit_number", "configuration", "carpet_area", "facing")},
         base_price=doc["base_price"], discount_pct=doc["discount_pct"], discount_amount=doc["discount_applied_amount"],
         charges=doc["charges"], total=doc["total_amount"], note=doc.get("note"),
+        company=settings.estate360_company_name, contact_lines=agent_contact_lines(),
+        rera_number=(project or {}).get("rera_registration_number"), possession_date=(project or {}).get("possession_date"),
+        booking_amount_pct=settings.estate360_booking_amount_pct,
     )
     await db.quotations.update_one({"_id": doc["_id"]}, {"$set": {"pdf": pdf}})
     return pdf
@@ -318,10 +331,14 @@ def _summary_lines(doc: dict) -> str:
     return f"Total {rs(doc['total_amount'])}" + (f" (after {doc['discount_pct']:g}% discount)" if doc["discount_pct"] else "")
 
 
-async def _send_one(db, lead_id: str, channel: MessageChannel, subject: str, body: str, template: str, pdf: bytes | None, qid: str, now) -> bool:
+async def _send_one(
+    db, lead_id: str, channel: MessageChannel, subject: str, body: str, template: str, pdf: bytes | None, qid: str, now,
+    html: str | None = None,
+) -> bool:
     try:
         await send_message(
             db, lead_id, channel, subject=subject if channel == MessageChannel.EMAIL else None, body=body,
+            html=html if channel == MessageChannel.EMAIL else None,
             attachments=[Attachment(filename="Quotation.pdf", content_type="application/pdf", data=pdf)] if (pdf and channel == MessageChannel.EMAIL) else None,
             template_id=template if channel == MessageChannel.WHATSAPP else None,
             related={"type": "quotation", "id": qid}, now=now,
@@ -364,10 +381,19 @@ async def deliver(db: AsyncIOMotorDatabase, quotation_id: str, *, now: datetime 
         f"Hi {first}, {intro} from Vastu Realty{' for ' + project['name'] if project.get('name') else ''} is ready. "
         f"{_summary_lines(doc)}. Review it, download the PDF, or tell us what you'd like changed: {link.url}"
     )
+    unit = (await _unit_project(db, doc["unit_id"]))[0]
+    issued = _aware(doc["created_at"])
+    subject, text, html = build_quotation_email(
+        lead_name=lead["name"], quotation_no=quote_no(doc), version=doc["version"],
+        valid_until=issued + timedelta(days=settings.estate360_quotation_validity_days), project=project, unit=unit,
+        base_price=doc["base_price"], discount_pct=doc["discount_pct"], total=doc["total_amount"], respond_url=link.url,
+    )
+    pdf = doc.get("pdf") or await render_pdf(db, doc)  # a quotation made by hand has none yet — build it now
     sent_on = []
     for ch in channels:
-        if await _send_one(db, str(doc["lead_id"]), ch, "Your quotation from Vastu Realty", body,
-                           T_UPDATE if revised else T_SENT, doc.get("pdf"), quotation_id, now):
+        email = ch == MessageChannel.EMAIL
+        if await _send_one(db, str(doc["lead_id"]), ch, subject if email else "Your quotation from Vastu Realty", text if email else body,
+                           T_UPDATE if revised else T_SENT, pdf, quotation_id, now, html=html if email else None):
             sent_on.append(ch.value)
     if not sent_on:
         return False
