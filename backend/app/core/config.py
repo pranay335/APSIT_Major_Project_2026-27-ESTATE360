@@ -127,6 +127,15 @@ class Settings(BaseSettings):
     estate360_scheduler_interval_seconds: int = 60
     estate360_scheduler_max_actions_per_tick: int = 25
 
+    # Property call: once a Qualified lead has matched properties, the scheduler rings them, presents up to
+    # this many options, lets them pick one and books the site visit by voice. OFF by default because it dials
+    # real phone numbers; it also needs the voice/Twilio settings below. With a live pilot on, only
+    # allow-listed numbers are ever dialled. If calling isn't possible the slot link is sent instead.
+    estate360_property_call_enabled: bool = False
+    estate360_property_call_offers: int = 3
+    # PDF emailed to the lead (when they have an email address and agreed to email) just before the first call.
+    estate360_property_call_brochure_path: str = "app/assets/Estate360_Grandeur_Thane_Brochure.pdf"
+
     # Voice AI
     estate360_deepgram_api_key: str = Field(
         default="",

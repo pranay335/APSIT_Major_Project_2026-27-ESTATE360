@@ -30,6 +30,7 @@ from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.engagement_agent.service import run_autonomous as run_engagement_agent
 from app.services.quotation_agent.service import run_autonomous as run_quotation_agent
 from app.services.visit_agent.service import run_autonomous as run_visit_agent
+from app.services.property_call.service import Step as PropertyCallStep, run_autonomous as run_property_call
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +78,11 @@ async def _handle_follow_up(db, llm, lead: dict, now: datetime) -> str | None:
     status = await run_follow_up(db, llm, str(lead["_id"]), now=now)
     head = status.split(":")[0]
     return f"follow_up_{head}" if head in ("sent", "escalated", "error") else None
+
+
+async def _handle_property_call(db, lead: dict, now: datetime) -> PropertyCallStep:
+    """Ring a Qualified lead about their matched properties (when enabled). `hold` means we are waiting on the phone."""
+    return await run_property_call(db, str(lead["_id"]), now=now)
 
 
 async def _handle_visit(db, llm, lead: dict, now: datetime) -> str | None:
@@ -158,12 +164,17 @@ async def _process_lead(db, llm, lead: dict, now: datetime) -> str | None:
     if stage == LeadStage.NURTURING:
         return await _handle_follow_up(db, llm, lead, now)
     if stage == LeadStage.QUALIFIED:
-        # Attach matching inventory first; once the deal has units, offer visit slots.
-        return (
-            await _handle_match(db, llm, lead, now)
-            or await _handle_visit(db, llm, lead, now)
-            or await _handle_engagement(db, llm, lead, now)
-        )
+        # Attach matching inventory first; once the deal has units, ring the lead about them (when property calls
+        # are on) and otherwise — or when calling is not possible — offer visit slots by link.
+        matched = await _handle_match(db, llm, lead, now)
+        if matched:
+            return matched
+        call = await _handle_property_call(db, lead, now)
+        if call.action:
+            return call.action
+        if call.hold:
+            return None
+        return await _handle_visit(db, llm, lead, now) or await _handle_engagement(db, llm, lead, now)
     if stage == LeadStage.SITE_VISIT_SCHEDULED:
         return await _handle_visit(db, llm, lead, now)
     if stage in (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):

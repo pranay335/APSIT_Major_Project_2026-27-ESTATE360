@@ -37,6 +37,7 @@ from app.services.voice.intelligence import (
 )
 from app.services.voice.memory import get_conversation_memory
 from app.services.voice.outbound import CallPlacementError, place_ai_call
+from app.services.property_call import service as property_call
 from app.services.voice.observability import log_voice_event, operational_metrics
 from app.services.voice.persistence import get_voice_persistence
 from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, build_system_prompt
@@ -199,6 +200,12 @@ async def _raise_call_item(raise_fn, **kwargs) -> None:
         print(f"[Inbox] Could not raise call item: {e}")
 
 
+@router.get("/leads/{lead_id}/property-call")
+async def get_property_call(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """How the automatic "call about the matched properties" is going for this lead (null if it never started)."""
+    return await property_call.get_state(db, lead_id)
+
+
 @router.post("/leads/{lead_id}/call")
 async def call_lead_again(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
     """The lead page's "Call again": the AI agent rings this lead now (governance applies)."""
@@ -239,6 +246,7 @@ async def get_twiml(request: Request):
     from_num = request.query_params.get("From", "")
     call_sid = request.query_params.get("CallSid", "")
     lead_id = request.query_params.get("lead_id", "")
+    purpose = request.query_params.get("purpose", "")
 
     form_data: dict[str, Any] = {}
     if request.method == "POST":
@@ -251,6 +259,7 @@ async def get_twiml(request: Request):
                 from_num = form_data.get("From", from_num)
                 call_sid = form_data.get("CallSid", call_sid)
                 lead_id = form_data.get("lead_id", lead_id)
+                purpose = form_data.get("purpose", purpose)
         except Exception:
             pass
 
@@ -313,7 +322,10 @@ async def get_twiml(request: Request):
 
     # Twilio drops any query string on a <Stream> URL, so identifiers travel as <Parameter>
     # elements and arrive in the WebSocket "start" event under customParameters.
-    stream_params = {"from": from_num, "call_sid": call_sid, "lead_id": lead_id}
+    stream_params = {
+        "from": from_num, "call_sid": call_sid, "lead_id": lead_id,
+        "purpose": purpose if purpose == property_call.PURPOSE else "",   # only known purposes are passed on
+    }
     param_xml = "".join(
         f"\n            <Parameter name={quoteattr(k)} value={quoteattr(str(v))} />"
         for k, v in stream_params.items()
@@ -362,6 +374,15 @@ async def twilio_call_status(request: Request):
         return Response(content="Invalid Twilio signature", status_code=403)
 
     status = str(form.get("CallStatus", "")).lower()
+    if request.query_params.get("purpose") == property_call.PURPOSE:
+        # A property call we placed ourselves: the scheduler retries, then sends the slot link, so there is no
+        # "call failed" task for a person — just remember how this attempt ended.
+        from app.db.mongo import get_db as _db
+        await property_call.record_call_status(
+            _db(), validate_lead_id(request.query_params.get("lead_id")), form.get("CallSid"), status,
+            f"duration {form.get('CallDuration', '?')}s",
+        )
+        return Response(status_code=204)
     problem = _CALL_STATUS_PROBLEMS.get(status)
     cause = "The phone network reported that the call did not connect"
     detail = f"Twilio status: {status}"
@@ -490,12 +511,14 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
     context_manager = ContextManager(max_recent_turns=6)
     stop_event = asyncio.Event()
     dg_ws_holder = [None]
+    property_holder: list = [None]   # the property-call conversation, when this call is one
 
     async def deliver_disclosure(gen_id: int):
         """Generates and plays the mandatory initial disclosure statement."""
+        disclosure = property_holder[0].disclosure() if property_holder[0] else DISCLOSURE_STATEMENT
         try:
             session_state.assistant_is_speaking = True
-            tts_task = asyncio.create_task(tts(DISCLOSURE_STATEMENT))
+            tts_task = asyncio.create_task(tts(disclosure))
             session_state.active_tts_tasks.add(tts_task)
             session_state.current_tts_task = tts_task
             audio = await tts_task
@@ -515,13 +538,13 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
             else:
                 session_state.assistant_is_speaking = False
 
-            messages.append(AIMessage(content=DISCLOSURE_STATEMENT))
+            messages.append(AIMessage(content=disclosure))
             session_state.conversation_state.disclosure_confirmed = True
 
             # Phase 6: Persist disclosure turn
             disc_entry = {
                 "role": "assistant",
-                "text": DISCLOSURE_STATEMENT,
+                "text": disclosure,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             session_state.transcript.append(disc_entry)
@@ -531,10 +554,33 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                         persistence.append_turn(
                             session_state.stream_sid,
                             "assistant",
-                            DISCLOSURE_STATEMENT,
+                            disclosure,
                         )
                     )
                 )
+
+            # A property call goes on to present the matched homes straight after the disclosure.
+            if property_holder[0] and session_state.is_generation_current(gen_id):
+                pitch = await property_holder[0].opening()
+                session_state.assistant_is_speaking = True
+                pitch_audio = await tts(pitch)
+                if pitch_audio and session_state.stream_sid and session_state.is_generation_current(gen_id):
+                    pb = asyncio.create_task(
+                        play_audio(ws, pitch_audio, session_state.stream_sid, f"pitch_gen_{gen_id}", gen_id, session_state)
+                    )
+                    session_state.current_playback_task = pb
+                    await pb
+                else:
+                    session_state.assistant_is_speaking = False
+                messages.append(AIMessage(content=pitch))
+                session_state.conversation_state.last_assistant_response = pitch
+                session_state.transcript.append(
+                    {"role": "assistant", "text": pitch, "timestamp": datetime.now(timezone.utc).isoformat()}
+                )
+                if session_state.stream_sid:
+                    session_state.track_background_task(
+                        asyncio.create_task(persistence.append_turn(session_state.stream_sid, "assistant", pitch))
+                    )
         except asyncio.CancelledError:
             session_state.assistant_is_speaking = False
         except Exception as e:
@@ -549,12 +595,14 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         try:
             # Phase 3: Application-managed conversation state & slot tracking
             session_state.conversation_state.last_user_utterance = transcript
-            patch = extract_slots_from_text(transcript)
+            # (A property call is a scripted pick-and-book: prices or numbers the lead mentions must not overwrite
+            # their stored budget and preferences, so nothing is mined from it.)
+            patch = extract_slots_from_text(transcript) if property_holder[0] is None else {}
             apply_state_patch(session_state.conversation_state, patch)
 
             # Phase 14: Check for requirement changes during active conversation
             from app.services.voice.state import detect_requirement_change
-            if detect_requirement_change(transcript, session_state.conversation_state):
+            if property_holder[0] is None and detect_requirement_change(transcript, session_state.conversation_state):
                 session_state.conversation_state.invalidate_for_requirement_change()
                 operational_metrics.record_requirement_change()
 
@@ -703,7 +751,7 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
             # Stream tokens incrementally from AgentRuntime (with timeout protection)
             try:
                 async with asyncio.timeout(20.0):
-                    async for event in agent_runtime.run(runtime_req):
+                    async for event in (property_holder[0] or agent_runtime).run(runtime_req):
                         if not session_state.is_generation_current(gen_id):
                             break
 
@@ -923,6 +971,16 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                             print(f"[Memory] Failed to load prior memory: {e}")
 
                     session_state.track_background_task(asyncio.create_task(init_session_memory()))
+
+                    if custom.get("purpose") == property_call.PURPOSE and session_state.lead_id:
+                        try:
+                            from app.db.mongo import get_db as _db
+                            property_holder[0] = await property_call.build_session(_db(), session_state.lead_id)
+                        except Exception as e:
+                            print(f"[PropertyCall] Could not prepare the call: {e}")
+                        log_voice_event("property_call_started" if property_holder[0] else "property_call_unavailable", {
+                            "session_id": session_state.stream_sid, "lead_id": session_state.lead_id,
+                        })
 
                     gen_id = session_state.current_generation_id
                     session_state.current_generation_task = asyncio.create_task(
@@ -1213,6 +1271,19 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         # Deterministic session memory and background tasks cleanup
         if session_state.stream_sid:
             memory_service.cleanup_session(session_state.stream_sid)
+
+        if property_holder[0] is not None:
+            try:
+                from app.db.mongo import get_db as _db
+                summary = await property_holder[0].close()
+                await property_call.record_call_end(_db(), session_state.lead_id, summary, call_sid=session_state.call_sid)
+                if session_state.stream_sid:
+                    await _db().call_records.update_one(
+                        {"$or": [{"call_id": session_state.stream_sid}, {"stream_sid": session_state.stream_sid}]},
+                        {"$set": {"purpose": property_call.PURPOSE, "property_call": summary}},
+                    )
+            except Exception as e:
+                print(f"[PropertyCall] Could not record how the call went: {e}")
 
         session_state.cleanup_all_tasks()
 

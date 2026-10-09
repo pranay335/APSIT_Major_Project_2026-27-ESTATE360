@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.core.config import settings
 from app.services.agent_runtime.matching import find_matching_units
 from app.services.agent_runtime.service import attach_matched_units
 from app.services.conversation.service import (
@@ -116,6 +117,12 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
             return Action.NO_ACTION, "No available inventory fits the preferences yet — wait for new inventory or revisit the preferences."
         if ctx.get("visit", {}).get("pending_invitation"):
             return Action.NO_ACTION, "Site-visit time options have been sent — waiting for the lead to pick one."
+        pc = ctx.get("property_call")
+        if pc and pc["status"] == "calling":
+            return Action.NO_ACTION, (
+                f"The AI is ringing the lead about their matched properties (call {pc['attempts']} of {pc['max_attempts']}) — "
+                "they pick a home and a visit time on the call. If it can't reach them, the slot link is sent instead."
+            )
         return Action.SCHEDULE_SITE_VISIT, "Qualified with a shortlist ready — offer the lead site-visit time slots."
 
     if stage == LeadStage.SITE_VISIT_SCHEDULED:
@@ -214,8 +221,17 @@ async def _gather_context(db: AsyncIOMotorDatabase, lead_doc: dict, now: datetim
         "visit": await _visit_context(db, lead_doc),
         "quotation": await _quotation_context(db, lead_doc, deal),
         "booking": await _booking_context(db, deal),
+        "property_call": await _property_call_state(db, lead_doc),
         "engagement": {"form_pending": bool(await db.engagement_requests.find_one({"lead_id": lead_doc["_id"], "status": "pending"}))},
     }
+
+
+async def _property_call_state(db: AsyncIOMotorDatabase, lead_doc: dict) -> dict | None:
+    if not settings.estate360_property_call_enabled:
+        return None
+    from app.services.property_call.service import get_state
+
+    return await get_state(db, str(lead_doc["_id"]))
 
 
 async def _booking_context(db: AsyncIOMotorDatabase, deal: dict | None) -> dict:
