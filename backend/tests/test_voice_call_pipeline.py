@@ -305,3 +305,70 @@ def test_a_call_that_fails_before_twilio_says_start_still_names_the_lead_from_th
         pass  # no custom parameters: the lead can only have come from the path
     (item,) = _inbox(h)
     assert item["type"] == "call_failed" and str(item["lead_id"]) == LEAD_ID
+
+
+# --- property call: the call that presents matched homes and books a visit -------------------------------
+
+class FakePropertySession:
+    """Stands in for the property-call conversation so only the call loop's wiring is under test."""
+
+    def __init__(self):
+        self.said: list[str] = []
+        self.closed = False
+
+    def disclosure(self) -> str:
+        return "Hello Asha! I'm NEXUS, an AI assistant from Estate360. This call is recorded."
+
+    async def opening(self) -> str:
+        return "I have 2 options for you. Which one would you like to visit?"
+
+    async def run(self, request):
+        self.said.append(request.user_utterance)
+        yield AgentRuntimeEvent(event_type=AgentRuntimeEventType.TEXT_DELTA, text="Great choice. Which time suits you?")
+        yield AgentRuntimeEvent(event_type=AgentRuntimeEventType.FINAL, payload={"type": "PROPERTY_CALL_TURN"}, is_final=True)
+
+    async def close(self) -> dict:
+        self.closed = True
+        return {"result": "hung_up", "step": "slot"}
+
+
+def test_a_property_call_speaks_its_own_disclosure_then_the_pitch_and_the_lead_talks_to_it_not_the_general_agent():
+    from app.services.property_call import service as property_call
+
+    session = FakePropertySession()
+    ended = AsyncMock()
+    with patch.object(property_call, "build_session", AsyncMock(return_value=session)), \
+         patch.object(property_call, "record_call_end", ended), \
+         run_call(
+             custom_parameters={"lead_id": LEAD_ID, "from": PHONE, "purpose": "property_call"},
+             script=[(0.3, dg_result("the second one"))], hold=1.2,
+         ) as call:
+        pass
+    assert call.spoken[0].startswith("Hello Asha!") and "AI assistant" in call.spoken[0]      # the AI disclosure comes first
+    assert call.spoken[1].startswith("I have 2 options")                                       # then the properties
+    assert any("Great choice" in s for s in call.spoken)                                       # and it answers the lead
+    assert session.said == ["the second one"] and call.runtime.requests == []                  # not the general agent
+    assert session.closed
+    ended.assert_awaited_once()
+    assert ended.await_args.args[2] == {"result": "hung_up", "step": "slot"}
+
+
+def test_an_ordinary_call_is_unchanged_by_property_calls():
+    from app.services.property_call import service as property_call
+
+    built = AsyncMock(return_value=None)
+    with patch.object(property_call, "build_session", built), \
+         run_call(custom_parameters={"lead_id": LEAD_ID, "from": PHONE}, script=[(0.3, dg_result("hello"))], hold=1.0) as call:
+        pass
+    built.assert_not_awaited()
+    assert call.runtime.requests and not call.spoken[0].startswith("Hello Asha")
+
+
+def test_a_property_call_with_nothing_to_present_falls_back_to_the_general_agent():
+    from app.services.property_call import service as property_call
+
+    with patch.object(property_call, "build_session", AsyncMock(return_value=None)), \
+         run_call(custom_parameters={"lead_id": LEAD_ID, "from": PHONE, "purpose": "property_call"},
+                  script=[(0.3, dg_result("hello"))], hold=1.0) as call:
+        pass
+    assert call.runtime.requests          # the ordinary agent handled the call

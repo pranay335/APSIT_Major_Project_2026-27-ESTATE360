@@ -54,6 +54,12 @@ export async function callLeadAgain(leadId) {
   return data;
 }
 
+// How the automatic "call about the matched properties" is going (null when it never started).
+export async function getPropertyCall(leadId) {
+  const { data } = await apiClient.get(`/voice/leads/${leadId}/property-call`);
+  return data;
+}
+
 // A data-erasure request: anonymises the lead's personal data and withdraws all consent. Deals, quotations
 // and bookings are kept without anything that identifies the person.
 export async function eraseLead(leadId) {

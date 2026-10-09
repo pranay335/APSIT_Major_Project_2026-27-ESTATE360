@@ -283,6 +283,8 @@ This is the core workflow. Walk a single lead through it end to end on its **Lea
 
 **Automatic (recommended).** With **Autonomy on**, when a Qualified lead has a shortlisted flat the system sends them a message with 3 time options. They pick one from the link and the visit is booked for them — you do nothing. See [Site visits, end to end](#site-visits-end-to-end).
 
+**By phone (optional).** If your administrator has switched on *property calls* (`ESTATE360_PROPERTY_CALL_ENABLED`), the AI rings the lead instead: it says it is an AI and that the call is recorded, reads out up to 3 matched homes with their prices, and asks which one they would like to visit. When they pick one it offers 3 free visit times, asks them to confirm, and books the visit — the lead moves to **Site Visit Scheduled** and gets the usual confirmation message. The home they chose becomes the deal's selected property. If nobody answers it tries again after 2 days, up to 3 calls, and then sends the time options by message as above. The **Property call** line in the Site visit panel shows how it is going. If the lead asks for a person, or none of the times suit them, it appears in your **Inbox**; if they say they are not interested they move to Nurturing, and if they ask not to be called their call consent is withdrawn.
+
 **By hand (override).** With the deal at **Qualified**, the **Deal** panel offers *Book a site visit*. Pick a date/time and click **Book site visit** → the lead moves to **Site Visit Scheduled**. After the visit, click **Mark attended** → **Site Visit Completed**. (The [Site Visits](#9-site-visits) page lists every visit across every lead and can mark attendance too.)
 
 ### Step 3 — Send a quotation

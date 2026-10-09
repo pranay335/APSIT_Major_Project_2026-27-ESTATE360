@@ -86,9 +86,12 @@ async def _twilio_create_call(data: dict) -> dict:
 
 
 async def place_ai_call(
-    db: AsyncIOMotorDatabase, lead_id: str, *, actor: str = "Manual", now: datetime | None = None
+    db: AsyncIOMotorDatabase, lead_id: str, *, actor: str = "Manual", now: datetime | None = None, purpose: str | None = None
 ) -> dict:
-    """Dials the lead and connects them to the voice agent. Returns {call_sid, to}."""
+    """Dials the lead and connects them to the voice agent. Returns {call_sid, to}.
+
+    `purpose` tells the voice agent what the call is for ("property_call": present the matched properties and
+    book a visit). Without one it is the general qualification call."""
     _require_configured()
     now = now or datetime.now(timezone.utc)
 
@@ -119,11 +122,12 @@ async def place_ai_call(
         raise CallBlockedError(f"Governance did not allow this call: {why}.")
 
     base = _public_url()
+    extra = f"&purpose={purpose}" if purpose else ""
     created = await _twilio_create_call({
         "To": phone,
         "From": settings.estate360_twilio_from_number,
-        "Url": f"{base}/api/v1/voice/twiml?lead_id={lead_id}",
-        "StatusCallback": f"{base}/api/v1/voice/status?lead_id={lead_id}",
+        "Url": f"{base}/api/v1/voice/twiml?lead_id={lead_id}{extra}",
+        "StatusCallback": f"{base}/api/v1/voice/status?lead_id={lead_id}{extra}",
         "StatusCallbackEvent": "completed",
         "Timeout": "30",
     })

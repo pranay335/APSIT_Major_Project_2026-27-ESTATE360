@@ -270,6 +270,21 @@ Phase B of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/visit_agent
 
 The manual *Book a site visit* / *Mark attended* controls in the Deal panel still work as a human override (marking attended by hand skips the review flow).
 
+### Property call (optional): ring the lead, present the matched homes, book the visit by voice
+
+`app/services/property_call/`. **Off by default** (`ESTATE360_PROPERTY_CALL_ENABLED=true` turns it on) because it dials real phone numbers; it also needs the Twilio / voice settings, a public URL, and **Autonomy on**. With it on, the scheduler rings a Qualified lead *instead of* sending the slot link:
+
+| Step | What happens | Who |
+|---|---|---|
+| **1. Ring** | After property matching, the scheduler places a governed call (Do-Not-Call, calling hours, call consent; with a live pilot only allow-listed numbers). | Automatic |
+| **2. Present** | The voice agent gives the AI + recording disclosure, then reads out up to **3** of the deal's matched homes (project, size, price from the database). | Agent |
+| **3. Pick a home** | The lead says "the second one", a unit number, a project or a size. The pick is saved as the deal's **selected property**. | Lead → agent |
+| **4. Pick a time** | The agent offers the next **3 free visit times** (the same slots the link would offer); the lead picks one and confirms. | Lead → agent |
+| **5. Book** | The visit is booked through the normal governed booking (lead → Site Visit Scheduled) and the usual confirmation message is sent. | Automatic |
+| **Retry / fall back** | No answer, busy, "call me later", or a call that ends early counts as an attempt. It rings again after 2 days, up to **3 attempts**, then the **slot link** goes out as before. | Automatic |
+
+The conversation is a small **deterministic state machine, not a language model**: it speaks only text built from the database and reads answers with fixed rules, so a misheard word leads to "sorry, which one?" and never to the wrong flat. "Stop calling me" withdraws call consent (lead → Lost); "not interested" → Nurturing; asking for a person or "none of these times suit me" goes to the **Inbox**. Unanswered attempts do **not** create "call failed" Inbox items (the scheduler retries). The lead page shows a *Property call* line in the Site visit panel and the *Next action* card says a call is being arranged.
+
 ## Quotation automation
 
 Phase C of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/quotation_agent/`). It takes a lead from **Site Visit Completed** to **Quotation Approved**. There is **no LLM**: a quotation is money, so every number is computed by code and every message is fixed text. **A person confirms every quotation PDF before it reaches the lead** — and once they do, forwarding is automatic.

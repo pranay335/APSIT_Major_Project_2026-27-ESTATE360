@@ -52,6 +52,7 @@ import NextActionPanel from "../components/lead/NextActionPanel";
 import FollowUpPanel from "../components/lead/FollowUpPanel";
 import OutboxPanel from "../components/lead/OutboxPanel";
 import SiteVisitPanel from "../components/lead/SiteVisitPanel";
+import PropertyCallNote from "../components/lead/PropertyCallNote";
 import SelectedPropertyPanel from "../components/lead/SelectedPropertyPanel";
 import PdfPreview from "../components/ui/PdfPreview";
 import BookingAgentPanel from "../components/lead/BookingAgentPanel";
@@ -892,6 +893,7 @@ export default function LeadDetail() {
 
           {deal && (
             <Panel id="site-visit" icon={MapPin} title="Site visit" subtitle="Offers the lead time slots, then records how the visit went">
+              <PropertyCallNote leadId={leadId} refreshKey={`${stage}|${deal.stage}|${lead.updated_at}`} />
               <SiteVisitPanel
                 leadId={leadId}
                 dealId={deal.id}
