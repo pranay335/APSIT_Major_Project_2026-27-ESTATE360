@@ -21,6 +21,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.qualified_email import send_qualified_email
 from app.services.agent_runtime.service import attach_matched_units
 from app.services.cadence import MAX_ATTEMPTS, RESEND_AFTER_DAYS
 from app.services.deal.service import get_or_create_deal
@@ -188,6 +189,7 @@ async def submit_details(db: AsyncIOMotorDatabase, request_id: str, answers: dic
             fresh = await get_lead(db, lead_id)
             matches = await find_matching_units(db, fresh)
             await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matches])
+            await send_qualified_email(db, lead_id, matches=matches)
     elif stage == LeadStage.QUALIFIED:
         await attach_matched_units(db, lead_id)
     await recompute_scores(db, lead_id)

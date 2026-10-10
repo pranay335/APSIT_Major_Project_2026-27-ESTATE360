@@ -133,7 +133,8 @@ class Settings(BaseSettings):
     # allow-listed numbers are ever dialled. If calling isn't possible the slot link is sent instead.
     estate360_property_call_enabled: bool = False
     estate360_property_call_offers: int = 3
-    # PDF emailed to the lead (when they have an email address and agreed to email) just before the first call.
+    # Legacy setting, retained for existing environments. Shortlist emails now select project PDFs by RERA
+    # registration from app/assets/brochures; this generic attachment is no longer used.
     estate360_property_call_brochure_path: str = "app/assets/Estate360_Grandeur_Thane_Brochure.pdf"
 
     # Voice AI

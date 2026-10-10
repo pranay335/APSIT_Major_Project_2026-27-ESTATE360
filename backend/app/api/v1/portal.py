@@ -15,6 +15,7 @@ from app.services.visit_agent import purposes as visit_purposes  # noqa: F401
 from app.services.quotation_agent import purposes as quotation_purposes  # noqa: F401
 from app.services.booking_agent import purposes as booking_purposes  # noqa: F401
 from app.services.engagement_agent import purposes as engagement_purposes  # noqa: F401
+from app.services.portal import property_selection as property_selection_purpose  # noqa: F401
 from app.services.portal.schemas import PortalForm, SubmitIn, SubmitOut
 from app.services.portal.service import (
     PortalLinkExpiredError,

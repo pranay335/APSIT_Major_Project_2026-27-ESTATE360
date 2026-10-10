@@ -272,6 +272,8 @@ The manual *Book a site visit* / *Mark attended* controls in the Deal panel stil
 
 ### Property call (optional): ring the lead, present the matched homes, book the visit by voice
 
+Matched-property emails include a branded HTML shortlist, a secure **Select this property** button for every matched unit, and one existing redesigned PDF per matched project. The selection opens the public portal and saves the buyer's chosen home to the open deal. PDFs are packaged in `backend/app/assets/brochures/` and mapped by project RERA registration in `app/services/agent_runtime/property_email.py`. Multiple units in one project share one attachment; unknown or missing brochures are disclosed without substituting another project's file. The pre-call step uses this same email path, so an already-delivered shortlist is not sent twice. An updated shortlist may be emailed again. Consent and RERA checks still run through the channel layer. The legacy `ESTATE360_PROPERTY_CALL_BROCHURE_PATH` setting is no longer used.
+
 `app/services/property_call/`. **Off by default** (`ESTATE360_PROPERTY_CALL_ENABLED=true` turns it on) because it dials real phone numbers; it also needs the Twilio / voice settings, a public URL, and **Autonomy on**. With it on, the scheduler rings a Qualified lead *instead of* sending the slot link:
 
 | Step | What happens | Who |

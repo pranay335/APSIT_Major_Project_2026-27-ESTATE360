@@ -14,7 +14,6 @@ phone) or let the rest of the chain run.
 """
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable
 
@@ -23,8 +22,8 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
 from app.services.cadence import MAX_ATTEMPTS, RESEND_AFTER_DAYS
-from app.services.channels.schemas import Attachment, MessageChannel
-from app.services.channels.service import send_message
+from app.services.agent_runtime.qualified_email import send_qualified_email
+from app.services.agent_runtime.schemas import MatchedUnit
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.governance.mock_registries import MOCK_DNC_REGISTRY
 from app.services.governance.rules import check_calling_hours, check_consent, check_dnc
@@ -173,22 +172,24 @@ async def run_autonomous(
 
 
 async def _send_brochure(db: AsyncIOMotorDatabase, lead: dict, now: datetime) -> bool:
-    """Email the brochure PDF before the first call. Best effort: no email address / no consent / no file just
-    means the call goes ahead without it."""
-    path = Path(settings.estate360_property_call_brochure_path)
-    if not path.is_absolute():
-        path = Path(__file__).resolve().parents[3] / path
-    if not lead.get("email") or not path.is_file():
-        return False
-    first = (lead.get("name") or "there").split()[0]
+    """Deliver the deal's actual shortlist through the same once-per-deal email path."""
     try:
-        await send_message(
-            db, str(lead["_id"]), MessageChannel.EMAIL, subject="Your Estate360 property brochure",
-            body=f"Hi {first}, here is the brochure for the homes we shortlisted for you. Our AI assistant will call you shortly to go through the options and help you book a site visit.",
-            attachments=[Attachment(filename=path.name, content_type="application/pdf", data=path.read_bytes())],
-            related={"type": "property_call_brochure"}, now=now,
-        )
-        return True
+        deal = await _open_deal(db, lead["_id"])
+        matches = []
+        for uid in (deal or {}).get("units_of_interest", []):
+            unit = await db.property_units.find_one({"_id": ObjectId(str(uid))})
+            project = await db.property_projects.find_one({"_id": unit["project_id"]}) if unit else None
+            if not project or unit.get("availability_status", "Available") != "Available":
+                continue
+            matches.append(MatchedUnit(
+                unit_id=str(unit["_id"]), project_name=project["name"], project_location=project["location"],
+                configuration=unit["configuration"], base_price=unit["base_price"], match_score=0,
+                match_reasons=["Shortlisted for your property enquiry"],
+            ))
+        if not matches:
+            return False
+        result = await send_qualified_email(db, str(lead["_id"]), matches=matches)
+        return result in ("sent_matches", "skipped:already_sent")
     except Exception as e:  # blocked (no email consent) or send failure — never stop the call for this
         log.warning("Brochure not sent to lead %s: %s", lead["_id"], e)
         return False

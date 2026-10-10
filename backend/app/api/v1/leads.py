@@ -5,8 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
+from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.qualified_email import send_qualified_email
 from app.services.agent_runtime.service import attach_matched_units, run_qualification_agent
-from app.services.deal.service import DealStageBlockedByGovernanceError, InvalidDealStageTransitionError
+from app.services.deal.service import (
+    DealStageBlockedByGovernanceError,
+    InvalidDealStageTransitionError,
+    get_or_create_deal,
+)
 from app.services.lead.lifecycle import list_stage_events
 from app.services.lead.schemas import (
     ConsentUpdate,
@@ -16,6 +22,7 @@ from app.services.lead.schemas import (
     PreLeadCreate,
     PreLeadOut,
     ScoreBreakdown,
+    LeadStage,
     StageChange,
     StageEventOut,
 )
@@ -111,7 +118,13 @@ async def post_lead_stage(lead_id: str, payload: StageChange, db: AsyncIOMotorDa
     """Manual lifecycle move (e.g. to Nurturing or Lost). A lead with an open
     Deal moves through the Deal so the two never disagree."""
     try:
-        return to_out(await change_lead_stage(db, lead_id, payload.stage, actor=payload.actor))
+        updated = await change_lead_stage(db, lead_id, payload.stage, actor=payload.actor)
+        if payload.stage == LeadStage.QUALIFIED:
+            fresh = await get_lead(db, lead_id)
+            matches = await find_matching_units(db, fresh)
+            await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matches])
+            await send_qualified_email(db, lead_id, matches=matches)
+        return to_out(updated)
     except LeadNotFoundError as e:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except (InvalidStageTransitionError, InvalidDealStageTransitionError) as e:

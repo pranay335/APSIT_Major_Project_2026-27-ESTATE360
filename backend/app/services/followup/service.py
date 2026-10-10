@@ -34,6 +34,7 @@ from app.services.governance.mock_registries import MOCK_DNC_REGISTRY
 from app.services.governance.rules import check_consent, check_dnc
 from app.services.governance.schemas import ActionType, Decision, GovernanceCheckRequest
 from app.services.governance.service import evaluate
+from app.services.agent_runtime.qualified_email import send_qualified_email
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.lead.schemas import ConsentChannelName, ConsentUpdate, LeadStage
 from app.services.lead.service import LeadNotFoundError, get_lead, recompute_scores, update_consent
@@ -367,7 +368,10 @@ async def record_response(
             {"lead_id": lead_doc["_id"], "stage": {"$nin": [s.value for s in TERMINAL_DEAL_STAGES]}}
         )
         # Same resume rule as the Lead page: back to Qualified if a deal exists.
-        await change_lead_stage(db, lead_id, LeadStage.QUALIFIED if has_deal else LeadStage.CONTACTED, actor=AGENT_ACTOR)
+        target = LeadStage.QUALIFIED if has_deal else LeadStage.CONTACTED
+        await change_lead_stage(db, lead_id, target, actor=AGENT_ACTOR)
+        if target == LeadStage.QUALIFIED:
+            await send_qualified_email(db, lead_id)
 
     updates = {"response_outcome": outcome.value, "responded_at": now}
     await db.follow_ups.update_one({"_id": doc["_id"]}, {"$set": updates})
