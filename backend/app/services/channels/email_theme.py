@@ -1,6 +1,6 @@
 """One look for every email in the buying journey.
 
-The journey a lead is walked through is Properties -> Your choice -> Quotation -> Site visit. Every
+The journey a lead is walked through is Properties -> Your choice -> Estimate -> Site visit -> Final quotation. Every
 email in it is wrapped by `render_email`, which draws the same header and a progress tracker showing
 where the lead is, so the four messages read as one conversation. The `<!--rera-->` marker is kept
 before the footer: the channel layer swaps it for the RERA disclosure (FR-GOV-004).
@@ -9,12 +9,12 @@ from html import escape
 
 from app.core.config import settings
 
-STEPS = ("Properties", "Your choice", "Quotation", "Site visit")
+STEPS = ("Properties", "Your choice", "Estimate", "Site visit", "Final quotation")
 BRAND = "#4f46e5"
 
 
 def tracker(step: int) -> str:
-    """Four dots; steps before `step` are done, `step` is current. Table-based so email clients keep it."""
+    """One dot per step; steps before `step` are done, `step` is current. Table-based so email clients keep it."""
     cells = []
     for index, label in enumerate(STEPS, 1):
         done, current = index < step, index == step
@@ -24,7 +24,7 @@ def tracker(step: int) -> str:
         weight = "700" if current else "400"
         colour = "#111827" if (done or current) else "#9ca3af"
         cells.append(
-            f'<td align="center" style="width:25%;padding:0 2px;">'
+            f'<td align="center" style="width:{100 // len(STEPS)}%;padding:0 2px;">'
             f'<div style="width:26px;height:26px;line-height:26px;border-radius:13px;background:{dot_bg};color:{dot_fg};'
             f'font-size:12px;font-weight:700;margin:0 auto;">{mark}</div>'
             f'<div style="margin-top:6px;font-size:11px;font-weight:{weight};color:{colour};">{escape(label)}</div></td>'

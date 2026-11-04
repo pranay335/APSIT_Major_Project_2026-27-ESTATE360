@@ -78,9 +78,15 @@ def test_once_quoted_the_visit_is_offered_then_the_buyer_is_awaited():
     assert choose_action(_ctx(S.QUOTATION_SENT, visit={"started": True}))[0] == Action.AWAIT_BUYER_APPROVAL
 
 
-def test_a_completed_visit_after_a_quotation_waits_for_the_buyer_instead_of_re_quoting():
-    action, _ = choose_action(_ctx(S.SITE_VISIT_COMPLETED, quotation={"quoted": True}))
-    assert action == Action.AWAIT_BUYER_APPROVAL
+def test_after_the_visit_the_lead_holding_only_the_estimate_is_sent_a_final_quotation():
+    action, reason = choose_action(_ctx(S.SITE_VISIT_COMPLETED, quotation={"quoted": True, "has_final": False}))
+    assert action == Action.SEND_QUOTATION and "final quotation" in reason
+
+
+def test_once_the_final_quotation_is_out_the_buyer_is_awaited_and_a_waiting_draft_comes_first():
+    assert choose_action(_ctx(S.SITE_VISIT_COMPLETED, quotation={"quoted": True, "has_final": True}))[0] == Action.AWAIT_BUYER_APPROVAL
+    action, reason = choose_action(_ctx(S.SITE_VISIT_COMPLETED, quotation={"quoted": True, "pending_confirmation": True}))
+    assert action == Action.CONFIRM_QUOTATION and "final" in reason
 
 
 def test_qualified_without_attached_units_matches_properties_first():

@@ -202,6 +202,23 @@ class UnitSelectionError(ValueError):
     """The chosen unit can't be selected for this deal (taken, booked, or the deal is closed)."""
 
 
+async def set_preferred_visit(db: AsyncIOMotorDatabase, deal_id: str, at, text: str | None, *, source: str = "call") -> bool:
+    """Remember the visit time the lead asked for. It is only a preference: the visit is booked later, after the
+    estimate quotation, and only if that time is still a free slot. Returns False when the deal does not exist."""
+    from datetime import datetime, timezone
+
+    from bson import ObjectId
+
+    if not ObjectId.is_valid(deal_id or ""):
+        return False
+    result = await db.deals.update_one(
+        {"_id": ObjectId(deal_id)},
+        {"$set": {"preferred_visit_at": at, "preferred_visit_text": text, "preferred_visit_source": source,
+                  "updated_at": datetime.now(timezone.utc)}},
+    )
+    return result.matched_count == 1
+
+
 def selection_source(actor: str) -> str:
     """How a home came to be chosen, from who recorded it: the lead tapped the email link, the voice agent took
     their answer on a call, or a person set it by hand."""
@@ -275,6 +292,9 @@ def _to_out(doc: dict) -> DealOut:
         confirmed_unit_id=doc.get("confirmed_unit_id"),
         confirmed_unit_source=doc.get("confirmed_unit_source"),
         confirmed_unit_at=doc.get("confirmed_unit_at"),
+        preferred_visit_at=doc.get("preferred_visit_at"),
+        preferred_visit_text=doc.get("preferred_visit_text"),
+        preferred_visit_source=doc.get("preferred_visit_source"),
         deal_value=doc.get("deal_value"),
         stage=LeadStage(doc["stage"]),
         win_probability=doc.get("win_probability"),

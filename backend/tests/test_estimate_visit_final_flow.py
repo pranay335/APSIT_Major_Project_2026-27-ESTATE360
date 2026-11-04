@@ -1,0 +1,141 @@
+"""The journey after the call, in order, as the lead receives it:
+
+    selected-home email -> ESTIMATE quotation -> the visit booked at the time they asked for (+ its email)
+        -> the visit happens -> a new FINAL quotation
+
+Real routes and the real scheduler; the only thing set by hand is what the confirmation call would have saved."""
+from datetime import datetime, timezone
+
+from bson import ObjectId
+
+from app.services.agent_runtime.selection_email import send_selection_email
+from app.services.deal.service import select_unit, set_preferred_visit
+from app.services.quotation_agent.email import build_quotation_email
+from app.services.visit_agent.service import free_slots, record_lead_feedback
+from app.services.visit_agent.slots import label
+
+from tests.test_quotation_agent import _confirm, _inbox, client, db  # noqa: F401  (fixtures + helpers)
+from tests.test_visit_agent import _qualified, _stage, _tick
+
+
+async def _subjects(db, lead_id):
+    rows = db.outbox.find({"lead_id": ObjectId(lead_id), "channel": "email"}).sort("_id", 1)
+    return [m["subject"] async for m in rows]
+
+
+async def _after_the_call(client, db, *, prefer=True):
+    """A lead who has been emailed the shortlist and, on the call, chose a home and a visit time."""
+    lead_id, units = await _qualified(client, consent=("call", "email"), email="asha@example.com", units=2)
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    await select_unit(db, str(deal["_id"]), units[0], actor="VoiceAgent")
+    wanted = None
+    if prefer:
+        wanted = (await free_slots(db, datetime.now(timezone.utc)))[0]
+        await set_preferred_visit(db, str(deal["_id"]), wanted, label(wanted), source="call")
+    await send_selection_email(db, lead_id, str(deal["_id"]), units[0])          # what the call does when it ends
+    return lead_id, units, deal, wanted
+
+
+async def test_the_emails_arrive_in_order_and_the_visit_is_booked_at_the_time_they_asked_for(client, db):
+    lead_id, units, deal, wanted = await _after_the_call(client, db)
+
+    # 1. the estimate is drafted and held for a person; no visit is booked yet
+    assert (await _tick(db)).actions == {"quotation_drafted": 1}
+    estimate = await db.quotations.find_one({})
+    assert estimate["kind"] == "estimate" and estimate["version"] == 1 and estimate["awaiting_confirmation"]
+    assert "estimate" in (await _inbox(client, "quotation_confirm"))[0]["title"]
+    assert await db.site_visits.count_documents({}) == 0 and await db.visit_invitations.count_documents({}) == 0
+
+    # 2. a person confirms it: the estimate goes out
+    assert (await _confirm(client, lead_id)).status_code == 200
+    assert await _stage(client, lead_id) == "QuotationSent"
+
+    # 3. now, and only now, the visit is booked - at the time they asked for - and its email goes out
+    assert (await _tick(db)).actions == {"visit_booked_preferred": 1}
+    (visit,) = await db.site_visits.find({}).to_list(length=None)
+    assert visit["scheduled_at"].replace(tzinfo=timezone.utc) == wanted
+    assert await _stage(client, lead_id) == "SiteVisitScheduled"
+    assert (await db.visit_invitations.find_one({}))["status"] == "booked"
+
+    subjects = await _subjects(db, lead_id)
+    kinds = [
+        next(i for i, s in enumerate(subjects) if s.startswith(prefix))
+        for prefix in ("Your Matched Properties", "You chose your home", "Your estimate quotation", "Your site visit")
+    ]
+    assert kinds == sorted(kinds), f"emails out of order: {subjects}"
+    assert not any(s.startswith("Your final quotation") for s in subjects)
+
+
+async def test_a_preferred_time_that_has_gone_falls_back_to_visit_times_by_link(client, db):
+    lead_id, units, deal, wanted = await _after_the_call(client, db, prefer=False)
+    await db.deals.update_one({"_id": deal["_id"]}, {"$set": {"preferred_visit_at": datetime(2020, 1, 1, 5, 30, tzinfo=timezone.utc)}})
+    await _tick(db)
+    assert (await _confirm(client, lead_id)).status_code == 200
+    assert (await _tick(db)).actions == {"visit_invited": 1}                  # their time is gone: offered times instead
+    assert await db.site_visits.count_documents({}) == 0
+
+
+async def test_no_preferred_time_means_the_usual_visit_link_after_the_estimate(client, db):
+    lead_id, *_ = await _after_the_call(client, db, prefer=False)
+    await _tick(db)
+    assert (await _confirm(client, lead_id)).status_code == 200
+    assert (await _tick(db)).actions == {"visit_invited": 1}
+
+
+async def test_after_the_visit_a_new_final_quotation_is_drafted_confirmed_and_sent(client, db):
+    lead_id, units, deal, wanted = await _after_the_call(client, db)
+    await _tick(db)
+    assert (await _confirm(client, lead_id)).status_code == 200
+    await _tick(db)                                                           # the visit is booked at their time
+    (visit,) = await db.site_visits.find({}).to_list(length=None)
+
+    review = {"outcome": "loved", "notes": "ok", "liked_unit_id": units[0]}
+    assert (await client.post(f"/api/v1/site-visits/{visit['_id']}/site-head-review", json=review)).status_code == 201
+    await client.patch(f"/api/v1/site-visits/{visit['_id']}/attendance", json={"attended": True})
+    await record_lead_feedback(db, None, str(visit["_id"]), rating=5, liked_unit_id=units[0], intent="yes", comments=None)
+    assert await _stage(client, lead_id) == "SiteVisitCompleted"
+
+    assert (await _tick(db)).actions == {"quotation_drafted": 1}
+    final = await db.quotations.find_one({"kind": "final"})
+    assert final["version"] == 2 and final["awaiting_confirmation"] and str(final["unit_id"]) == units[0]
+    assert "final" in (await _inbox(client, "quotation_confirm"))[0]["title"]
+    assert (await _tick(db)).actions == {}                                    # drafted once, then it waits for the person
+    recovery = (await client.get(f"/api/v1/leads/{lead_id}/recovery")).json()
+    problem = next(p for p in recovery["problems"] if p["code"] == "final_quotation_awaiting_confirmation")
+    assert problem["fixes"][0]["confirm"] is True and problem["fixes"][0]["route"].endswith("/confirm")
+
+    assert (await _confirm(client, lead_id)).status_code == 200
+    assert await _stage(client, lead_id) == "QuotationSent"
+    subjects = await _subjects(db, lead_id)
+    assert subjects[-1].startswith("Your final quotation")
+    assert (await db.quotations.find_one({"kind": "estimate"}))["status"] == "Expired"      # the estimate is replaced
+
+    journey = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    assert journey["final"]["status"] == "done" and "Sent" in journey["final"]["detail"]
+    assert "replaced by the final quotation" in journey["quotation"]["detail"]
+    assert journey["selection"]["preferred_visit"]
+
+
+# ─── the wording of the two quotations ────────────────────────────────────────────────────────────────────
+
+def _email(kind, version=1):
+    return build_quotation_email(
+        lead_name="Asha Rao", quotation_no="Q-1", version=version, valid_until=datetime(2026, 12, 1), project={"name": "Sky Gardens"},
+        unit={"unit_number": "301"}, base_price=7_500_000, discount_pct=0, total=7_800_000, respond_url="https://x.test/p/abc", kind=kind,
+    )
+
+
+def test_the_estimate_and_the_final_quotation_say_which_they_are():
+    subject, text, html = _email("estimate")
+    assert subject.startswith("Your estimate quotation") and "Your estimate quotation is ready" in html and "Step 3 of 5" in html
+    assert "confirm your site visit" in html
+    subject, text, html = _email("final", version=2)
+    assert subject.startswith("Your final quotation") and "Your final quotation is ready" in html and "Step 5 of 5" in html
+    assert "thank you for visiting" in html and "booking details" in html
+    assert _email(None, version=1)[0].startswith("Your quotation") and _email(None, version=2)[0].startswith("Your updated quotation")
+
+
+def test_a_final_quotation_is_the_last_step_of_the_tracker():
+    from app.services.channels.email_theme import STEPS
+
+    assert STEPS == ("Properties", "Your choice", "Estimate", "Site visit", "Final quotation")

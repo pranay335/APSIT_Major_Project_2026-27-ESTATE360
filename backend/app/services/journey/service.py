@@ -1,6 +1,6 @@
 """The buying journey of one lead, stated plainly: what has happened and what we are waiting for.
 
-    shortlist emailed -> home chosen -> confirmation call -> quotation -> site visit
+    shortlist emailed -> home chosen -> confirmation call -> estimate quotation -> site visit -> final quotation
 
 Everything here is read from facts the system already stores (the outbox, the deal, the call record, quotations,
 visits); nothing is written. The CRM's lead page draws it as a tracker so a person can see at a glance where a
@@ -22,7 +22,7 @@ from app.services.agent_runtime.qualified_email import SELECTION_WAIT_DAYS
 from app.services.cadence import MAX_ATTEMPTS
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 
-STEP_ORDER = ("shortlist", "selection", "call", "quotation", "visit")
+STEP_ORDER = ("shortlist", "selection", "call", "quotation", "visit", "final")
 _DELIVERED = ("sent", "simulated")
 _SOURCE_LABEL = {"email": "the email link", "call": "the confirmation call", "manual": "a team member"}
 
@@ -60,9 +60,11 @@ async def _selection_step(db: AsyncIOMotorDatabase, deal: dict | None, shortlist
         project = await db.property_projects.find_one({"_id": unit.get("project_id")}) or {}
         home = " · ".join(x for x in (project.get("name"), unit.get("unit_number"), unit.get("configuration")) if x) or "A home"
         source = deal.get("confirmed_unit_source") or "manual"
+        wants = deal.get("preferred_visit_text")
         return _step(
             "selection", "Home chosen", "done", at=deal.get("confirmed_unit_at"),
-            detail=f"{home} — chosen via {_SOURCE_LABEL.get(source, source)}",
+            detail=f"{home} — chosen via {_SOURCE_LABEL.get(source, source)}" + (f" · visit requested for {wants}" if wants else ""),
+            preferred_visit=wants,
             unit_id=str(unit_id), source=source, project=project.get("name"), unit_number=unit.get("unit_number"),
             configuration=unit.get("configuration"), price=unit.get("base_price"),
         )
@@ -94,24 +96,31 @@ async def _call_step(db: AsyncIOMotorDatabase, lead: dict, deal: dict | None, se
     return _step("call", "Confirmation call", "done", at=at, detail=f"Ended: {(outcome or 'finished').replace('_', ' ')}", **extra)
 
 
-async def _quotation_step(db: AsyncIOMotorDatabase, deal: dict | None, selection: dict) -> dict:
+async def _quotation_step(db: AsyncIOMotorDatabase, deal: dict | None, selection: dict, *, final: bool = False) -> dict:
+    """The estimate (sent before the visit) or the final quotation (re-issued after it)."""
+    key, label = ("final", "Final quotation") if final else ("quotation", "Estimate quotation")
     if not deal:
-        return _step("quotation", "Quotation", "pending")
-    quote = await db.quotations.find_one({"deal_id": deal["_id"]}, sort=[("version", -1), ("created_at", -1)])
+        return _step(key, label, "pending")
+    kind_filter = {"kind": "final"} if final else {"kind": {"$ne": "final"}}
+    quote = await db.quotations.find_one({"deal_id": deal["_id"], **kind_filter}, sort=[("version", -1), ("created_at", -1)])
     if not quote:
-        return _step("quotation", "Quotation", "pending",
+        if final:
+            return _step(key, label, "pending", detail="Re-issued after the site visit")
+        return _step(key, label, "pending",
                      detail="Drafted as soon as a home is chosen" if selection["status"] != "done" else "Being drafted")
     extra = {"quotation_id": str(quote["_id"]), "total": quote.get("total_amount"), "version": quote.get("version")}
     status, when = quote.get("status"), quote.get("sent_at") or quote.get("created_at")
     if quote.get("awaiting_confirmation"):
-        return _step("quotation", "Quotation", "waiting", at=quote.get("created_at"), detail="Drafted — a person confirms it in the Inbox, then it is sent", **extra)
+        return _step(key, label, "waiting", at=quote.get("created_at"), detail="Drafted — a person confirms it in the Inbox, then it is sent", **extra)
+    if quote.get("superseded_by"):
+        return _step(key, label, "done", at=when, detail="Sent, then replaced by the final quotation", **extra)
     if status == "Accepted":
-        return _step("quotation", "Quotation", "done", at=when, detail="Approved by the lead", **extra)
+        return _step(key, label, "done", at=when, detail="Approved by the lead", **extra)
     if status == "Sent":
-        return _step("quotation", "Quotation", "done", at=when, detail="Sent — waiting for the lead's approval" if not quote.get("buyer_response") else f"Sent — lead replied: {quote['buyer_response'].replace('_', ' ')}", **extra)
+        return _step(key, label, "done", at=when, detail="Sent — waiting for the lead's approval" if not quote.get("buyer_response") else f"Sent — lead replied: {quote['buyer_response'].replace('_', ' ')}", **extra)
     if status == "Draft":
-        return _step("quotation", "Quotation", "waiting", at=quote.get("created_at"), detail="Held for a manager's approval", **extra)
-    return _step("quotation", "Quotation", "failed", at=when, detail=f"Quotation {str(status).lower()}", **extra)
+        return _step(key, label, "waiting", at=quote.get("created_at"), detail="Held for a manager's approval", **extra)
+    return _step(key, label, "failed", at=when, detail=f"Quotation {str(status).lower()}", **extra)
 
 
 async def _visit_step(db: AsyncIOMotorDatabase, lead: dict, quotation: dict) -> dict:
@@ -140,7 +149,8 @@ async def get_journey(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     call = await _call_step(db, lead, deal, selection)
     quotation = await _quotation_step(db, deal, selection)
     visit = await _visit_step(db, lead, quotation)
-    steps = [shortlist, selection, call, quotation, visit]
+    final = await _quotation_step(db, deal, selection, final=True)
+    steps = [shortlist, selection, call, quotation, visit, final]
     current = next((s["key"] for s in steps if s["status"] not in ("done", "skipped")), None)
     return {
         "lead_id": lead_id,

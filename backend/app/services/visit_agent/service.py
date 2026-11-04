@@ -186,6 +186,32 @@ async def create_invitation(
     return doc
 
 
+async def book_preferred_visit(db: AsyncIOMotorDatabase, lead_id: str, deal: dict, *, now: datetime | None = None) -> bool:
+    """The lead said, on the confirmation call, when they would like to visit. Book that time if that exact slot is
+    still free (the same governed booking and confirmation email as picking it from the link). False when there is no
+    preference, or the slot has gone or fell outside visit hours - the caller then offers times as usual."""
+    now = now or datetime.now(timezone.utc)
+    wanted = deal.get("preferred_visit_at")
+    if not wanted:
+        return False
+    wanted = _aware(wanted)
+    if wanted not in await free_slots(db, now):
+        return False
+    _, unit_id = await _project_and_unit(db, deal)
+    doc = {
+        "lead_id": ObjectId(lead_id), "deal_id": deal["_id"], "unit_id": unit_id, "slots": [wanted], "status": "pending",
+        "attempt": 1, "sends": 0, "last_sent_at": None, "reschedule_visit_id": None, "visit_id": None, "created_at": now,
+        "source": "preferred_visit",
+    }
+    doc["_id"] = (await db.visit_invitations.insert_one(doc)).inserted_id
+    try:
+        await book_from_invitation(db, str(doc["_id"]), wanted.isoformat(), now=now)
+    except VisitAgentError:
+        await db.visit_invitations.update_one({"_id": doc["_id"]}, {"$set": {"status": "closed"}})
+        return False
+    return True
+
+
 async def offer_slots_now(
     db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_id: str, *, reschedule_visit_id: str | None = None, now: datetime | None = None
 ) -> dict:
@@ -238,7 +264,7 @@ async def send_invitation(db: AsyncIOMotorDatabase, llm: LLMClient | None, inv: 
 
         subject = subject or "Pick a time for your site visit"
         html = render_email(
-            step=4, subject=subject, kicker="Step 4 of 4 - Site visit",
+            step=4, subject=subject, kicker="Step 4 of 5 - Site visit",
             heading="Choose a time to see your home",
             body_html=f'<p style="font-size:15px;line-height:1.7;color:#374151;white-space:pre-line;">{escape(finalize_message(channel, text))}</p>'
                       + button("Choose your time", link.url),
@@ -578,6 +604,8 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_i
         # times worked) — don't quietly start over until they decide.
         if await db.escalations.find_one({"lead_id": lead["_id"], "type": "visit_not_scheduling", "status": "open"}):
             return "skipped:awaiting_decision"
+        if stage == LeadStage.QUOTATION_SENT and deal.get("preferred_visit_at") and await book_preferred_visit(db, lead_id, deal, now=now):
+            return "booked_preferred"   # the estimate is out, so the visit goes in at the time they asked for
         inv = await create_invitation(db, lead_id, now=now)
         if not inv:
             return "skipped:no_slots"

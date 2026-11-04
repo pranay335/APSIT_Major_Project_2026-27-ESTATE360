@@ -130,6 +130,14 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
               </>
             ) : <span className="ml-2 pill-neutral">Top match — not confirmed yet</span>}
           </p>
+          {deal.preferred_visit_text && (
+            <p className="mt-1 text-sm text-gray-700">
+              Visit requested for <span className="font-semibold">{deal.preferred_visit_text}</span>
+              <span className="ml-2 text-xs text-neutral">
+                asked {deal.preferred_visit_source === "call" ? "on the call" : "by the lead"} · booked automatically once the estimate quotation is out
+              </span>
+            </p>
+          )}
         </>
       ) : (
         <p className="text-sm text-neutral">No property is selected for this lead yet. Choose one — the site visit, quotation and booking will use it.</p>

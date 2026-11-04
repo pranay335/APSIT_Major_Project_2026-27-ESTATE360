@@ -49,7 +49,7 @@ async def test_the_visit_waits_for_the_lead_to_choose_and_for_the_quotation(clie
 
     assert (await _confirm(client, lead_id)).status_code == 200
     assert await _stage(client, lead_id) == "QuotationSent"
-    [quote_mail] = [m for m in await _mails(db, lead_id) if m["subject"].startswith("Your quotation")]
+    [quote_mail] = [m for m in await _mails(db, lead_id) if m["subject"].startswith("Your estimate quotation")]
     assert quote_mail["has_html"]
 
     # Step 4: now, and only now, the visit is offered.

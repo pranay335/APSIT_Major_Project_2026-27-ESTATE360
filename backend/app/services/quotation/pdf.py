@@ -113,6 +113,7 @@ def build_quotation_pdf(
     rera_number: str | None = None,
     possession_date: str | None = None,
     booking_amount_pct: float | None = None,
+    kind: str | None = None,
 ) -> bytes:
     buf = BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=14 * mm, bottomMargin=20 * mm,
@@ -204,7 +205,7 @@ def build_quotation_pdf(
 
     story = [
         band, Spacer(1, 5 * mm),
-        Paragraph("Price Quotation", st["title"]), Spacer(1, 3 * mm), refs,
+        Paragraph({"estimate": "Estimate Quotation", "final": "Final Quotation"}.get(kind or "", "Price Quotation"), st["title"]), Spacer(1, 3 * mm), refs,
         Paragraph("PREPARED FOR", st["h2"]), Paragraph(lead_name, st["value"]),
         Paragraph("THE HOME", st["h2"]), home,
         Paragraph("PRICE BREAKDOWN", st["h2"]), price, Spacer(1, 2 * mm),

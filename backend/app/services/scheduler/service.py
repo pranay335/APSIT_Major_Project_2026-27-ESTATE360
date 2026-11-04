@@ -89,7 +89,7 @@ async def _handle_property_call(db, lead: dict, now: datetime) -> PropertyCallSt
 async def _handle_visit(db, llm, lead: dict, now: datetime) -> str | None:
     status = await run_visit_agent(db, llm, str(lead["_id"]), now=now)
     head = status.split(":")[0]
-    return f"visit_{head}" if head in ("invited", "reinvited", "reminded", "feedback_reminded", "evaluated", "escalated") else None
+    return f"visit_{head}" if head in ("invited", "reinvited", "booked_preferred", "reminded", "feedback_reminded", "evaluated", "escalated") else None
 
 
 async def _handle_quotation(db, llm, lead: dict, now: datetime) -> str | None:
@@ -106,6 +106,9 @@ async def _handle_booking(db, llm, lead: dict, now: datetime) -> str | None:
 
 
 
+CALL_LIVE_WINDOW = timedelta(minutes=30)  # a call record still open this long after it was placed is treated as over
+
+
 async def _quote_first_step(db, llm, lead: dict, now: datetime) -> tuple[str | None, bool]:
     """The quotation-first journey for a Qualified lead: (action taken, hold).
 
@@ -116,6 +119,13 @@ async def _quote_first_step(db, llm, lead: dict, now: datetime) -> tuple[str | N
     if not deal:
         return None, False
     if deal.get("confirmed_unit_id"):
+        # The confirmation call is still going (the lead may be saying their visit time): wait. The selected-home email
+        # goes out when the call ends, and the estimate must never get there first.
+        live_call = await db.property_calls.find_one({"lead_id": lead["_id"], "status": "calling", "ended_at": None})
+        if live_call and live_call.get("last_call_at"):
+            started = live_call["last_call_at"] if live_call["last_call_at"].tzinfo else live_call["last_call_at"].replace(tzinfo=timezone.utc)
+            if now < started + CALL_LIVE_WINDOW:
+                return None, True
         acted = await _handle_quotation(db, llm, lead, now)
         waiting = await db.quotations.find_one({"deal_id": deal["_id"], "awaiting_confirmation": True})
         return acted, bool(waiting)

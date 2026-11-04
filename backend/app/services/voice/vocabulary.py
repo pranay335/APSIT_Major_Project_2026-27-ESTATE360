@@ -9,7 +9,11 @@ Deepgram to listen for and what we can parse never drift apart.
 """
 import difflib
 import re
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
 from urllib.parse import quote
+
+from app.services.visit_agent.slots import IST
 
 # ─── Hindi / Hinglish numbers ────────────────────────────────────────────────────────────────────────────────
 # "do" and "ek" are also ordinary words ("do you have...", "ek"), so a Hinglish number only counts when it is
@@ -208,3 +212,106 @@ def stt_keywords(known_locations: list[str]) -> list[str]:
 def stt_keywords_query(known_locations: list[str]) -> str:
     """'&keywords=Thane:2&keywords=crore:2...' ready to append to the Deepgram URL."""
     return "".join(f"&keywords={quote(term, safe='')}:{STT_BOOST}" for term in stt_keywords(known_locations))
+
+
+# ─── "When would you like to visit?": a spoken day and time -> a real moment ─────────────────────────────────
+@dataclass
+class VisitPreference:
+    """What the lead said: a day, a time, both or neither. `at`/`day` are IST."""
+    day: date | None = None
+    at: time | None = None
+
+    @property
+    def empty(self) -> bool:
+        return self.day is None and self.at is None
+
+
+_WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
+_MONTHS = {m: i for i, m in enumerate(
+    "january february march april may june july august september october november december".split(), 1)}
+_PART_OF_DAY = {"morning": 11, "subah": 11, "afternoon": 15, "dopahar": 15, "evening": 17, "shaam": 17, "noon": 12}
+_NUM_WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
+_MONTH_NAMES = "|".join(_MONTHS)
+_DATE_DM = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_NAMES})\b", re.IGNORECASE)
+_DATE_MD = re.compile(rf"\b({_MONTH_NAMES})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE)
+_CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?:\s*o'?clock)?\b", re.IGNORECASE)
+
+
+def _hour_from_words(text: str) -> str:
+    """'eleven' -> '11', 'five thirty' stays words; only the one-to-twelve a visit time can start with."""
+    return re.sub(r"\b(" + "|".join(w for w in _NUM_WORDS if w != "zero") + r")\b", lambda m: str(_NUM_WORDS[m.group(1).lower()]), text, flags=re.IGNORECASE)
+
+
+def parse_visit_preference(text: str, now: datetime) -> VisitPreference:
+    """Understand 'Saturday at 11', 'tomorrow evening', 'kal shaam', '14 November at 4 pm', 'this weekend'.
+
+    A visit runs in daytime, so an unmarked hour is read the way a person means it: 1-7 is the afternoon or evening,
+    8-11 is the morning, 12 is noon. Pure: `now` is only used to turn a weekday or 'tomorrow' into a date."""
+    if not text:
+        return VisitPreference()
+    low = text.lower()
+    today = now.astimezone(IST).date()
+    day: date | None = None
+
+    m = _DATE_DM.search(low)
+    md = _DATE_MD.search(low)
+    if m or md:
+        month = _MONTHS[(m.group(2) if m else md.group(1)).lower()]
+        dom = int(m.group(1) if m else md.group(2))
+        try:
+            candidate = date(today.year, month, dom)
+            day = candidate if candidate >= today else date(today.year + 1, month, dom)
+        except ValueError:
+            day = None
+        low = (_DATE_DM.sub(" ", low) if m else _DATE_MD.sub(" ", low))  # so its number is not read as an hour
+    if day is None:
+        if re.search(r"\b(day after tomorrow|parso)\b", low):
+            day = today + timedelta(days=2)
+        elif re.search(r"\b(tomorrow|kal)\b", low):
+            day = today + timedelta(days=1)
+        elif re.search(r"\b(today|aaj)\b", low):
+            day = today
+        else:
+            for name, wd in _WEEKDAYS.items():
+                if re.search(rf"\b{name}\b", low):
+                    ahead = (wd - today.weekday()) % 7
+                    day = today + timedelta(days=ahead or (0 if re.search(rf"\bthis\s+{name}\b", low) else 7))
+                    break
+            else:
+                if re.search(r"\bweekend\b", low):
+                    day = today + timedelta(days=(5 - today.weekday()) % 7 or 7)
+
+    at: time | None = None
+    for word, hour in _PART_OF_DAY.items():
+        if re.search(rf"\b{word}\b", low):
+            at = time(hour)
+            low = re.sub(rf"\b{word}\b", " ", low)
+            break
+    clock = _CLOCK.search(_hour_from_words(low))
+    if clock and (clock.group(3) or clock.group(2) or not re.search(r"\b(crore|lakh|bhk|months?|years?|rs)\b", low)):
+        hour, minute, marker = int(clock.group(1)), int(clock.group(2) or 0), (clock.group(3) or "").replace(".", "").lower()
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            if marker == "pm" and hour < 12:
+                hour += 12
+            elif marker == "am" and hour == 12:
+                hour = 0
+            elif not marker and 1 <= hour <= 7:
+                hour += 12
+            at = time(hour, minute)
+    return VisitPreference(day=day, at=at)
+
+
+def resolve_visit_preference(pref: VisitPreference, now: datetime, *, min_notice_hours: int = 3) -> datetime | None:
+    """A concrete UTC moment for what the lead said, or None when there is no time to work with.
+
+    A day without a time cannot be resolved (the caller asks for the time). A time without a day means the next
+    time it comes round: today if it is still far enough away, otherwise tomorrow."""
+    if pref.at is None:
+        return None
+    now_ist = now.astimezone(IST)
+    day = pref.day
+    if day is None:
+        day = now_ist.date()
+        if datetime.combine(day, pref.at, IST) < now_ist + timedelta(hours=min_notice_hours):
+            day += timedelta(days=1)
+    return datetime.combine(day, pref.at, IST).astimezone(timezone.utc)

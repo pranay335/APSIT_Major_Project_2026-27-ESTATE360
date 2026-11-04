@@ -257,6 +257,7 @@ def _to_out(doc: dict) -> QuotationOut:
         human_approval_required=doc["human_approval_required"],
         approved=doc["approved"],
         version=doc["version"],
+        kind=doc.get("kind"),
         status=QuotationStatus(doc["status"]),
         sent_at=doc.get("sent_at"),
         buyer_response=doc.get("buyer_response"),

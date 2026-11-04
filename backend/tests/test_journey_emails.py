@@ -17,11 +17,11 @@ def test_the_tracker_marks_finished_and_current_steps():
     html = tracker(3)
     assert html.count("&#10003;") == 2  # Properties and Your choice are done
     assert all(label in html for label in STEPS)
-    assert tracker_text(2) == "Properties > [Your choice] > Quotation > Site visit"
+    assert tracker_text(2) == "Properties > [Your choice] > Estimate > Site visit > Final quotation"
 
 
 def test_every_step_renders_a_full_document_with_the_rera_marker():
-    for step in (1, 2, 3, 4):
+    for step in (1, 2, 3, 4, 5):
         html = render_email(step=step, subject="S", kicker="K", heading="H", body_html="<p>x</p>")
         assert html.startswith("<!doctype html>") and "<!--rera-->" in html and "Site visit" in html
 

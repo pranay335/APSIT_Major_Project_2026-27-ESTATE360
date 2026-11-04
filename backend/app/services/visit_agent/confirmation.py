@@ -113,7 +113,7 @@ def build_email(*, lead_name: str, when: datetime, project: dict | None, resched
         '<p style="margin:22px 0 0;font-size:14px;line-height:1.55;color:#374151;">Please arrive 10 minutes early and carry a photo ID. If you need to change the time, just reply to this email or call us.</p>'
     )
     html = render_email(
-        step=5, subject=subject, kicker="Step 4 of 4 - Site visit",
+        step=4, subject=subject, kicker="Step 4 of 5 - Site visit",
         heading=f"Your site visit {verb}", body_html=body_html,
         preheader=f"{date_s} at {time_s}{(' - ' + place) if place else ''}",
     )

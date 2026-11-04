@@ -104,7 +104,7 @@ def build_matches_email(name, matches, attachments, missing, selection_links=Non
 <p style="padding:16px;background:#eef2ff;font-size:14px;line-height:1.6;color:#3730a3;"><strong>Your project brochures</strong><br>{escape(note)}</p>
 <p style="font-size:12px;line-height:1.6;color:#6b7280;">Brochures are project snapshots. Current prices and availability will be confirmed before booking.</p>'''
     html = render_email(
-        step=1, subject="Your matched properties", kicker="Step 1 of 4 - Your property shortlist",
+        step=1, subject="Your matched properties", kicker="Step 1 of 5 - Your property shortlist",
         heading="A closer look at your next home", body_html=body_html,
         preheader="Your property shortlist, prices and project brochures.",
     )

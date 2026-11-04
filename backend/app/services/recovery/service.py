@@ -177,6 +177,15 @@ async def get_recovery(db: AsyncIOMotorDatabase, lead_id: str, *, now: datetime 
 
     # ── the quotation ─────────────────────────────────────────────────────────────────────────────
     quote = step.get("quotation", {})
+    final = step.get("final", {})
+    if final.get("status") == "waiting" and final.get("quotation_id"):
+        problems.append(_problem(
+            "final_quotation_awaiting_confirmation", "warning", "The final quotation is waiting for you",
+            "The visit is done. It is drafted and ready; the lead gets nothing until a person confirms it.",
+            [_fix("confirm_final_quotation", "Confirm & send the final quotation", "action", method="POST",
+                  route=f"/quotations/{final['quotation_id']}/confirm", body={"actor": "Manual"}, confirm=True,
+                  confirm_text=f"This sends the final quotation PDF to {name} by email and WhatsApp.")],
+        ))
     if quote.get("status") == "waiting" and quote.get("quotation_id"):
         if "manager" in (quote.get("detail") or ""):
             problems.append(_problem(

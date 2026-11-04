@@ -344,3 +344,68 @@ def test_the_real_call_fills_every_slot_and_never_re_asks_an_answered_one():
     assert answered_before_target == []        # no slot was targeted after it had been answered
     assert get_missing_slots(state) == [] and get_exhausted_slots(state) == []
     assert state.site_visit_time is None and state.site_visit_status is None  # no number became a visit
+
+
+# ─── "When would you like to visit?" ───────────────────────────────────────────────────────────────────────
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+from app.services.visit_agent.slots import IST, nearest_free_slot  # noqa: E402
+from app.services.voice.vocabulary import parse_visit_preference, resolve_visit_preference  # noqa: E402
+
+THU_10AM_IST = datetime(2026, 11, 5, 4, 30, tzinfo=timezone.utc)   # Thursday 5 November 2026, 10:00 IST
+
+
+def _when(text):
+    at = resolve_visit_preference(parse_visit_preference(text, THU_10AM_IST), THU_10AM_IST)
+    return at.astimezone(IST).strftime("%a %d %b %H:%M") if at else None
+
+
+@pytest.mark.parametrize("said, expected", [
+    ("Saturday at 11", "Sat 07 Nov 11:00"),
+    ("Saturday at eleven", "Sat 07 Nov 11:00"),
+    ("tomorrow evening", "Fri 06 Nov 17:00"),
+    ("kal shaam", "Fri 06 Nov 17:00"),
+    ("kal subah", "Fri 06 Nov 11:00"),
+    ("14 November at 4 pm", "Sat 14 Nov 16:00"),
+    ("next Monday morning", "Mon 09 Nov 11:00"),
+    ("day after tomorrow 10:30", "Sat 07 Nov 10:30"),
+    ("Friday afternoon", "Fri 06 Nov 15:00"),
+    ("Saturday around 4 in the evening", "Sat 07 Nov 16:00"),
+    ("today at 5 pm", "Thu 05 Nov 17:00"),
+    ("five pm", "Thu 05 Nov 17:00"),
+    ("around three o'clock", "Thu 05 Nov 15:00"),     # no am/pm: 1-7 means afternoon for a daytime visit
+    ("11 am", "Fri 06 Nov 11:00"),                      # today 11 is under the 3-hour notice, so the next one
+])
+def test_a_spoken_visit_day_and_time_becomes_a_real_moment(said, expected):
+    assert _when(said) == expected
+
+
+def test_a_day_alone_or_a_time_alone_is_understood_for_what_it_is():
+    day_only = parse_visit_preference("Sunday", THU_10AM_IST)
+    assert day_only.day.isoformat() == "2026-11-08" and day_only.at is None
+    assert resolve_visit_preference(day_only, THU_10AM_IST) is None       # the call asks "what time on Sunday?"
+    assert parse_visit_preference("this weekend", THU_10AM_IST).day.isoformat() == "2026-11-07"
+    time_only = parse_visit_preference("at 5", THU_10AM_IST)
+    assert time_only.day is None and time_only.at.hour == 17
+
+
+@pytest.mark.parametrize("said", ["2 crore", "I want a 2BHK", "within 6 months", "yes", "no thanks", "", "hmm let me think"])
+def test_things_that_are_not_a_visit_time_are_ignored(said):
+    assert parse_visit_preference(said, THU_10AM_IST).empty
+
+
+def test_the_weekday_you_name_today_means_next_week_unless_you_say_this():
+    thursday = parse_visit_preference("Thursday", THU_10AM_IST)
+    assert thursday.day.isoformat() == "2026-11-12"
+    assert parse_visit_preference("this Thursday", THU_10AM_IST).day.isoformat() == "2026-11-05"
+
+
+def test_the_nearest_free_slot_is_found_and_flagged_as_close_enough_or_not():
+    ten = datetime(2026, 11, 7, 4, 30, tzinfo=timezone.utc)   # Sat 10:00 IST
+    slots = [ten, ten + timedelta(hours=1), ten + timedelta(hours=6)]
+    assert nearest_free_slot(slots, ten + timedelta(minutes=50)) == (ten + timedelta(hours=1), True)
+    best, close = nearest_free_slot(slots, ten + timedelta(hours=3))
+    assert best == ten + timedelta(hours=1) and close is False        # the closest, but two hours off: say so
+    assert nearest_free_slot([], ten) == (None, False)
+    assert nearest_free_slot([ten, ten + timedelta(hours=2)], ten + timedelta(hours=1))[0] == ten   # a tie goes to the earlier

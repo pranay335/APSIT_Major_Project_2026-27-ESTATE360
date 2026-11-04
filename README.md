@@ -270,23 +270,24 @@ Phase B of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/visit_agent
 
 The manual *Book a site visit* / *Mark attended* controls in the Deal panel still work as a human override (marking attended by hand skips the review flow).
 
-### The buying journey: shortlist email → confirmation call → chosen home → quotation → site visit
+### The buying journey: shortlist -> call -> chosen home -> estimate -> visit -> final quotation
 
-Once a lead is Qualified and homes are matched, the journey runs in this order, with an email at each step (all share one look and a 4-step tracker, `app/services/channels/email_theme.py`):
+Once a lead is Qualified and homes are matched, the journey runs in this order, with an email at each step (all share one look and a 5-step tracker, `app/services/channels/email_theme.py`):
 
 | Step | What happens | Email |
 |---|---|---|
 | **1. Shortlist** | The lead is emailed the matched homes: a branded HTML shortlist, a secure **Select this property** button per home, and one redesigned PDF per matched project (`backend/app/assets/brochures/`, mapped by RERA number in `app/services/agent_runtime/property_email.py`). Consent and RERA checks run in the channel layer; the same shortlist is not sent twice. | Property list |
-| **2. Call** | Right after the shortlist the voice agent rings the lead, reads out up to **3** of the homes (price from the database) and asks **which one they want**. It repeats the pick back ("Just to confirm…") before saving. | — |
-| **3. Chosen home** | The choice is saved on the deal (`confirmed_unit_id`, with **how and when**: email link, call, or a team member) by the same code whichever route was used, and the lead gets a "You chose your home" email. A lead who already chose from the email is **not rung**. | You chose your home |
-| **4. Quotation** | The quotation agent drafts the PDF for the chosen home; **a person confirms it in the Inbox**; it is then sent. | Quotation |
-| **5. Site visit** | Only once the quotation is out is the lead offered visit times; booking sends the confirmation with a calendar file. | Visit invitation, confirmation |
+| **2. Call** | Right after the shortlist the voice agent rings the lead (or a person presses **Ring them now** on the lead page). It reads out up to **3** homes and asks **which one they want**, reads the pick back, saves it, then asks **when they would like to visit** ("Saturday at eleven", "kal shaam"). A day alone gets "what time?"; a time that is taken gets the nearest free one offered. | - |
+| **3. Selected home** | When the call ends the lead gets the "You chose your home" email, which mentions the visit time they asked for. (If they chose from the email link instead, the same email goes at the click.) The choice is saved once, with **how and when**: email link, call, or a team member. A lead who already chose is asked only to confirm. | You chose your home |
+| **4. Estimate quotation** | The quotation agent drafts the **estimate** PDF for the chosen home; **a person confirms it in the Inbox**; then it is sent. It is never drafted while the call is still live, so it can't arrive before the selected-home email. | Estimate quotation |
+| **5. Site visit** | Once the estimate is out, the visit is **booked automatically at the time the lead asked for** (if that slot is still free; otherwise they are offered the nearest free times by link), and the confirmation email goes out with a calendar file. | Visit confirmation |
+| **6. Final quotation** | After the visit a **final quotation** is drafted (a new version that replaces the estimate); a person confirms it; it is sent. | Final quotation |
 
-If the lead neither chooses from the email nor on the call, the visit link goes out anyway after **3 days** (`SELECTION_WAIT_DAYS`). The CRM's lead page shows this as a **Buying journey** panel (`GET /api/v1/leads/{id}/journey`): each step's status, and how the home was chosen.
+If the lead neither chooses from the email nor on the call, the visit link goes out anyway after **3 days** (`SELECTION_WAIT_DAYS`). The CRM's lead page shows this as a **Buying journey** panel (`GET /api/v1/leads/{id}/journey`): each step's status, how the home was chosen and the visit time requested.
 
 **The call** (`app/services/property_call/`) is **off by default** (`ESTATE360_PROPERTY_CALL_ENABLED=true` turns it on) because it dials real phone numbers; it also needs the Twilio / voice settings and a public URL. Every call goes through the same guards: call consent, Do-Not-Call, TRAI calling hours, and (with a live pilot) the allow-list. An unanswered call is retried after **4 hours**, up to **3 attempts**; after that the email link remains the way to choose. Three things start it: right after a qualification call ends (after a `ESTATE360_PROPERTY_CALL_DELAY_SECONDS` pause), the scheduler (Autonomy on), and the lead page's **Ring them now** button.
 
-The conversation is a small **deterministic state machine, not a language model**: it speaks only text built from the database and reads answers with fixed rules (`plan.py`), so a misheard word leads to "sorry, which one?" and never to the wrong flat. "Stop calling me" withdraws call consent (lead → Lost); "not interested" → Nurturing; asking for a person goes to the **Inbox**. Unanswered attempts do **not** create "call failed" Inbox items (the scheduler retries). **The call never books a visit.**
+The conversation is a small **deterministic state machine, not a language model**: it speaks only text built from the database and reads answers with fixed rules (`plan.py`, `voice/vocabulary.py`), so a misheard word leads to "sorry, which one?" and never to the wrong flat. "Stop calling me" withdraws call consent (lead -> Lost); "not interested" -> Nurturing; asking for a person goes to the **Inbox**. Hanging up after choosing a home keeps the home (and its email). **The call never books the visit**: it only records the preferred time.
 
 ## Quotation automation
 

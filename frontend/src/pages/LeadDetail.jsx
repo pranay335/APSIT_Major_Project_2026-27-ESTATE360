@@ -799,7 +799,7 @@ export default function LeadDetail() {
 
       <Panel
         id="journey" icon={RouteIcon} title="Buying journey"
-        subtitle="Shortlist email → the home they choose → confirmation call → quotation → site visit"
+        subtitle="Shortlist email → the home they choose → confirmation call → estimate quotation → site visit → final quotation"
       >
         <JourneyTracker
           leadId={leadId}

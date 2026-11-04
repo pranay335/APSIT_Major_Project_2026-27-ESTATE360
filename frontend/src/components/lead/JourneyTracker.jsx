@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home } from "lucide-react";
+import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home, FileCheck2 } from "lucide-react";
 import { getJourney, ringAboutShortlist } from "../../api/leads";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import { formatCurrency, formatRelativeTime } from "../../utils/format";
 
 // The buying journey of one lead, drawn from the server's /journey view:
-//   shortlist emailed -> home chosen -> confirmation call -> quotation -> site visit
+//   shortlist emailed -> home chosen -> confirmation call -> estimate quotation -> site visit -> final quotation
 // so a person can see where the lead is, how they chose their home (email link, call or a person) and what is
 // holding them up, without reading the outbox and the call log.
-const STEP_ICON = { shortlist: Mail, selection: Home, call: Phone, quotation: Receipt, visit: MapPin };
+const STEP_ICON = { shortlist: Mail, selection: Home, call: Phone, quotation: Receipt, visit: MapPin, final: FileCheck2 };
 
 const STATUS = {
   done: { ring: "bg-success text-white", text: "text-success", label: "Done", Icon: Check },
@@ -63,7 +63,7 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
 
   return (
     <div>
-      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Buying journey">
+      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6" aria-label="Buying journey">
         {journey.steps.map((step, i) => {
           const st = STATUS[step.status] ?? STATUS.pending;
           const Icon = STEP_ICON[step.key];
@@ -86,7 +86,7 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
               </div>
               <p className={`mt-2 text-[11px] font-medium ${st.text}`}>{st.label}{step.at ? ` · ${formatRelativeTime(step.at)}` : ""}</p>
               {step.detail && <p className="mt-1 text-xs text-gray-700 leading-snug">{step.detail}</p>}
-              {step.key === "quotation" && step.total ? (
+              {(step.key === "quotation" || step.key === "final") && step.total ? (
                 <p className="mt-1 text-xs font-medium text-gray-900">{formatCurrency(step.total)}</p>
               ) : null}
             </li>

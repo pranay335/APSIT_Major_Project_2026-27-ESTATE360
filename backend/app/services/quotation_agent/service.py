@@ -138,18 +138,30 @@ async def render_pdf(db: AsyncIOMotorDatabase, doc: dict) -> bytes:
         charges=doc["charges"], total=doc["total_amount"], note=doc.get("note"),
         company=settings.estate360_company_name, contact_lines=agent_contact_lines(),
         rera_number=(project or {}).get("rera_registration_number"), possession_date=(project or {}).get("possession_date"),
-        booking_amount_pct=settings.estate360_booking_amount_pct,
+        booking_amount_pct=settings.estate360_booking_amount_pct, kind=doc.get("kind"),
     )
     await db.quotations.update_one({"_id": doc["_id"]}, {"$set": {"pdf": pdf}})
     return pdf
 
 
+async def quotation_kind(db: AsyncIOMotorDatabase, deal: dict) -> str:
+    """"final" once a site visit has been completed for this deal, otherwise "estimate". The estimate is the first
+    quotation, sent before the visit; the final one is re-issued after it."""
+    if deal.get("stage") == LeadStage.SITE_VISIT_COMPLETED.value:
+        return "final"
+    done = await db.site_visits.find_one({"deal_id": deal["_id"], "evaluation": {"$exists": True}})
+    return "final" if done else "estimate"
+
+
 async def draft_quotation(
     db: AsyncIOMotorDatabase, lead_id: str, deal: dict, unit_id: str, discount_pct: float, *,
-    note: str | None = None, change_note: str | None = None, now: datetime | None = None,
+    note: str | None = None, change_note: str | None = None, kind: str | None = None, now: datetime | None = None,
 ) -> dict:
-    """Create a held draft (never sent), render its PDF, and ask a person to confirm it."""
+    """Create a held draft (never sent), render its PDF, and ask a person to confirm it.
+
+    `kind` is "estimate" or "final" (worked out from whether the visit has happened when not given)."""
     now = now or datetime.now(timezone.utc)
+    kind = kind or await quotation_kind(db, deal)
     unit, _ = await _unit_project(db, unit_id)
     if not unit:
         raise UnitNotFoundError(f"Unit {unit_id!r} does not exist")
@@ -161,7 +173,7 @@ async def draft_quotation(
             charges=charges_for(base, discount_pct), discount_pct=discount_pct, proposed_by=AGENT,
         ),
         hold_for_confirmation=True,
-        extra={"agent_generated": True, "note": note, "change_note": change_note},
+        extra={"agent_generated": True, "note": note, "change_note": change_note, "kind": kind},
     )
     doc = await db.quotations.find_one({"_id": ObjectId(out.id)})
     await render_pdf(db, doc)
@@ -184,7 +196,7 @@ async def ask_confirmation(db: AsyncIOMotorDatabase, doc: dict, now: datetime) -
         bits.append(f"the lead asked: {doc['change_note']}")
     await raise_escalation(
         db, type="quotation_confirm",
-        title=f"Confirm quotation v{doc['version']} for {name}",
+        title=f"Confirm {doc.get('kind') or ''} quotation v{doc['version']} for {name}".replace("  ", " "),
         reason=("Review the PDF; once you confirm it is sent to the lead on WhatsApp and email. " + " · ".join(bits) + "."),
         options=[
             DecisionOption(key="confirm", label="Approve discount & send" if needs_mgr else "Confirm & send", style="primary"),
@@ -405,6 +417,7 @@ async def deliver(db: AsyncIOMotorDatabase, quotation_id: str, *, now: datetime 
         lead_name=lead["name"], quotation_no=quote_no(doc), version=doc["version"],
         valid_until=issued + timedelta(days=settings.estate360_quotation_validity_days), project=project, unit=unit,
         base_price=doc["base_price"], discount_pct=doc["discount_pct"], total=doc["total_amount"], respond_url=link.url,
+        kind=doc.get("kind"),
     )
     pdf = doc.get("pdf") or await render_pdf(db, doc)  # a quotation made by hand has none yet — build it now
     sent_on = []
@@ -561,6 +574,20 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm, lead_id: str, *, now: da
         return "drafted"
 
     if stage == LeadStage.SITE_VISIT_COMPLETED:
+        has_final = any(q.get("kind") == "final" and q["status"] in (QuotationStatus.SENT.value, QuotationStatus.ACCEPTED.value) for q in quotes)
+        awaiting = any(q.get("awaiting_confirmation") for q in quotes)
+        if quotes and not has_final and not awaiting and lead["customer_state"].get("visit_outcome") == "positive":
+            # The visit is done and the lead already holds an ESTIMATE: re-issue it as a FINAL quotation (a person
+            # confirms it, then it goes out and supersedes the estimate).
+            unit_id = await confirmed_unit(db, deal)
+            if unit_id and deliverable_channels(lead) and not await db.escalations.find_one(
+                {"lead_id": lead["_id"], "type": "quotation_needs_human", "status": "open"}
+            ):
+                try:
+                    await draft_quotation(db, lead_id, deal, unit_id, 0.0, kind="final", now=now)
+                except UnitNotFoundError:
+                    return "skipped:unit_missing"
+                return "drafted"
         carried = await _carry_quotation_forward(db, deal, quotes)
         if carried:
             return carried

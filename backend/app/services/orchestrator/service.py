@@ -146,10 +146,12 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
 
     if stage == LeadStage.SITE_VISIT_COMPLETED:
         q = ctx.get("quotation", {})
-        if q.get("quoted"):
-            return Action.AWAIT_BUYER_APPROVAL, "The visit is done and the lead already has a quotation — follow up and record their approval."
         if q.get("pending_confirmation"):
-            return Action.CONFIRM_QUOTATION, "A quotation PDF is ready — a person confirms it, then it is sent to the lead automatically."
+            return Action.CONFIRM_QUOTATION, "The final quotation is ready — a person confirms it, then it is sent to the lead."
+        if q.get("quoted") and q.get("has_final"):
+            return Action.AWAIT_BUYER_APPROVAL, "The final quotation is with the lead — follow up and record their approval."
+        if q.get("quoted"):
+            return Action.SEND_QUOTATION, "The visit is done and the lead holds only the estimate — send them the final quotation."
         if q.get("positive"):
             return Action.SEND_QUOTATION, "The visit went well — prepare the quotation for the flat the lead liked."
         return Action.SEND_QUOTATION, "Visit completed — raise a quotation for the unit they liked."
@@ -282,6 +284,8 @@ async def _quotation_context(db: AsyncIOMotorDatabase, lead_doc: dict, deal: dic
         # Quotation-first journey: a home was chosen from the shortlist email, and what has been quoted so far.
         "home_chosen": bool(deal and deal.get("confirmed_unit_id")),
         "quoted": any(q["status"] in ("Sent", "Accepted") for q in quotes),
+        # The FINAL quotation (after the visit) is out. Before that an estimate may be with the lead already.
+        "has_final": any(q.get("kind") == "final" and q["status"] in ("Sent", "Accepted") for q in quotes),
     }
 
 
@@ -402,6 +406,8 @@ async def _execute(
 
     if d.action == Action.SCHEDULE_SITE_VISIT:
         status = await run_visit_agent(db, llm, lead_id, now=now)
+        if status == "booked_preferred":
+            return res(RunStatus.EXECUTED, "Site visit booked at the time the lead asked for — the confirmation email is on its way.")
         if status in ("invited", "reinvited"):
             return res(RunStatus.EXECUTED, "Site-visit time options sent to the lead — they pick one from the link.")
         return res(RunStatus.NOTHING_TO_DO, f"Nothing was sent ({status.removeprefix('skipped:').replace('_', ' ')}).")

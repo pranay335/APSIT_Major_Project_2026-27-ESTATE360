@@ -79,6 +79,53 @@ def selected_text(offer: Offer) -> str:
     )
 
 
+def ask_visit_when_text(offer: Offer) -> str:
+    """Right after the home is confirmed: when would they like to come and see it?"""
+    return f"Great choice, {offer.project}. When would you like to visit it? Please tell me a day and a time."
+
+
+def ask_visit_time_text(day_label: str) -> str:
+    return f"{day_label}, lovely. What time suits you: morning, afternoon or evening?"
+
+
+def visit_confirm_text(slot_label: str) -> str:
+    return f"{slot_label}. Shall I note that for your visit?"
+
+
+def visit_unavailable_text(slot_label: str) -> str:
+    return f"That time isn't free. The nearest I have is {slot_label}. Does that work for you?"
+
+
+def visit_retry_text() -> str:
+    return "No problem. Which day and time would suit you instead?"
+
+
+def visit_not_understood_text() -> str:
+    return "Sorry, I didn't catch that. Which day and time suits you? For example, Saturday at eleven in the morning."
+
+
+def done_with_visit_text(offer: Offer, slot_label: str) -> str:
+    return (
+        f"Wonderful. I've noted {offer.project} and a visit on {slot_label}. You'll get an email about your home now, then your "
+        "quotation, and we'll confirm the visit once the quotation is out. Thank you, and have a great day!"
+    )
+
+
+def done_without_visit_text(offer: Offer) -> str:
+    return (
+        f"Wonderful, I've noted {offer.project}. You'll get an email about your home now and then your quotation, and we'll "
+        "send you visit times to choose from. Thank you, and have a great day!"
+    )
+
+
+_NO_PREFERENCE = re.compile(r"\b(any ?time|whenever|you decide|you choose|up to you|no preference|anything works|any day|flexible)\b")
+
+
+def no_preference(text: str) -> bool:
+    """'Any time', 'you decide': they have no preferred visit time, so they are sent times to choose from."""
+    return bool(_NO_PREFERENCE.search(_norm(text)))
+
+
 def opening_text(offers: list[Offer], selected_index: int | None = None) -> str:
     if selected_index is not None and 0 <= selected_index < len(offers):
         return already_chosen_text(offers[selected_index])

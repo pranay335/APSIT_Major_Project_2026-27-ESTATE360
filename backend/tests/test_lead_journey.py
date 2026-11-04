@@ -29,7 +29,7 @@ async def test_the_journey_advances_step_by_step_as_the_lead_moves(client, db):
     lead_id, _ = await _qualified(client, consent=("call", "email"), email="asha@example.com", units=2)
 
     j = await _journey(client, lead_id)
-    assert [s["key"] for s in j["_raw"]["steps"]] == ["shortlist", "selection", "call", "quotation", "visit"]
+    assert [s["key"] for s in j["_raw"]["steps"]] == ["shortlist", "selection", "call", "quotation", "visit", "final"]
     assert j["shortlist"]["status"] == "done" and "2 homes" in j["shortlist"]["detail"] and "asha@example.com" in j["shortlist"]["detail"]
     assert j["selection"]["status"] == "waiting" and "email link or the confirmation call" in j["selection"]["detail"]
     assert j["quotation"]["status"] == "pending" and j["visit"]["status"] == "pending"
