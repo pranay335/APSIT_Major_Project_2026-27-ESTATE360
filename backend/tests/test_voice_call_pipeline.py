@@ -439,3 +439,50 @@ def test_the_context_is_built_off_the_event_loop(monkeypatch):
     with run_call(script=[(0.2, dg_result("I want a villa"))], window=0.2, hold=1.5) as h:
         pass
     assert h.runtime.requests and seen and not any(seen)
+
+
+# ─── Speech synthesis must reuse one connection (a new client per sentence cost ~4.2s) ──────────
+
+async def test_tts_reuses_one_connection_for_every_sentence(monkeypatch):
+    made = []
+
+    class FakeResponse:
+        status_code = 200
+        content = b"audio"
+
+    class FakeClient:
+        is_closed = False
+
+        def __init__(self, *args, **kwargs):
+            made.append(self)
+
+        async def post(self, *args, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(voice, "_tts_http", None)
+    monkeypatch.setattr(voice.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(voice.httpx, "Limits", lambda **kw: None)
+
+    assert [await voice.tts("One."), await voice.tts("Two."), await voice.tts("Three.")] == [b"audio"] * 3
+    assert len(made) == 1
+
+
+async def test_a_different_event_loop_gets_its_own_tts_client(monkeypatch):
+    class FakeClient:
+        is_closed = False
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(voice.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(voice.httpx, "Limits", lambda **kw: None)
+    monkeypatch.setattr(voice, "_tts_http", None)
+    first = voice._tts_client()
+    assert voice._tts_client() is first
+
+    def on_another_loop():
+        async def get():
+            return voice._tts_client()
+        return asyncio.run(get())
+
+    assert await asyncio.to_thread(on_another_loop) is not first

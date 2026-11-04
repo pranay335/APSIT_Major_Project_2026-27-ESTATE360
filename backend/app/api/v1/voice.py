@@ -418,6 +418,24 @@ async def twilio_call_status(request: Request):
     return Response(status_code=204)
 
 
+_tts_http: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+
+def _tts_client() -> httpx.AsyncClient:
+    """One keep-alive HTTPS client for every sentence of every call.
+
+    Building a client per sentence cost ~4.2s on Windows (it rebuilds the TLS certificate store each time);
+    a reused connection answers in ~0.35s. A client belongs to the event loop that made it, so a different
+    loop (tests, a reload) gets its own."""
+    global _tts_http
+    loop = asyncio.get_running_loop()
+    if _tts_http is None or _tts_http[0] is not loop or _tts_http[1].is_closed:
+        _tts_http = (loop, httpx.AsyncClient(
+            timeout=8.0, limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60.0),
+        ))
+    return _tts_http[1]
+
+
 async def tts(text: str) -> bytes:
     """Convert text to mulaw 8kHz audio via Deepgram Aura TTS with timeout and safe single retry."""
     if not text or not text.strip():
@@ -430,13 +448,12 @@ async def tts(text: str) -> bytes:
 
     for attempt in range(2):
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.post(DG_TTS_URL, headers=headers, json=payload)
-                if resp.status_code == 200:
-                    return resp.content
-                print(f"[TTS Error {resp.status_code}] {resp.text[:200]}")
-                if attempt == 1:
-                    operational_metrics.record_tts_error()
+            resp = await _tts_client().post(DG_TTS_URL, headers=headers, json=payload)
+            if resp.status_code == 200:
+                return resp.content
+            print(f"[TTS Error {resp.status_code}] {resp.text[:200]}")
+            if attempt == 1:
+                operational_metrics.record_tts_error()
         except asyncio.CancelledError:
             raise
         except Exception as e:
