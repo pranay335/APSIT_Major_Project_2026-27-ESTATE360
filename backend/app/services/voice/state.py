@@ -374,14 +374,28 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
     elif re.search(r'\b(?:within\s+(?:a|1)\s+year|next\s+year)\b', raw_text, re.IGNORECASE):
         patch["timeline"] = "within 1 year"
 
-    # 5. Site Visit Date/Time (basic detection for demo)
-    day_match = re.search(r'\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', raw_text, re.IGNORECASE)
+    # 5. Site Visit Date/Time
+    day_match = re.search(r'\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|this weekend|next weekend|weekend)\b', raw_text, re.IGNORECASE)
     if day_match:
         patch["site_visit_date"] = day_match.group(1).capitalize()
     
-    time_match = re.search(r'\b(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b', raw_text, re.IGNORECASE)
-    if time_match:
+    time_match = re.search(r'\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?|morning|afternoon|evening)\b', raw_text, re.IGNORECASE)
+    if time_match and any(c.isdigit() for c in time_match.group(1)):
         patch["site_visit_time"] = time_match.group(1).upper()
+    elif time_match and time_match.group(1).lower() in ("morning", "afternoon", "evening"):
+        patch["site_visit_time"] = time_match.group(1).capitalize()
+
+    # 6. Selected Property
+    if re.search(r'\b(?:sea breeze|kharghar)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Sea Breeze"
+    elif re.search(r'\b(?:palm meadows|vashi)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Palm Meadows"
+    elif re.search(r'\b(?:grandeur|thane)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Grandeur Thane"
+    elif re.search(r'\b(?:skyline|powai)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Skyline Towers"
+    elif re.search(r'\b(?:prime vista|andheri)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Prime Vista"
 
     return patch
 
@@ -424,10 +438,14 @@ def apply_state_patch(state: ConversationState, patch: dict[str, Any]) -> Conver
     if "uncertainty_detected" in patch:
         state.uncertainty_detected = bool(patch["uncertainty_detected"])
         
+    if patch.get("selected_property_id"):
+        state.selected_property_id = patch["selected_property_id"]
     if patch.get("site_visit_date"):
         state.site_visit_date = patch["site_visit_date"]
+        state.site_visit_status = "booked"
     if patch.get("site_visit_time"):
         state.site_visit_time = patch["site_visit_time"]
+        state.site_visit_status = "booked" 
 
     if patch.get("stage") is not None:
         state.stage = patch["stage"]

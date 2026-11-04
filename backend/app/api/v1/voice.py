@@ -215,6 +215,15 @@ async def call_lead_again(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_d
         raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
 
 
+@router.post("/leads/{lead_id}/site-visit-call")
+async def trigger_site_visit_call(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Trigger the 2nd Site Visit Scheduling outbound call immediately."""
+    try:
+        return await place_ai_call(db, lead_id, actor="SiteVisitManual", purpose="property_call")
+    except CallPlacementError as e:
+        raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
+
+
 @router.get("/metrics")
 async def get_voice_metrics():
     """Retrieve operational metrics for voice calls."""
@@ -515,7 +524,14 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
     async def deliver_disclosure(gen_id: int):
         """Generates and plays the mandatory initial disclosure statement."""
-        disclosure = property_holder[0].disclosure() if property_holder[0] else DISCLOSURE_STATEMENT
+        if (
+            session_state.conversation_state.stage == LeadStage.QUALIFIED
+            or session_state.conversation_state.goal == "site_visit"
+        ):
+            from app.services.voice.prompts import SITE_VISIT_DISCLOSURE_STATEMENT
+            disclosure = SITE_VISIT_DISCLOSURE_STATEMENT
+        else:
+            disclosure = DISCLOSURE_STATEMENT
         try:
             session_state.assistant_is_speaking = True
             tts_task = asyncio.create_task(tts(disclosure))
@@ -985,6 +1001,35 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                         )
                     )
 
+                    # Load lead document from MongoDB to populate stage & preferences
+                    try:
+                        from bson import ObjectId
+                        from app.db.mongo import get_db as _db
+                        from app.services.lead.dedup import normalize_phone
+                        _q = {}
+                        if session_state.lead_id and ObjectId.is_valid(session_state.lead_id):
+                            _q = {"_id": ObjectId(session_state.lead_id)}
+                        elif session_state.phone:
+                            _q = {"phone": normalize_phone(session_state.phone)}
+                        if _q:
+                            ldoc = await _db().leads.find_one(_q)
+                            if ldoc:
+                                session_state.lead_id = str(ldoc["_id"])
+                                session_state.conversation_state.lead_id = session_state.lead_id
+                                cs = ldoc.get("customer_state", {})
+                                raw_stage = cs.get("stage", LeadStage.NEW.value)
+                                if raw_stage in LeadStage._value2member_map_:
+                                    session_state.conversation_state.stage = LeadStage(raw_stage)
+                                session_state.conversation_state.configuration = cs.get("configuration_preference")
+                                session_state.conversation_state.location = cs.get("location_preference")
+                                session_state.conversation_state.budget_min = cs.get("budget_min")
+                                session_state.conversation_state.budget_max = cs.get("budget_max")
+                                if raw_stage == LeadStage.QUALIFIED.value or custom.get("purpose") in ("property_call", "site_visit"):
+                                    session_state.conversation_state.goal = "site_visit"
+                                    print(f"[Voice] Lead {session_state.lead_id} is in QUALIFIED stage. Initializing Site Visit Scheduling mode.")
+                    except Exception as e:
+                        print(f"[LeadInit] Could not load lead state: {e}")
+
                     # Phase 7: Cross-call memory - Load prior memory summary for returning caller
                     async def init_session_memory():
                         try:
@@ -999,13 +1044,10 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
                     session_state.track_background_task(asyncio.create_task(init_session_memory()))
 
-                    if custom.get("purpose") == property_call.PURPOSE and session_state.lead_id:
-                        try:
-                            from app.db.mongo import get_db as _db
-                            property_holder[0] = await property_call.build_session(_db(), session_state.lead_id)
-                        except Exception as e:
-                            print(f"[PropertyCall] Could not prepare the call: {e}")
-                        log_voice_event("property_call_started" if property_holder[0] else "property_call_unavailable", {
+                    # Site visit scheduling is handled by the conversational LLM voice agent with SITE_VISIT_TASK
+                    if custom.get("purpose") in (property_call.PURPOSE, "site_visit"):
+                        session_state.conversation_state.goal = "site_visit"
+                        log_voice_event("site_visit_call_started", {
                             "session_id": session_state.stream_sid, "lead_id": session_state.lead_id,
                         })
 

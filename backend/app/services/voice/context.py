@@ -73,16 +73,25 @@ class ConversationContext(BaseModel):
             f"=== CURRENT USER MESSAGE ===\n\"{self.current_user_utterance}\""
         )
 
-        guidance = (
-            "=== INSTRUCTIONS FOR RESPONSE ===\n"
-            "- Speak naturally, concisely, and conversationally in 1-2 spoken sentences (under 35 words). Never use lists, bullet points, or markdown.\n"
-            "- If the user expresses disinterest (e.g. 'not interested', 'stop calling', 'not looking', 'no thanks'): politely say 'Understood, thank you for your time. I will update our records so you won't be contacted again. Have a great day!' and stop.\n"
-            "- If the user just greeted (e.g. 'Hello?', 'Hi'), introduce yourself warmly: 'Hello Sir or Ma'am! This is NEXUS from Estate360. We noticed your interest in Mumbai properties. Are you currently exploring or looking to purchase a home?'\n"
-            "- Never ask for information already present in CUSTOMER QUALIFICATION STATE.\n"
-            "- As soon as the customer mentions their preferred location or configuration, ACTIVELY PRESENT matching projects from RELEVANT PROJECT & INVENTORY KNOWLEDGE (mentioning project name, micro-location, and key highlights) before asking about site visits or brochure.\n"
-            "- Offer them an exclusive site visit tour or offer to email them the detailed project brochure.\n"
-            "- NEVER say 'our site visit agent will call you shortly' and NEVER hang up abruptly."
-        )
+        if self.current_goal == "site_visit" or self.qualification_state.get("stage") == "Qualified":
+            guidance = (
+                "=== INSTRUCTIONS FOR RESPONSE (SITE VISIT BOOKING) ===\n"
+                "- This is a follow-up call to book a site visit for an already QUALIFIED buyer who received our matched properties on email.\n"
+                "- Speak naturally, concisely, and conversationally in 1-2 spoken sentences (under 35 words). No markdown or bullet points.\n"
+                "- When the caller names a property or option (e.g. Sea Breeze, Palm Meadows, Grandeur), acknowledge it warmly and ask for their preferred day and time (e.g. this Saturday or Sunday morning).\n"
+                "- When they provide a day and time, explicitly confirm: 'Wonderful! Your site visit for [Property] is confirmed for [Day/Time]. Our site manager will be ready to welcome you. Have a great day!'\n"
+                "- NEVER re-qualify the lead or ask about budget, configuration, or timeline."
+            )
+        else:
+            guidance = (
+                "=== INSTRUCTIONS FOR RESPONSE ===\n"
+                "- Speak naturally, concisely, and conversationally in 1-2 spoken sentences (under 35 words). Never use lists, bullet points, or markdown.\n"
+                "- If the user expresses disinterest (e.g. 'not interested', 'stop calling', 'not looking', 'no thanks'): politely say 'Understood, thank you for your time. I will update our records so you won't be contacted again. Have a great day!' and stop.\n"
+                "- If the user just greeted (e.g. 'Hello?', 'Hi'), introduce yourself warmly: 'Hello Sir or Ma'am! This is NEXUS from Estate360. We noticed your interest in Mumbai properties. Are you currently exploring or looking to purchase a home?'\n"
+                "- Never ask for information already present in CUSTOMER QUALIFICATION STATE.\n"
+                "- As soon as the customer mentions their preferred location or configuration, briefly highlight our matching projects from inventory.\n"
+                "- Before ending the call, say: 'I have shared the matching properties according to your needs on your email, and our site visit scheduling agent will call you back shortly to help you choose your preferred home and schedule your tour. Have a wonderful day!' and end politely."
+            )
         sections.append(guidance)
 
         return "\n\n".join(sections)
