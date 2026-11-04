@@ -184,7 +184,7 @@ async def test_matching_projects_get_their_own_pdfs_and_html_once(client, db, mo
     assert "RERA disclosure:" in mail["html"] and "DEMO-RERA-004" in mail["html"]
     assert "Grandeur" not in mail["html"]
     assert "Select this property" in mail["html"]
-    assert "property_select" in mail["body"]
+    assert "Select this property: " in mail["body"] and "/p/" in mail["body"]
     lead = await db.leads.find_one({"_id": ObjectId(lead_id)})
     assert await _send_brochure(db, lead, datetime.now(timezone.utc))
     assert len(delivered) == 1

@@ -115,7 +115,7 @@ async def test_answering_fully_qualifies_the_lead_creates_the_deal_and_matches_u
     assert lead["customer_state"]["intent"] == "interested"
     deal = (await client.get("/api/v1/deals", params={"lead_id": lead_id})).json()[0]
     assert deal["units_of_interest"] == [unit]
-    mail = await db.outbox.find_one({"lead_id": ObjectId(lead_id), "channel": "email"})
+    mail = await db.outbox.find_one({"lead_id": ObjectId(lead_id), "channel": "email", "subject": {"$regex": "Matched Properties"}})
     assert mail and mail["status"] == "simulated" and "Matched Properties" in mail["subject"]
     history = [e["to_stage"] for e in (await client.get(f"/api/v1/leads/{lead_id}/stage-history")).json()]
     assert history[-2:] == ["Contacted", "Qualified"]

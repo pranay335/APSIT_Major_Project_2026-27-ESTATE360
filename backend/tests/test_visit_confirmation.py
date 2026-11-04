@@ -101,6 +101,11 @@ async def client(monkeypatch):
     app.dependency_overrides.clear()
 
 
+def _visit_mails():
+    """Site-visit emails only: the property email with brochures may be sent to the lead first."""
+    return [m for m in app.state.mailbox.sent if "visit" in m["subject"].lower()]
+
+
 async def _book(client, lead_id, when="2030-01-15T05:30:00+00:00"):
     deal = (await client.get("/api/v1/deals", params={"lead_id": lead_id})).json()[0]
     r = await client.post("/api/v1/site-visits", json={"lead_id": lead_id, "deal_id": deal["id"], "scheduled_at": when})
@@ -112,7 +117,7 @@ async def test_booking_a_visit_emails_the_lead_a_proper_html_confirmation(client
     lead_id, units = await _qualified(client, email="asha@example.com", consent=("call", "whatsapp", "email"))
     await _book(client, lead_id)
 
-    [mail] = app.state.mailbox.sent
+    [mail] = _visit_mails()
     assert mail["to"] == "asha@example.com" and "confirmed" in mail["subject"]
     assert "Tuesday, 15 January 2030" in mail["html"] and "11:00 AM IST" in mail["html"]
     assert "Priya Sharma" in mail["html"] and "+91 98765 43210" in mail["html"] and "View on map" in mail["html"]
@@ -140,7 +145,7 @@ async def test_moving_a_visit_sends_a_rescheduled_email(client):
     r = await client.post(f"/api/v1/site-visits/{visit['id']}/reschedule", json={"scheduled_at": "2030-01-16T06:30:00+00:00"})
 
     assert r.status_code == 200
-    [mail] = app.state.mailbox.sent
+    [mail] = _visit_mails()
     assert "rescheduled" in mail["subject"] and "Wednesday, 16 January 2030" in mail["html"]
 
 
@@ -153,7 +158,7 @@ async def test_a_project_map_link_set_by_a_person_is_the_one_emailed(client):
     units = (await client.get("/api/v1/property-units")).json()
     await client.post("/api/v1/site-visits", json={"lead_id": lead_id, "deal_id": deal["id"], "unit_id": units[0]["id"], "scheduled_at": "2030-01-15T05:30:00+00:00"})
 
-    assert 'href="https://maps.app.goo.gl/sky"' in app.state.mailbox.sent[0]["html"]
+    assert 'href="https://maps.app.goo.gl/sky"' in _visit_mails()[0]["html"]
 
 
 async def test_a_failure_to_send_never_breaks_the_helper(client, monkeypatch):
