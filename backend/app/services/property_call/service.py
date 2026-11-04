@@ -1,13 +1,15 @@
 """Property call — when to ring a lead, and what happened.
 
-After property matching a Qualified lead has a shortlist on their deal. Instead of (only) sending a slot link,
-the scheduler can ring them: the voice agent presents up to three of those homes, they pick one and a visit
-time, and it is booked on the spot (the conversation is in `session.py`).
+The journey is: shortlist email -> a call asking WHICH home the lead wants -> the choice is saved and shown ->
+quotation -> site visit. After property matching a Qualified lead has been emailed their shortlist; right after
+that the voice agent rings them, presents up to three of those homes and confirms their pick (the conversation
+is in `session.py`). A lead who already tapped a home in the email is not rung: the choice is made.
 
 Per lead a `property_calls` record tracks the attempts:
   calling   — we have rung (or will ring again); `attempts`, `last_call_at`, the outcome of the last call
-  done      — the call settled things (booked, "none of the times suit", asked for a person, not interested…)
-  fallback  — gave up calling (3 attempts 2 days apart, or calling is not possible); the slot link takes over
+  done      — the call settled things (a home was chosen, they asked for a person, not interested...)
+  fallback  — gave up calling (3 attempts, or calling is not possible); the email link and, after a wait, the
+              visit link take over
 
 The scheduler is told whether to `hold` (do nothing else for this lead this tick — we are waiting for the
 phone) or let the rest of the chain run.
@@ -21,7 +23,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
-from app.services.cadence import MAX_ATTEMPTS, RESEND_AFTER_DAYS
+from app.services.cadence import MAX_ATTEMPTS
 from app.services.agent_runtime.qualified_email import send_qualified_email
 from app.services.agent_runtime.schemas import MatchedUnit
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
@@ -38,9 +40,10 @@ log = logging.getLogger(__name__)
 
 PURPOSE = "property_call"
 COLLECTION = "property_calls"
+RETRY_AFTER = timedelta(hours=4)          # an unanswered confirmation call is tried again later the same day
 RESULT_WAIT = timedelta(minutes=30)       # how long we wait for the last call's outcome before giving up on it
 WAIT_FOR_PERSON = ("call_human_requested", "call_failed", "visit_not_scheduling", "visit_reviews_conflict", "visit_overdue")
-SETTLED = {"booked", "none_fit", "human_requested", "not_interested", "opt_out"}   # the call dealt with the lead
+SETTLED = {"selected", "human_requested", "not_interested", "opt_out"}   # the call dealt with the lead
 
 PlaceCall = Callable[..., Awaitable[dict]]
 
@@ -109,6 +112,14 @@ async def run_autonomous(
     req = await db.property_calls.find_one({"lead_id": lead["_id"], "deal_id": deal["_id"]})
     if req and req["status"] in ("done", "fallback"):
         return Step()
+    if deal.get("confirmed_unit_id"):
+        # The lead already chose a home (the email link): there is nothing left to ask them.
+        if req:
+            now_ = now
+            await db.property_calls.update_one(
+                {"_id": req["_id"]}, {"$set": {"status": "done", "outcome": "selected_by_email", "updated_at": now_}}
+            )
+        return Step()
     # Someone/something else is already dealing with this lead: a person was asked (they wanted a human, the call
     # broke down, or none of the times suited) or time options are out. Never start over around that.
     if await db.escalations.find_one({"lead_id": lead["_id"], "status": "open", "type": {"$in": list(WAIT_FOR_PERSON)}}):
@@ -131,10 +142,10 @@ async def run_autonomous(
         known = bool(req.get("outcome") or req.get("last_status")) or now >= last + RESULT_WAIT
         if attempts >= MAX_ATTEMPTS:
             if known:
-                await _set_status(db, req, "fallback", why=f"{attempts} calls without a booking", now=now)
+                await _set_status(db, req, "fallback", why=f"{attempts} calls without a choice", now=now)
                 return Step("property_call_fallback")
             return Step(hold=True)
-        if now < last + timedelta(days=RESEND_AFTER_DAYS):
+        if now < last + RETRY_AFTER:
             return Step(hold=True)
 
     # Record the attempt first: the voice agent checks for it when the call connects.
@@ -284,5 +295,6 @@ async def get_state(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     return {
         "status": doc["status"], "attempts": doc.get("attempts", 0), "max_attempts": MAX_ATTEMPTS,
         "outcome": doc.get("outcome"), "last_call_at": doc.get("last_call_at"), "reason": doc.get("reason"),
-        "last_status": doc.get("last_status"),
+        "last_status": doc.get("last_status"), "retry_after_hours": int(RETRY_AFTER.total_seconds() // 3600),
+        "selected_unit_id": (doc.get("last_summary") or {}).get("selected_unit_id"),
     }

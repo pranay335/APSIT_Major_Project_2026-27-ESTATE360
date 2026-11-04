@@ -546,7 +546,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
     async def deliver_disclosure(gen_id: int):
         """Generates and plays the mandatory initial disclosure statement."""
-        if (
+        if property_holder[0]:
+            disclosure = property_holder[0].disclosure()
+        elif (
             session_state.conversation_state.stage == LeadStage.QUALIFIED
             or session_state.conversation_state.goal == "site_visit"
         ):
@@ -648,32 +650,26 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
             # layers ask - the agent below calls the same function and gets the same answer)
             next_target = advance_question_target(session_state.conversation_state)
 
-            # Collateral Dispatch (Instant Brochure via Brevo Email)
+            # "Send me the details": the caller wants it by email. That goes through the governed shortlist email
+            # (consent, RERA footer, outbox record, once per deal) and only to a lead we know. It used to send a
+            # hard-coded demo brochure straight to the lead's address - or to a hard-coded Gmail when the caller was
+            # unknown - with no consent check and no trace.
             t_low = transcript.lower()
-            if any(k in t_low for k in ("brochure", "send me details", "mail me", "email me", "send pdf", "share on mail", "share on email")):
-                target_email = None
-                if session_state.lead_id:
+            if (
+                property_holder[0] is None and session_state.lead_id
+                and any(k in t_low for k in ("brochure", "send me details", "mail me", "email me", "send pdf", "share on mail", "share on email"))
+            ):
+                async def _email_the_details(lead_id: str):
                     try:
-                        from bson import ObjectId
                         from app.db.mongo import get_db as _db
-                        ldoc = await _db().leads.find_one({"_id": ObjectId(session_state.lead_id)})
-                        if ldoc and ldoc.get("email"):
-                            target_email = ldoc.get("email")
-                    except Exception:
-                        pass
-                if not target_email:
-                    target_email = getattr(settings, "estate360_smtp_from", "") or "estate360.connect@gmail.com"
+                        from app.services.agent_runtime.qualified_email import send_qualified_email
 
-                from app.services.channels.collateral import send_brochure_collateral
-                session_state.track_background_task(
-                    asyncio.create_task(
-                        send_brochure_collateral(
-                            to_email=target_email,
-                            lead_name="Valued Customer",
-                            project_name="Estate360 Grandeur Thane",
-                        )
-                    )
-                )
+                        result = await send_qualified_email(_db(), lead_id)
+                        log_voice_event("details_email_requested", {"lead_id": lead_id, "result": result})
+                    except Exception as e:
+                        print(f"[Details email] could not send: {e}")
+
+                session_state.track_background_task(asyncio.create_task(_email_the_details(session_state.lead_id)))
 
             # Phase 4: Context Manager builds structured, bounded conversation context
             # (Off the event loop: it can search the knowledge base, and a stalled event loop stops the
@@ -1101,8 +1097,19 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
                     session_state.track_background_task(asyncio.create_task(init_session_memory()))
 
-                    # Site visit scheduling is handled by the conversational LLM voice agent with SITE_VISIT_TASK
-                    if custom.get("purpose") in (property_call.PURPOSE, "site_visit"):
+                    # A call we placed to confirm which emailed home the lead wants gets its own deterministic
+                    # conversation (property_call/session.py). Without one - nothing to present, or a manual call -
+                    # it falls back to the general voice agent in site-visit mode.
+                    if custom.get("purpose") == property_call.PURPOSE and session_state.lead_id:
+                        try:
+                            from app.db.mongo import get_db as _db
+                            property_holder[0] = await property_call.build_session(_db(), session_state.lead_id)
+                        except Exception as e:
+                            print(f"[PropertyCall] Could not prepare the call: {e}")
+                        log_voice_event("property_call_started" if property_holder[0] else "property_call_unavailable", {
+                            "session_id": session_state.stream_sid, "lead_id": session_state.lead_id,
+                        })
+                    if property_holder[0] is None and custom.get("purpose") in (property_call.PURPOSE, "site_visit"):
                         session_state.conversation_state.goal = "site_visit"
                         log_voice_event("site_visit_call_started", {
                             "session_id": session_state.stream_sid, "lead_id": session_state.lead_id,

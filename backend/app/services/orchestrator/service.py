@@ -16,13 +16,14 @@ Rules the orchestrator enforces:
     opening a governed qualification conversation); sending quotations,
     booking and scheduling stay with people, per the human-in-the-loop rules.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
 from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.qualified_email import SELECTION_WAIT_DAYS, shortlist_emailed_at
 from app.services.agent_runtime.service import attach_matched_units
 from app.services.conversation.service import (
     ConversationActiveError,
@@ -126,7 +127,12 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
         if pc and pc["status"] == "calling":
             return Action.NO_ACTION, (
                 f"The AI is ringing the lead about their matched properties (call {pc['attempts']} of {pc['max_attempts']}) — "
-                "they pick a home and a visit time on the call. If it can't reach them, the slot link is sent instead."
+                "it confirms which home they want (the quotation and then the visit follow from that choice)."
+            )
+        if ctx.get("journey", {}).get("waiting_for_choice"):
+            return Action.NO_ACTION, (
+                "The shortlist has been emailed — waiting for the lead to choose a home (the email link, or the "
+                "confirmation call). The quotation follows once they do."
             )
         return Action.SCHEDULE_SITE_VISIT, "Qualified with a shortlist ready — offer the lead site-visit time slots."
 
@@ -230,12 +236,21 @@ async def _gather_context(db: AsyncIOMotorDatabase, lead_doc: dict, now: datetim
         "has_preference": has_preference,
         "match_count": match_count,
         "pending_manager_approval": pending,
+        "journey": await _journey_context(db, lead_doc, deal, stage, now),
         "visit": await _visit_context(db, lead_doc),
         "quotation": await _quotation_context(db, lead_doc, deal),
         "booking": await _booking_context(db, deal),
         "property_call": await _property_call_state(db, lead_doc),
         "engagement": {"form_pending": bool(await db.engagement_requests.find_one({"lead_id": lead_doc["_id"], "status": "pending"}))},
     }
+
+
+async def _journey_context(db: AsyncIOMotorDatabase, lead_doc: dict, deal: dict | None, stage: LeadStage, now: datetime) -> dict:
+    """Is the lead still within the time they get to choose a home from the emailed shortlist?"""
+    if stage != LeadStage.QUALIFIED or not deal or deal.get("confirmed_unit_id"):
+        return {"waiting_for_choice": False}
+    emailed = await shortlist_emailed_at(db, lead_doc["_id"])
+    return {"waiting_for_choice": bool(emailed and now < emailed + timedelta(days=SELECTION_WAIT_DAYS))}
 
 
 async def _property_call_state(db: AsyncIOMotorDatabase, lead_doc: dict) -> dict | None:

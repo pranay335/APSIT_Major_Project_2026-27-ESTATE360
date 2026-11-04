@@ -1,41 +1,36 @@
 """Property call — the conversation itself.
 
-The lead has been rung about their matched properties. This is a small, fully deterministic state machine
-(no language model): present the options → they pick one → offer three real visit times → they pick one →
-confirm → book. It speaks only text built from the database, understands the answers with the rules in
-`plan.py`, and makes the same governed bookings the slot link makes.
+The lead has been emailed their shortlist and is now rung to say WHICH home they want. This is a small, fully
+deterministic state machine (no language model): present the options (or, when they already tapped one in the
+email, read that choice back) -> they pick -> we repeat it -> they confirm -> the choice is saved exactly as the
+email link saves it, and the same "you chose your home" email goes out.
+
+It does not book a visit. The quotation follows from the choice, and the visit is offered once the quotation has
+gone out; the call only settles which home all of that is about.
 
 It exposes `run(request)` yielding the same events as the general voice agent runtime, so the call loop can
 use it unchanged.
 """
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import AsyncIterator
 
-from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.agent_runtime.runtime import AgentRuntimeEvent, AgentRuntimeEventType
+from app.services.agent_runtime.selection_email import send_selection_email
 from app.services.deal.service import UnitSelectionError, select_unit
 from app.services.lead.lifecycle import set_lead_stage
 from app.services.lead.schemas import ConsentChannelName, ConsentUpdate, LeadStage
 from app.services.lead.service import update_consent
 from app.services.property_call import plan
-from app.services.visit_agent.service import (
-    VisitAgentError,
-    book_from_invitation,
-    create_invitation,
-    decline_invitation,
-)
-from app.services.visit_agent.slots import label
 
 log = logging.getLogger(__name__)
 
 ACTOR = "VoiceAgent"
 MAX_UNCLEAR = 3
 
-CHOOSE, SLOT, CONFIRM, DONE, CLOSED = "choose", "slot", "confirm", "done", "closed"
+CHOOSE, CONFIRM, DONE, CLOSED = "choose", "confirm", "done", "closed"
 
 
 @dataclass
@@ -61,15 +56,12 @@ class PropertyCallSession:
         self.deal_id = deal_id
         self.first_name = first_name
         self.offers = list(offers)
-        self.selected_index = selected_index
-        self.step = SLOT if selected_index is not None else CHOOSE
-        self.invitation: dict | None = None
-        self.slots: list[datetime] = []
-        self.chosen: datetime | None = None
+        # `selected_index`: the lead already chose a home (email link); the call then just confirms it.
+        self.pending_index = selected_index
+        self.step = CONFIRM if selected_index is not None else CHOOSE
         self.unclear = 0
         self.result: str | None = None
-        self.visit_id: str | None = None
-        self.selected_unit_id: str | None = self.offers[selected_index].unit_id if selected_index is not None else None
+        self.selected_unit_id: str | None = None
         self._closed = False
 
     # ---- what the agent says first -----------------------------------------------------------------
@@ -78,13 +70,9 @@ class PropertyCallSession:
         return plan.disclosure_text(self.first_name)
 
     async def opening(self) -> str:
-        """The pitch that follows the disclosure. If the lead already picked a flat on an earlier call, go
-        straight to choosing a time for it."""
-        if self.selected_index is not None:
-            line = await self._offer_slots()
-            if line:
-                return f"You liked {plan.describe(self.offers[self.selected_index])} earlier. {line}"
-            self.selected_index, self.selected_unit_id, self.step = None, None, CHOOSE  # nothing free: pitch them all again
+        """The pitch that follows the disclosure."""
+        if self.step == CONFIRM and self.pending_index is not None:
+            return plan.already_chosen_text(self.offers[self.pending_index])
         return plan.options_text(self.offers)
 
     # ---- the turn loop, in the shape the call handler already consumes -----------------------------
@@ -125,24 +113,17 @@ class PropertyCallSession:
             return await self._not_interested()
         if plan.is_busy(text):
             self.result, self.step = "busy", CLOSED
-            await self._release_invitation()
             return Reply("Sure, no problem. I'll try you again another time. Thank you, goodbye.")
         if plan.wants_repeat(text):
             return Reply(self._current_prompt())
         if self.step == CHOOSE:
             return await self._choose(text)
-        if self.step == SLOT:
-            return await self._pick_slot(text)
         return await self._confirm(text)
 
     def _current_prompt(self) -> str:
-        if self.step == CHOOSE:
-            return plan.options_text(self.offers)
-        if self.step == SLOT:
-            return plan.slots_text(self.slots)
-        if self.step == CONFIRM and self.chosen:
-            return f"{label(self.chosen)}. Shall I confirm that visit for you?"
-        return "Thank you."
+        if self.step == CONFIRM and self.pending_index is not None:
+            return plan.confirm_text(self.offers[self.pending_index])
+        return plan.options_text(self.offers)
 
     def _not_understood(self, retry_text: str) -> Reply:
         self.unclear += 1
@@ -154,87 +135,54 @@ class PropertyCallSession:
     async def _choose(self, text: str) -> Reply:
         idx = plan.parse_choice(text, self.offers)
         if idx is None:
-            hint = "Sorry, which one would you like to visit? You can say the first, the second, or the third." if len(self.offers) > 1 \
-                else "Sorry, would you like to visit it? Please say yes or no."
             if len(self.offers) == 1 and plan.is_yes(text):
-                idx = 0
-            elif len(self.offers) == 1 and plan.is_no(text):
+                return await self._commit(0)        # the one question asked was "shall we go ahead with it?"
+            if len(self.offers) == 1 and plan.is_no(text):
                 return await self._not_interested()
-            else:
-                return self._not_understood(hint)
+            hint = (
+                "Sorry, which one would you like to go ahead with? You can say the first, the second, or the third."
+                if len(self.offers) > 1 else "Sorry, would you like to go ahead with it? Please say yes or no."
+            )
+            return self._not_understood(hint)
+        # Read the pick back before saving it: one wrong word on a phone line should not choose the wrong home.
+        self.pending_index, self.step, self.unclear = idx, CONFIRM, 0
+        return Reply(plan.confirm_text(self.offers[idx]))
+
+    async def _confirm(self, text: str) -> Reply:
+        if self.pending_index is None:
+            self.step = CHOOSE
+            return Reply(plan.options_text(self.offers))
+        if plan.is_yes(text):
+            return await self._commit(self.pending_index)
+        if plan.is_no(text):
+            self.pending_index, self.step, self.unclear = None, CHOOSE, 0
+            return Reply("No problem. " + plan.options_text(self.offers))
+        return self._not_understood(f"Sorry, shall I go ahead with {plan.describe(self.offers[self.pending_index])}? Please say yes or no.")
+
+    async def _commit(self, idx: int) -> Reply:
+        """Save the choice the way the email link does (same writer, same email), then finish."""
         offer = self.offers[idx]
         try:
             await select_unit(self.db, self.deal_id, offer.unit_id, actor=ACTOR)
         except UnitSelectionError:
             self.offers.pop(idx)
+            self.pending_index, self.step = None, CHOOSE
             if not self.offers:
                 self.result, self.step = "no_slots", CLOSED
                 return Reply("Sorry, those homes were just taken. Our team will message you with other options. Goodbye.")
             return Reply("Sorry, that one has just been taken. " + plan.options_text(self.offers))
-        self.selected_index, self.selected_unit_id, self.unclear = idx, offer.unit_id, 0
-        slots_line = await self._offer_slots()
-        if slots_line is None:
-            self.result, self.step = "no_slots", CLOSED
-            return Reply(f"Great choice, {offer.project}. I couldn't find a free time right now, so our team will message you shortly. Thank you, goodbye.")
-        return Reply(f"Great choice, {offer.project}. {slots_line}")
-
-    async def _offer_slots(self) -> str | None:
-        """Offer three real free times (the same ones the slot link would). None when there are none."""
-        await self._release_invitation()
-        inv = await create_invitation(self.db, self.lead_id, attempt=1, now=datetime.now(timezone.utc))
-        if not inv:
-            return None
-        self.invitation, self.slots, self.step, self.unclear = inv, list(inv["slots"]), SLOT, 0
-        return plan.slots_text(self.slots)
-
-    async def _pick_slot(self, text: str) -> Reply:
-        if plan.none_fit(text):
-            inv_id = str(self.invitation["_id"]) if self.invitation else None
-            if inv_id:
-                try:
-                    await decline_invitation(self.db, inv_id)
-                except Exception:
-                    log.exception("Could not record that no offered time suits lead %s", self.lead_id)
-            self.invitation = None
-            self.result, self.step = "none_fit", CLOSED
-            return Reply("No problem. I'll ask my colleague to find a time that suits you and message you. Thank you, goodbye.")
-        idx = plan.parse_slot_choice(text, self.slots)
-        if idx is None:
-            return self._not_understood("Sorry, which time suits you? " + plan.slots_text(self.slots))
-        self.chosen, self.step, self.unclear = self.slots[idx], CONFIRM, 0
-        return Reply(f"{label(self.chosen)}. Shall I confirm that visit for you?")
-
-    async def _confirm(self, text: str) -> Reply:
-        if plan.is_yes(text):
-            return await self._book()
-        if plan.is_no(text):
-            self.chosen, self.step = None, SLOT
-            return Reply("No problem. " + plan.slots_text(self.slots))
-        return self._not_understood("Sorry, shall I confirm that visit? Please say yes or no.")
-
-    async def _book(self) -> Reply:
-        inv_id = str(self.invitation["_id"])
-        when = self.chosen
-        try:
-            await book_from_invitation(self.db, inv_id, when.isoformat())
-        except VisitAgentError:
-            self.invitation = None
-            again = await self._offer_slots()
-            if again is None:
-                self.result, self.step = "no_slots", CLOSED
-                return Reply("Sorry, that time was just taken and I have no other free times right now. Our team will message you. Goodbye.")
-            return Reply("Sorry, that time was just taken. " + again)
-        inv = await self.db.visit_invitations.find_one({"_id": ObjectId(inv_id)}) or {}
-        self.visit_id = str(inv["visit_id"]) if inv.get("visit_id") else None
-        self.result, self.step = "booked", DONE
+        try:  # the written record of the choice must never undo the choice (best-effort, sent once per home)
+            await send_selection_email(self.db, self.lead_id, self.deal_id, offer.unit_id)
+        except Exception:
+            log.exception("Selection email for lead %s failed after a call", self.lead_id)
+        self.selected_unit_id, self.result, self.step = offer.unit_id, "selected", DONE
         return Reply(
-            f"Done. Your site visit is booked for {label(when)}. You'll get a confirmation message shortly. Thank you, and see you there!",
-            payload={"type": "SITE_VISIT_BOOKED", "status": "booked", "visit_id": self.visit_id, "slot": when.isoformat()},
+            plan.selected_text(offer),
+            payload={"type": "PROPERTY_SELECTED", "unit_id": offer.unit_id, "project": offer.project},
         )
 
     async def _opt_out(self) -> Reply:
         self.result, self.step = "opt_out", CLOSED
-        await self._release_invitation()
         try:
             await update_consent(self.db, self.lead_id, ConsentUpdate(channel=ConsentChannelName.CALL, granted=False, method="voice_call"))
             await set_lead_stage(self.db, self.lead_id, LeadStage.LOST, reason="Asked not to be called (property call)", actor=ACTOR)
@@ -252,24 +200,12 @@ class PropertyCallSession:
 
     # ---- housekeeping -------------------------------------------------------------------------------
 
-    async def _release_invitation(self) -> None:
-        """Offered times the lead never took must not stay open — an open invitation makes the scheduler wait."""
-        if self.invitation and self.result != "booked":
-            try:
-                await self.db.visit_invitations.update_one(
-                    {"_id": self.invitation["_id"], "status": "pending"}, {"$set": {"status": "closed"}}
-                )
-            except Exception:
-                log.exception("Could not close the open invitation for lead %s", self.lead_id)
-        self.invitation = None
-
     async def close(self) -> dict:
         """Call ended (hang-up or finished). Idempotent. Returns the summary stored on the call record."""
         if not self._closed:
             self._closed = True
             if self.result is None:
                 self.result = "hung_up"
-            await self._release_invitation()
         return self.summary()
 
     def summary(self) -> dict:
@@ -277,7 +213,5 @@ class PropertyCallSession:
             "result": self.result,
             "step": self.step,
             "selected_unit_id": self.selected_unit_id,
-            "visit_id": self.visit_id,
-            "slot": self.chosen.isoformat() if self.chosen and self.result == "booked" else None,
             "offers": [o.unit_id for o in self.offers],
         }

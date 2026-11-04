@@ -12,6 +12,7 @@ from app.api.v1 import (
     follow_ups,
     governance,
     inbox,
+    journey,
     leads,
     orchestrator,
     outbox,
@@ -25,6 +26,7 @@ from app.api.v1 import (
 api_router = APIRouter()
 api_router.include_router(campaigns.router, prefix="/campaigns", tags=["campaigns"])
 api_router.include_router(leads.router, prefix="/leads", tags=["leads"])
+api_router.include_router(journey.router, prefix="/leads", tags=["journey"])
 api_router.include_router(governance.router, prefix="/governance", tags=["governance"])
 api_router.include_router(agent_runtime.router, prefix="/agent-runtime", tags=["agent-runtime"])
 api_router.include_router(conversations.router, prefix="/conversations", tags=["conversations"])

@@ -144,12 +144,16 @@ class Settings(BaseSettings):
     estate360_scheduler_interval_seconds: int = 60
     estate360_scheduler_max_actions_per_tick: int = 25
 
-    # Property call: once a Qualified lead has matched properties, the scheduler rings them, presents up to
-    # this many options, lets them pick one and books the site visit by voice. OFF by default because it dials
-    # real phone numbers; it also needs the voice/Twilio settings below. With a live pilot on, only
-    # allow-listed numbers are ever dialled. If calling isn't possible the slot link is sent instead.
+    # Property call: once a Qualified lead has been emailed their shortlist, the voice agent rings them, presents up
+    # to this many options and confirms WHICH home they want (it does not book a visit: the quotation and then the
+    # visit follow from the choice). A lead who already chose in the email is not rung. OFF by default because it
+    # dials real phone numbers; it also needs the voice/Twilio settings below. With a live pilot on, only
+    # allow-listed numbers are ever dialled. If calling isn't possible the email link stays the way to choose.
     estate360_property_call_enabled: bool = False
     estate360_property_call_offers: int = 3
+    # After a qualification call ends and the shortlist is emailed, wait this long before ringing about it (the call
+    # that just ended must clear Twilio's call cooldown, and the lead should have the email in hand).
+    estate360_property_call_delay_seconds: int = 60
     # Legacy setting, retained for existing environments. Shortlist emails now select project PDFs by RERA
     # registration from app/assets/brochures; this generic attachment is no longer used.
     estate360_property_call_brochure_path: str = "app/assets/Estate360_Grandeur_Thane_Brochure.pdf"

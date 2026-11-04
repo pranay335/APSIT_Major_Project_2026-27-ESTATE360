@@ -55,18 +55,33 @@ def disclosure_text(first_name: str | None) -> str:
 
 
 def options_text(offers: list[Offer]) -> str:
+    """The question the call exists for: which of the emailed homes does the lead want to go ahead with?"""
     if len(offers) == 1:
-        return f"One home looks like a strong fit: {describe(offers[0])}. Would you like to visit it?"
+        return f"One home looks like a strong fit: {describe(offers[0])}. Would you like to go ahead with it?"
     parts = [f"Option {_NUMBER_WORD[i]} is {describe(o)}." for i, o in enumerate(offers)]
-    return f"I have {len(offers)} options for you. " + " ".join(parts) + " Which one would you like to visit?"
+    return f"I have {len(offers)} options for you. " + " ".join(parts) + " Which one would you like to go ahead with?"
+
+
+def confirm_text(offer: Offer) -> str:
+    """Read the pick back before saving it, so one misheard word does not choose the wrong home."""
+    return f"Just to confirm, you would like {describe(offer)}. Shall I go ahead with that one?"
+
+
+def already_chosen_text(offer: Offer) -> str:
+    """The lead already tapped a home in the email; the call only confirms it."""
+    return f"I can see you chose {describe(offer)} from the email. Shall I confirm that one for you?"
+
+
+def selected_text(offer: Offer) -> str:
+    return (
+        f"Wonderful, I've noted {offer.project}. You'll get your quotation by email shortly, "
+        "and then we'll help you pick a time to visit. Thank you, and have a great day!"
+    )
 
 
 def opening_text(offers: list[Offer], selected_index: int | None = None) -> str:
     if selected_index is not None and 0 <= selected_index < len(offers):
-        return (
-            f"You liked {describe(offers[selected_index])} earlier. "
-            "Shall we fix a time for you to visit it?"
-        )
+        return already_chosen_text(offers[selected_index])
     return options_text(offers)
 
 

@@ -9,6 +9,7 @@ The thank-you is sent once per deal; matching emails once per distinct shortlist
 recorded in the outbox by the channel layer and never fails the qualification itself.
 """
 import logging
+from datetime import datetime, timezone
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
@@ -24,6 +25,19 @@ log = logging.getLogger(__name__)
 MATCHES_SUBJECT = "Your Matched Properties - Vastu Realty"
 THANKS_SUBJECT = "Thank you for speaking with us - Vastu Realty"
 _DELIVERED = [OutboxStatus.SENT.value, OutboxStatus.SIMULATED.value]
+SELECTION_WAIT_DAYS = 3  # how long the shortlist email (and the call) gets to be answered before the visit link goes out anyway
+
+
+async def shortlist_emailed_at(db: AsyncIOMotorDatabase, lead_oid) -> datetime | None:
+    """When the lead was last emailed their shortlist (a delivered or simulated send), or None."""
+    sent = await db.outbox.find_one(
+        {"lead_id": lead_oid, "channel": "email", "status": {"$in": _DELIVERED}, "related.purpose": "qualified_matches"},
+        sort=[("created_at", -1)],
+    )
+    when = (sent or {}).get("created_at")
+    if when is not None and when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when
 
 
 def _thanks_body(name: str) -> str:

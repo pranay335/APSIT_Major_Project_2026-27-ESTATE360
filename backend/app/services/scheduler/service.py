@@ -20,6 +20,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.services.agent_runtime.qualified_email import SELECTION_WAIT_DAYS, shortlist_emailed_at
 from app.services.followup.service import run_autonomous as run_follow_up
 from app.services.lead.schemas import LeadStage
 from app.services.llm.client import LLMClient
@@ -103,7 +104,6 @@ async def _handle_booking(db, llm, lead: dict, now: datetime) -> str | None:
     return f"booking_{head}" if head in ("form_sent", "form_resent", "reminded", "escalated") else None
 
 
-SELECTION_WAIT_DAYS = 3  # how long the shortlist email gets to be answered before the visit link goes out anyway
 
 
 async def _quote_first_step(db, llm, lead: dict, now: datetime) -> tuple[str | None, bool]:
@@ -119,13 +119,7 @@ async def _quote_first_step(db, llm, lead: dict, now: datetime) -> tuple[str | N
         acted = await _handle_quotation(db, llm, lead, now)
         waiting = await db.quotations.find_one({"deal_id": deal["_id"], "awaiting_confirmation": True})
         return acted, bool(waiting)
-    sent = await db.outbox.find_one(
-        {"lead_id": lead["_id"], "channel": "email", "status": {"$in": ["sent", "simulated"]}, "related.purpose": "qualified_matches"},
-        sort=[("created_at", -1)],
-    )
-    when = (sent or {}).get("created_at")
-    if when is not None:
-        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    when = await shortlist_emailed_at(db, lead["_id"])
     return None, bool(when and now < when + timedelta(days=SELECTION_WAIT_DAYS))
 
 

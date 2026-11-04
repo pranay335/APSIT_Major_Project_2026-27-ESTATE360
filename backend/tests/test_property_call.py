@@ -13,6 +13,7 @@ from app.db import mongo
 from app.main import app
 from app.services.agent_runtime.runtime import AgentRuntimeEventType
 from app.services.property_call import plan
+from app.services.deal.service import select_unit
 from app.services.property_call import service as pcs
 from app.services.scheduler import service as scheduler
 from app.services.visit_agent.slots import IST
@@ -44,7 +45,7 @@ OFFERS = [
 def test_the_pitch_lists_every_option_with_a_spoken_price_and_asks_which():
     text = plan.options_text(OFFERS)
     assert "I have 3 options" in text and "Option one is a 2BHK at Skyline Residency in Thane" in text
-    assert "85 lakh" in text and "1.2 crore" in text and text.endswith("Which one would you like to visit?")
+    assert "85 lakh" in text and "1.2 crore" in text and text.endswith("Which one would you like to go ahead with?")
     assert "one home looks like a strong fit" in plan.options_text(OFFERS[:1]).lower()
 
 
@@ -191,13 +192,13 @@ async def test_a_qualified_lead_with_matched_homes_is_rung_and_no_slot_link_is_s
     assert await db.visit_invitations.count_documents({}) == 0 and (await client.get("/api/v1/outbox", params={"lead_id": lead_id})).json() == []
 
 
-async def test_it_does_not_ring_again_while_it_waits_then_retries_after_two_days(client, db, twilio):
+async def test_it_does_not_ring_again_while_it_waits_then_retries_after_four_hours(client, db, twilio):
     lead_id, _ = await _qualified(client)
     await _tick(db, NOON)
     again = await _tick(db, NOON + timedelta(hours=3))
     assert again.actions == {} and len(twilio) == 1                      # waiting: and no slot link either
     assert await db.visit_invitations.count_documents({}) == 0
-    retry = await _tick(db, NOON + timedelta(days=2, minutes=1))
+    retry = await _tick(db, NOON + timedelta(hours=4, minutes=1))
     assert retry.actions == {"property_call_placed": 1} and len(twilio) == 2
     assert (await _req(db, lead_id))["attempts"] == 2
 
@@ -334,38 +335,80 @@ async def test_no_conversation_exists_for_a_call_we_did_not_place(client, db, tw
     assert await pcs.build_session(db, lead_id) is None
 
 
-async def test_the_full_call_pick_a_home_pick_a_time_confirm_and_it_is_booked(client, db, twilio):
+async def test_the_full_call_pick_a_home_confirm_it_and_it_is_saved_like_the_email_link(client, db, twilio):
     lead_id, unit_ids, session = await _session(client, db)
     await session.opening()
 
     spoken, _ = await _say(session, "the second one")
-    assert "Great choice" in spoken and "Which one suits you?" in spoken
+    assert spoken.startswith("Just to confirm") and "Shall I go ahead with that one?" in spoken and session.step == "confirm"
     deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
-    assert str(deal["confirmed_unit_id"]) == unit_ids[1]                   # the pick is saved on the deal
-    assert len(session.slots) == 3 and await db.visit_invitations.count_documents({"status": "pending"}) == 1
-
-    spoken, _ = await _say(session, "the first one")
-    assert "Shall I confirm" in spoken and session.step == "confirm"
+    assert not deal.get("confirmed_unit_id")                               # read back first; nothing saved yet
 
     spoken, events = await _say(session, "yes please")
-    assert "Your site visit is booked" in spoken
+    assert "quotation by email" in spoken and "pick a time to visit" in spoken
     final = [e for e in events if e.event_type == AgentRuntimeEventType.FINAL][0]
-    assert final.payload["type"] == "SITE_VISIT_BOOKED" and final.payload["visit_id"]
+    assert final.payload["type"] == "PROPERTY_SELECTED" and final.payload["unit_id"] == unit_ids[1]
 
-    assert await _stage(client, lead_id) == "SiteVisitScheduled"
-    (visit,) = (await client.get("/api/v1/site-visits", params={"lead_id": lead_id})).json()
-    assert visit["unit_id"] == unit_ids[1]
-    assert (await db.visit_invitations.find_one({}))["status"] == "booked"
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    assert str(deal["confirmed_unit_id"]) == unit_ids[1] and deal["confirmed_unit_source"] == "call"   # saved, with how
+    # The call settles WHICH home. It never books a visit: that follows the quotation.
+    assert await db.visit_invitations.count_documents({}) == 0 and await db.site_visits.count_documents({}) == 0
+    assert await _stage(client, lead_id) == "Qualified"
     summary = await session.close()
-    assert summary["result"] == "booked" and summary["selected_unit_id"] == unit_ids[1]
+    assert summary["result"] == "selected" and summary["selected_unit_id"] == unit_ids[1]
     await pcs.record_call_end(db, lead_id, summary)
     assert (await _req(db, lead_id))["status"] == "done"
 
 
-async def test_the_scheduler_leaves_a_booked_lead_alone(client, db, twilio):
+async def test_choosing_by_call_sends_the_same_you_chose_your_home_email(client, db, twilio):
+    lead_id, unit_ids, session = await _session(client, db)
+    await client.patch(f"/api/v1/leads/{lead_id}/consent", json={"channel": "email", "granted": True})
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"email": "asha@example.com"}})
+    await session.opening()
+    await _say(session, "first"); await _say(session, "yes")
+    mail = await db.outbox.find_one({"lead_id": ObjectId(lead_id), "related.purpose": "property_selected"})
+    assert mail and mail["subject"].startswith("You chose your home") and mail["related"]["unit_id"] == unit_ids[0]
+
+
+async def test_a_lead_who_already_chose_in_the_email_is_only_asked_to_confirm(client, db, twilio):
+    lead_id, unit_ids = await _qualified(client)
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    await select_unit(db, str(deal["_id"]), unit_ids[2], actor="Buyer via property email")
+    await db.property_calls.insert_one({"lead_id": ObjectId(lead_id), "deal_id": deal["_id"], "status": "calling", "attempts": 1,
+                                        "last_call_at": NOON, "created_at": NOON, "updated_at": NOON})
+    session = await pcs.build_session(db, lead_id)
+    assert session.step == "confirm" and session.offers[session.pending_index].unit_id == unit_ids[2]
+    assert (await session.opening()).startswith("I can see you chose")
+    spoken, _ = await _say(session, "yes")
+    assert session.result == "selected" and "quotation by email" in spoken
+    kept = await db.deals.find_one({"_id": deal["_id"]})
+    assert kept["confirmed_unit_source"] == "email"          # the first record of how it was chosen is kept
+
+
+async def test_a_lead_who_chose_in_the_email_is_not_rung_at_all(client, db, twilio):
+    lead_id, unit_ids = await _qualified(client)
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    await select_unit(db, str(deal["_id"]), unit_ids[0], actor="Buyer via property email")
+    summary = await _tick(db, NOON)
+    assert "property_call_placed" not in summary.actions and twilio == []
+    assert summary.actions == {"quotation_drafted": 1}       # straight on to the quotation
+
+
+async def test_choosing_in_the_email_while_a_call_is_pending_stops_the_calls(client, db, twilio):
+    lead_id, unit_ids = await _qualified(client)
+    await _tick(db, NOON)                                    # the first call goes out
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    await select_unit(db, str(deal["_id"]), unit_ids[1], actor="Buyer via property email")
+    later = await _tick(db, NOON + timedelta(hours=5))
+    assert "property_call_placed" not in later.actions and len(twilio) == 1
+    req = await _req(db, lead_id)
+    assert req["status"] == "done" and req["outcome"] == "selected_by_email"
+
+
+async def test_the_scheduler_leaves_a_lead_who_chose_alone(client, db, twilio):
     lead_id, _, session = await _session(client, db)
     await session.opening()
-    await _say(session, "first"); await _say(session, "first"); await _say(session, "yes")
+    await _say(session, "first"); await _say(session, "yes")
     await pcs.record_call_end(db, lead_id, await session.close())
     later = await _tick(db, NOON + timedelta(days=3))
     assert "property_call_placed" not in later.actions and len(twilio) == 1
@@ -375,7 +418,7 @@ async def test_an_unclear_answer_is_asked_again_and_three_in_a_row_ends_politely
     lead_id, _, session = await _session(client, db)
     await session.opening()
     spoken, _ = await _say(session, "hmm let me think")
-    assert "which one would you like to visit" in spoken.lower() and session.result is None
+    assert "which one would you like to go ahead with" in spoken.lower() and session.result is None
     await _say(session, "umm"); spoken, _ = await _say(session, "what")
     assert "send you the details by message" in spoken and session.result == "unclear"
     await pcs.record_call_end(db, lead_id, await session.close())
@@ -383,37 +426,30 @@ async def test_an_unclear_answer_is_asked_again_and_three_in_a_row_ends_politely
     assert req["status"] == "calling" and req["outcome"] == "unclear"      # counts as an attempt; the scheduler will retry
 
 
-async def test_a_time_that_is_not_offered_is_asked_again_and_going_back_to_the_times_works(client, db, twilio):
+async def test_saying_no_at_the_read_back_goes_back_to_the_options(client, db, twilio):
     lead_id, _, session = await _session(client, db)
     await session.opening(); await _say(session, "first one")
-    spoken, _ = await _say(session, "something at midnight")
-    assert "which time suits you" in spoken.lower() and session.step == "slot"
-    await _say(session, "the second"); spoken, _ = await _say(session, "no")
-    assert session.step == "slot" and "I can offer" in spoken
+    spoken, _ = await _say(session, "no")
+    assert session.step == "choose" and "I have 3 options" in spoken and session.pending_index is None
 
 
-async def test_none_of_the_times_suit_asks_a_person_and_leaves_nothing_open(client, db, twilio):
+async def test_an_unclear_answer_at_the_read_back_is_asked_again(client, db, twilio):
     lead_id, _, session = await _session(client, db)
     await session.opening(); await _say(session, "third")
-    spoken, _ = await _say(session, "none of these work for me")
-    assert "my colleague" in spoken and session.result == "none_fit"
-    assert await db.visit_invitations.count_documents({"status": "pending"}) == 0
-    assert (await client.get("/api/v1/inbox")).json()[0]["type"] == "visit_not_scheduling"
-    await pcs.record_call_end(db, lead_id, await session.close())
-    assert (await _req(db, lead_id))["status"] == "done"
+    spoken, _ = await _say(session, "hmm")
+    assert "please say yes or no" in spoken.lower() and session.step == "confirm" and session.result is None
 
 
-async def test_hanging_up_mid_call_closes_the_open_times_and_keeps_the_pick(client, db, twilio):
+async def test_hanging_up_before_confirming_saves_nothing_and_the_next_call_starts_over(client, db, twilio):
     lead_id, unit_ids, session = await _session(client, db)
-    await session.opening(); await _say(session, "the first one")       # picked a home, never picked a time
+    await session.opening(); await _say(session, "the first one")       # picked, but never said yes
     summary = await session.close()
-    assert summary["result"] == "hung_up" and summary["selected_unit_id"] == unit_ids[0]
-    assert await db.visit_invitations.count_documents({"status": "pending"}) == 0
+    assert summary["result"] == "hung_up" and summary["selected_unit_id"] is None
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    assert not deal.get("confirmed_unit_id")
     await pcs.record_call_end(db, lead_id, summary)
-    # Next attempt goes straight to choosing a time for the home they liked
     again = await pcs.build_session(db, lead_id)
-    assert again.selected_index == 0 and again.offers[0].unit_id == unit_ids[0]
-    assert "You liked" in await again.opening() and again.step == "slot"
+    assert again.step == "choose" and "I have 3 options" in await again.opening()
 
 
 async def test_a_lead_who_asks_not_to_be_called_is_respected_at_once(client, db, twilio):
@@ -447,15 +483,18 @@ async def test_busy_ends_the_call_politely_and_the_scheduler_rings_again_later(c
     spoken, _ = await _say(session, "I'm busy right now, call me later")
     assert "try you again" in spoken and session.result == "busy"
     await pcs.record_call_end(db, lead_id, await session.close())
-    assert (await _tick(db, NOON + timedelta(days=2, minutes=1))).actions == {"property_call_placed": 1}
+    assert (await _tick(db, NOON + timedelta(hours=4, minutes=1))).actions == {"property_call_placed": 1}
 
 
 async def test_a_home_taken_during_the_call_is_dropped_and_the_rest_re_offered(client, db, twilio):
     lead_id, unit_ids, session = await _session(client, db)
     await session.opening()
+    await _say(session, "the first one")
     await db.property_units.update_one({"_id": ObjectId(unit_ids[0])}, {"$set": {"availability_status": "Booked"}})
-    spoken, _ = await _say(session, "the first one")
+    spoken, _ = await _say(session, "yes")
     assert "just been taken" in spoken and len(session.offers) == 2 and session.step == "choose"
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    assert not deal.get("confirmed_unit_id")
 
 
 async def test_the_lead_can_ask_to_hear_it_again(client, db, twilio):
