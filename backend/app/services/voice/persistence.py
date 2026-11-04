@@ -2,7 +2,7 @@
 Phase 6 — Durable MongoDB storage for voice call sessions, transcripts,
 and lead qualification state synchronization.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 from typing import Any
 
@@ -275,7 +275,16 @@ class VoicePersistenceService:
                     curr_stage = lead_doc.get("customer_state", {}).get("stage", LeadStage.NEW.value)
 
                 # From Qualified -> Site Visit Scheduled
-                if curr_stage == LeadStage.QUALIFIED.value and state.site_visit_date and state.site_visit_time:
+                # Disinterest / Opt-out handling
+                if getattr(state, "opt_out", False):
+                    lead_updates["customer_state.stage"] = LeadStage.LOST.value
+                    lead_updates["customer_state.disqualification_reason"] = "Customer opted out of calls"
+                    lead_updates["consent.call.granted"] = False
+                    lead_updates["consent.whatsapp.granted"] = False
+                elif getattr(state, "not_interested", False):
+                    lead_updates["customer_state.stage"] = LeadStage.LOST.value
+                    lead_updates["customer_state.disqualification_reason"] = "Customer expressed no interest in real estate"
+                elif curr_stage == LeadStage.QUALIFIED.value and state.site_visit_date and state.site_visit_time:
                     lead_updates["customer_state.stage"] = LeadStage.SITE_VISIT_SCHEDULED.value
                     
                     # Store visit object (mocking what visit_agent does)

@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=(".env", "backend/.env", "../.env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -27,7 +27,24 @@ class Settings(BaseSettings):
     estate360_redis_url: str = "redis://localhost:6379/0"
 
     # Qdrant
-    estate360_qdrant_url: str = "http://localhost:6333"
+    estate360_qdrant_url: str = Field(
+        default="http://localhost:6333",
+        validation_alias=AliasChoices(
+            "ESTATE360_QDRANT_URL",
+            "estate360_qdrant_url",
+            "QDRANT_URL",
+            "qdrant_url",
+        ),
+    )
+    estate360_qdrant_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "ESTATE360_QDRANT_API_KEY",
+            "estate360_qdrant_api_key",
+            "QDRANT_API_KEY",
+            "qdrant_api_key",
+        ),
+    )
 
     # Auth
     estate360_jwt_secret: str = "change-me-in-env"
@@ -65,8 +82,8 @@ class Settings(BaseSettings):
     # Free-tier, OpenAI-compatible providers used by the Conversation Brain.
     # `llm_provider` picks which is tried first; the other is the fallback.
     estate360_llm_provider: str = "groq"  # groq | openrouter
-    estate360_groq_api_key: str = ""
-    estate360_groq_model: str = "openai/gpt-oss-120b"
+
+
     estate360_openrouter_api_key: str = ""
     estate360_openrouter_model: str = "nvidia/nemotron-3-super-120b-a12b:free"
     estate360_llm_timeout_seconds: float = 30.0

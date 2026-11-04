@@ -40,6 +40,7 @@ class ConversationContext(BaseModel):
     recent_turns: list[Any] = Field(default_factory=list)
     current_user_utterance: str
     current_goal: str
+    rag_knowledge: str | None = None
     diagnostics: ContextDiagnostics = Field(default_factory=ContextDiagnostics)
 
     def format_system_prompt(self) -> str:
@@ -58,6 +59,13 @@ class ConversationContext(BaseModel):
             f"=== QUESTION STATUS ===\n{self.question_state}",
         ]
 
+        if self.rag_knowledge:
+            sections.append(
+                f"=== RELEVANT PROJECT & INVENTORY KNOWLEDGE (QDRANT VECTOR DB) ===\n"
+                f"{self.rag_knowledge}\n"
+                "- Ground all factual statements about amenities, floor plans, RERA, possession, and pricing strictly in this knowledge."
+            )
+
         if self.conversation_summary:
             sections.append(f"=== CONVERSATION SUMMARY ===\n{self.conversation_summary}")
 
@@ -67,11 +75,13 @@ class ConversationContext(BaseModel):
 
         guidance = (
             "=== INSTRUCTIONS FOR RESPONSE ===\n"
-            "- Never ask for information already marked 'answered' or present in CUSTOMER QUALIFICATION STATE.\n"
-            "- If the user corrected a previous preference (e.g. from 2BHK to 3BHK), the value in CUSTOMER QUALIFICATION STATE is authoritative.\n"
-            "- If there is any contradiction between CONVERSATION SUMMARY and CUSTOMER QUALIFICATION STATE, the values in CUSTOMER QUALIFICATION STATE are absolute ground truth.\n"
-            "- If all core fields are answered, summarize their requirements and transition to property recommendations.\n"
-            "- Acknowledge their message naturally and focus exclusively on the remaining information needed or next steps."
+            "- Speak naturally, concisely, and conversationally in 1-2 spoken sentences (under 35 words). Never use lists, bullet points, or markdown.\n"
+            "- If the user expresses disinterest (e.g. 'not interested', 'stop calling', 'not looking', 'no thanks'): politely say 'Understood, thank you for your time. I will update our records so you won't be contacted again. Have a great day!' and stop.\n"
+            "- If the user just greeted (e.g. 'Hello?', 'Hi'), introduce yourself warmly: 'Hello Sir or Ma'am! This is NEXUS from Estate360. We noticed your interest in Mumbai properties. Are you currently exploring or looking to purchase a home?'\n"
+            "- Never ask for information already present in CUSTOMER QUALIFICATION STATE.\n"
+            "- As soon as the customer mentions their preferred location or configuration, ACTIVELY PRESENT matching projects from RELEVANT PROJECT & INVENTORY KNOWLEDGE (mentioning project name, micro-location, and key highlights) before asking about site visits or brochure.\n"
+            "- Offer them an exclusive site visit tour or offer to email them the detailed project brochure.\n"
+            "- NEVER say 'our site visit agent will call you shortly' and NEVER hang up abruptly."
         )
         sections.append(guidance)
 
@@ -227,6 +237,28 @@ class ContextManager:
         # Layer 6: Current User Utterance
         clean_utterance = current_user_utterance.strip()
 
+        # RAG retrieval from Qdrant Vector DB
+        rag_knowledge = None
+        rag_query = clean_utterance
+        if state.location and state.location.lower() not in clean_utterance.lower():
+            rag_query = f"{clean_utterance} in {state.location}"
+        elif not rag_query or len(rag_query) <= 3:
+            if state.location:
+                rag_query = f"Properties in {state.location}"
+            elif state.configuration:
+                rag_query = f"{state.configuration} homes in Mumbai"
+
+        if rag_query and len(rag_query) >= 3:
+            try:
+                from app.services.knowledge.service import search_knowledge
+                chunks = search_knowledge(rag_query, k=2, score_threshold=0.30)
+                if not chunks and state.location:
+                    chunks = search_knowledge(f"Estate360 {state.location}", k=2, score_threshold=0.30)
+                if chunks:
+                    rag_knowledge = "\n---\n".join(c.get("text", str(c)) for c in chunks)
+            except Exception:
+                pass
+
         # Diagnostics measurement
         summary_len = len(summary) if summary else 0
         state_len = len(customer_facts)
@@ -259,5 +291,6 @@ class ContextManager:
             recent_turns=bounded_turns,
             current_user_utterance=clean_utterance,
             current_goal=state.goal,
+            rag_knowledge=rag_knowledge,
             diagnostics=diagnostics,
         )

@@ -1,22 +1,22 @@
-"""NEXUS Agent CLI Tester
-================================
-Run this script to have a conversation with the NEXUS Qualification Agent
-directly in your terminal — no server, no frontend, no database needed.
+"""NEXUS Agent CLI Tester — supervisor edition.
+===============================================
+Chat with the LangGraph SUPERVISOR in your terminal — no server, no frontend,
+no database needed. Each message you type runs ONE supervisor cycle
+(graph.step_turn): gates → NBA decision → exactly one subagent → governance.
 
 Usage (from the backend/ directory):
-    & ".venv\Scripts\python.exe" agent_sandbox/cli_tester.py
-
-You can optionally pass a lead name:
-    & ".venv\Scripts\python.exe" agent_sandbox/cli_tester.py --name "Rahul Sharma"
+    & ".venv\\Scripts\\python.exe" agent_sandbox/cli_tester.py
+    & ".venv\\Scripts\\python.exe" agent_sandbox/cli_tester.py --name "Rahul Sharma"
+    & ".venv\\Scripts\\python.exe" agent_sandbox/cli_tester.py --stage Qualified
 
 Special commands during the conversation:
-    /quit   — end the session without running the full graph
-    /state  — print the current LangGraph state snapshot
+    /quit   — end the session
+    /state  — print the current supervisor state snapshot
+    /agent  — show the active subagent + last NBA action
     /help   — show available commands
 """
 
 import argparse
-import asyncio
 import json
 import sys
 from pathlib import Path
@@ -24,9 +24,14 @@ from pathlib import Path
 # Allow running from any directory
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from langchain_core.messages import HumanMessage
-
-from agent_sandbox.graph import build_initial_state, qualification_graph
+from agent_sandbox.config import MAX_TURNS
+from agent_sandbox.graph import (
+    build_initial_state,
+    deliver_disclosure,
+    extract_preferences,
+    step_turn,
+    summarize_call,
+)
 
 # ─────────────────────────────────────────────────────────
 # ANSI colours for better readability in the terminal
@@ -36,13 +41,13 @@ BOLD = "\033[1m"
 CYAN = "\033[96m"
 GREEN = "\033[92m"
 YELLOW = "\033[93m"
-RED = "\033[91m"
 DIM = "\033[2m"
 MAGENTA = "\033[95m"
 
 
-def print_nexus(text: str):
-    print(f"\n{CYAN}{BOLD}NEXUS:{RESET} {text}\n")
+def print_nexus(text: str, agent: str = ""):
+    tag = f"[{agent}]" if agent else ""
+    print(f"\n{CYAN}{BOLD}NEXUS{tag}:{RESET} {text}\n")
 
 
 def print_system(text: str):
@@ -50,7 +55,7 @@ def print_system(text: str):
 
 
 def print_state_snapshot(state: dict):
-    print(f"\n{YELLOW}{BOLD}── STATE SNAPSHOT ─────────────────────────────────{RESET}")
+    print(f"\n{YELLOW}{BOLD}── SUPERVISOR STATE ───────────────────────────────{RESET}")
     ignore_keys = {"messages"}
     for k, v in state.items():
         if k not in ignore_keys:
@@ -63,7 +68,10 @@ def print_state_snapshot(state: dict):
 def print_final_report(state: dict):
     print(f"\n{MAGENTA}{BOLD}═══ CALL COMPLETE ══════════════════════════════════{RESET}")
     print(f"  Outcome:          {BOLD}{state.get('outcome', 'unknown')}{RESET}")
-    print(f"  Turns taken:      {state.get('turn_count', 0)}/{10}")
+    print(f"  Turns taken:      {state.get('turn_count', 0)}/{state.get('max_turns', MAX_TURNS)}")
+    print(f"  Active agent:     {state.get('active_agent', '—')}")
+    print(f"  Last NBA action:  {state.get('nba_action', '—')}")
+    print(f"  Governance:       {state.get('governance_decision', '—')}")
     print(f"  Disclosure sent:  {'✓' if state.get('disclosure_delivered') else '✗'}")
     print(f"  Human transfer:   {'✓' if state.get('human_transfer_requested') else '✗'}")
     print(f"\n{BOLD}  Extracted Preferences:{RESET}")
@@ -74,90 +82,52 @@ def print_final_report(state: dict):
     print(f"    Timeline:       {state.get('extracted_timeline') or '—'}")
     objections = state.get("extracted_objections", [])
     print(f"    Objections:     {', '.join(objections) if objections else '—'}")
+    if state.get("property_matches"):
+        print(f"\n{BOLD}  Property tool result:{RESET}")
+        print(f"    {DIM}{state.get('property_matches')}{RESET}")
+    if state.get("followup_draft"):
+        print(f"\n{BOLD}  Follow-up draft:{RESET}")
+        print(f"    {DIM}{state.get('followup_draft')}{RESET}")
     print(f"\n{BOLD}  Memory Summary (for next call):{RESET}")
     summary = state.get("memory_summary") or "Not generated"
     print(f"    {DIM}{summary}{RESET}")
     print(f"{MAGENTA}═══════════════════════════════════════════════════{RESET}\n")
 
 
-async def run_conversation(lead_name: str, lead_stage: str, prior_summary: str | None):
-    """Runs an interactive qualification conversation using LangGraph streaming."""
+def run_conversation(lead_name: str, lead_stage: str, prior_summary: str | None):
+    """Interactive supervisor conversation — one step_turn per buyer message."""
 
     print(f"\n{BOLD}{'═' * 52}{RESET}")
-    print(f"{BOLD}  NEXUS Real Estate CRM — Agent Sandbox Tester{RESET}")
+    print(f"{BOLD}  NEXUS Real Estate CRM — Supervisor Sandbox Tester{RESET}")
     print(f"{BOLD}{'═' * 52}{RESET}")
     print(f"  Lead:   {GREEN}{lead_name}{RESET}")
     print(f"  Stage:  {lead_stage}")
     print(f"  Prior summary: {DIM}{prior_summary or 'None — first interaction'}{RESET}")
-    print(f"\n  {DIM}Type your responses below. Special commands: /quit /state /help{RESET}\n")
+    print(f"\n  {DIM}Type your responses below. Commands: /quit /state /agent /help{RESET}\n")
 
-    # Build initial state
     state = build_initial_state(
         lead_name=lead_name,
         lead_stage=lead_stage,
         prior_memory_summary=prior_summary,
     )
 
-    # ── STEP 1: Run the disclosure node only ──────────────────────────────
+    # Mandatory disclosure first (hard-coded, never LLM).
     print_system("Delivering mandatory AI disclosure...")
-    current_state = state.copy()
+    state.update(deliver_disclosure(state))
+    print_nexus(str(state["messages"][-1].content), agent="supervisor")
 
-    # Stream through the graph turn by turn using a config checkpoint
-    config = {"configurable": {"thread_id": f"sandbox_{lead_name.replace(' ', '_')}"}}
+    # First supervisor question (runs the stage-default subagent).
+    print_system(f"Routing → {state.get('active_agent')} (stage default)")
+    from agent_sandbox.subagents import NODE_FNS
 
-    # We use invoke for each user message to simulate a real-time conversation
-    # The graph loops internally; we break it into human-in-the-loop steps.
-
-    # First, deliver the disclosure (runs until the first qualify_turn output)
-    # We'll simulate this by interrupting after deliver_disclosure.
-
-    # For the sandbox, run the FULL graph at once with simulated user messages.
-    # A more realistic approach would use LangGraph interrupts (checkpointing).
-    # For now we collect user input between turns manually.
-
-    print_system("Starting call... (the agent will open with the disclosure)\n")
-
-    # ── Interactive conversation loop ────────────────────────────────────────
-    # We manually manage turns: agent speaks first (disclosure + first question),
-    # then alternate with user input.
-
-    # Use the streaming interface to get per-node updates
-    conversation_messages = []
-    final_state = state.copy()
-    call_ended = False
-
-    # Kick off with disclosure only by running to first AI turn
-    from langchain_core.messages import AIMessage
-    from agent_sandbox.graph import (
-        deliver_disclosure,
-        qualify_turn,
-        check_state,
-        route_after_check,
-        handle_human_transfer,
-        graceful_conclude,
-        extract_preferences,
-        summarize_call,
-        _format_conversation,
+    first = NODE_FNS.get(state.get("active_agent", "qualification"), NODE_FNS["qualification"])(
+        state
     )
-    from agent_sandbox.prompts import build_system_prompt
-    from agent_sandbox.llm import get_llm
+    state.update(first)
+    print_nexus(str(first["messages"][-1].content), agent=state.get("active_agent", ""))
 
-    # Manual step-through for interactive I/O
-    # Node: deliver_disclosure
-    result = deliver_disclosure(final_state)
-    final_state.update(result)
-    for msg in result.get("messages", []):
-        print_nexus(msg.content)
-
-    # Node: qualify_turn (first question)
-    result = qualify_turn(final_state)
-    final_state.update(result)
-    for msg in result.get("messages", []):
-        print_nexus(msg.content)
-
-    # Conversation loop
+    call_ended = False
     while not call_ended:
-        # Get user input
         try:
             user_input = input(f"{GREEN}{BOLD}You:{RESET} ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -166,102 +136,76 @@ async def run_conversation(lead_name: str, lead_stage: str, prior_summary: str |
 
         if not user_input:
             continue
-
-        # Handle special commands
         if user_input.lower() == "/quit":
             print_system("Session ended by user.")
             break
         elif user_input.lower() == "/state":
-            print_state_snapshot(final_state)
+            print_state_snapshot(state)
+            continue
+        elif user_input.lower() == "/agent":
+            print_system(
+                f"active_agent={state.get('active_agent')} "
+                f"nba_action={state.get('nba_action')} "
+                f"governance={state.get('governance_decision')}"
+            )
             continue
         elif user_input.lower() == "/help":
             print(f"\n  {BOLD}Commands:{RESET}")
             print("    /quit   — end the session")
-            print("    /state  — show current agent state")
+            print("    /state  — show current supervisor state")
+            print("    /agent  — show active subagent + NBA action")
             print("    /help   — show this help\n")
             continue
 
-        # Add user message to state
-        human_msg = HumanMessage(content=user_input)
-        final_state["messages"] = final_state.get("messages", []) + [human_msg]
+        # One supervisor cycle per buyer message.
+        try:
+            reply, call_ended = step_turn(state, user_input)
+        except Exception as e:
+            # LLM down (no key / no network): fail cleanly, keep state intact.
+            print_system(f"Supervisor turn failed ({type(e).__name__}): {e}")
+            print_system("Tip: set ESTATE360_GROQ_API_KEY in backend/.env")
+            continue
 
-        # Node: check_state (classifies the user message)
-        result = check_state(final_state)
-        final_state.update(result)
-
-        # Routing decision
-        next_node = route_after_check(final_state)
-        print_system(f"Routing → {next_node}")
-
-        if next_node == "handle_human_transfer":
-            result = handle_human_transfer(final_state)
-            final_state.update(result)
-            for msg in result.get("messages", []):
-                print_nexus(msg.content)
-            call_ended = True
-
-        elif next_node == "graceful_conclude":
-            result = graceful_conclude(final_state)
-            final_state.update(result)
-            for msg in result.get("messages", []):
-                print_nexus(msg.content)
-            # Still extract what we have
-            result = extract_preferences(final_state)
-            final_state.update(result)
-            call_ended = True
-
-        elif next_node == "extract_preferences":
-            print_system("All key fields captured — extracting preferences...")
-            result = extract_preferences(final_state)
-            final_state.update(result)
-
-            # Let agent present a summary to the buyer before ending
-            close_msg = (
-                f"Wonderful! Based on our conversation, I've noted your requirements. "
-                f"Our team will match these with the best available properties and get "
-                f"back to you shortly. Thank you, {lead_name}!"
+        # Surface STOP as what it is (consent revoked), transfers as transfers.
+        if state.get("stop_requested"):
+            print_system("Routing → escalation (opt-out: no further agent turns)")
+        elif state.get("human_transfer_requested"):
+            print_system("Routing → escalation (FR-GOV-006)")
+        else:
+            print_system(
+                f"Routing → {state.get('active_agent')} (nba={state.get('nba_action')})"
             )
-            from langchain_core.messages import AIMessage as AI
-            final_state["messages"] = final_state.get("messages", []) + [AI(content=close_msg)]
-            print_nexus(close_msg)
-            call_ended = True
+        print_nexus(reply, agent=state.get("active_agent", ""))
 
-        elif next_node == "qualify_turn":
-            # Continue the conversation
-            result = qualify_turn(final_state)
-            final_state.update(result)
-            for msg in result.get("messages", []):
-                print_nexus(msg.content)
+    # Post-call: extract + summarise (§6) unless the call already ended dirty.
+    if state.get("outcome"):
+        print_system("Call already concluded by the supervisor.")
+    else:
+        print_system("Extracting preferences...")
+        try:
+            state.update(extract_preferences(state))
+        except Exception as e:
+            print_system(f"Extraction skipped ({type(e).__name__})")
 
-            # Check if max turns reached after this turn
-            if final_state["turn_count"] >= 10:
-                print_system("Max turns reached — concluding gracefully.")
-                result = graceful_conclude(final_state)
-                final_state.update(result)
-                for msg in result.get("messages", []):
-                    print_nexus(msg.content)
-                result = extract_preferences(final_state)
-                final_state.update(result)
-                call_ended = True
-
-    # ── Post-call: generate memory summary ──────────────────────────────────
-    if final_state.get("outcome"):
+    if not state.get("memory_summary"):
         print_system("Generating memory summary...")
-        result = summarize_call(final_state)
-        final_state.update(result)
+        try:
+            state.update(summarize_call(state))
+        except Exception as e:
+            print_system(f"Summary skipped ({type(e).__name__})")
 
-    # Print final report
-    print_final_report(final_state)
+    if not state.get("outcome"):
+        state["outcome"] = "graceful_exit"
+    print_final_report(state)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="NEXUS Agent CLI Tester")
+    parser = argparse.ArgumentParser(description="NEXUS Supervisor CLI Tester")
     parser.add_argument("--name", default="Test Lead", help="Lead name (default: 'Test Lead')")
     parser.add_argument(
         "--stage",
         default="New",
-        choices=["New", "AttemptedContact", "Connected"],
-        help="Lead stage",
+        help="Lead stage (e.g. New, Qualified, 'Site Visit Completed')",
     )
     parser.add_argument(
         "--prior-summary",
@@ -269,12 +213,11 @@ def main():
         help="Prior memory summary (simulates a returning lead)",
     )
     args = parser.parse_args()
-
-    asyncio.run(run_conversation(
+    run_conversation(
         lead_name=args.name,
         lead_stage=args.stage,
         prior_summary=args.prior_summary,
-    ))
+    )
 
 
 if __name__ == "__main__":

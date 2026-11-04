@@ -614,6 +614,33 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                     next_target, session_state.conversation_state.turn_count
                 )
 
+            # Collateral Dispatch (Instant Brochure via Brevo Email)
+            t_low = transcript.lower()
+            if any(k in t_low for k in ("brochure", "send me details", "mail me", "email me", "send pdf", "share on mail", "share on email")):
+                target_email = None
+                if session_state.lead_id:
+                    try:
+                        from bson import ObjectId
+                        from app.db.mongo import get_db as _db
+                        ldoc = await _db().leads.find_one({"_id": ObjectId(session_state.lead_id)})
+                        if ldoc and ldoc.get("email"):
+                            target_email = ldoc.get("email")
+                    except Exception:
+                        pass
+                if not target_email:
+                    target_email = getattr(settings, "estate360_smtp_from", "") or "estate360.connect@gmail.com"
+
+                from app.services.channels.collateral import send_brochure_collateral
+                session_state.track_background_task(
+                    asyncio.create_task(
+                        send_brochure_collateral(
+                            to_email=target_email,
+                            lead_name="Valued Customer",
+                            project_name="Estate360 Grandeur Thane",
+                        )
+                    )
+                )
+
             # Phase 4: Context Manager builds structured, bounded conversation context
             conv_context = context_manager.build_context(
                 state=session_state.conversation_state,
