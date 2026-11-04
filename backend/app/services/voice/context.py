@@ -11,8 +11,9 @@ from app.services.voice.state import (
     CORE_QUALIFICATION_SLOTS,
     ConversationState,
     QualificationSlot,
+    get_exhausted_slots,
     get_missing_slots,
-    get_next_question_target,
+    question_target_for_prompt,
 )
 
 
@@ -97,7 +98,10 @@ class ConversationContext(BaseModel):
                 "- Speak naturally, concisely, and conversationally in 1-2 spoken sentences (under 35 words). Never use lists, bullet points, or markdown.\n"
                 "- If the user expresses disinterest (e.g. 'not interested', 'stop calling', 'not looking', 'no thanks'): politely say 'Understood, thank you for your time. I will update our records so you won't be contacted again. Have a great day!' and stop.\n"
                 "- If the user just greeted (e.g. 'Hello?', 'Hi'), introduce yourself warmly: 'Hello Sir or Ma'am! This is NEXUS from Estate360. We noticed your interest in Mumbai properties. Are you currently exploring or looking to purchase a home?'\n"
-                "- Never ask for information already present in CUSTOMER QUALIFICATION STATE.\n"
+                "- Never ask for information already present in AUTHORITATIVE CUSTOMER QUALIFICATION STATE.\n"
+                "- Acknowledge what the caller just said in a few words, repeating the value you understood (for example 'Around 1.5 crore, got it.'), then ask ONLY the first item under 'Still needed'.\n"
+                "- A restatement or correction of something already known is an ANSWER: acknowledge it and move on. Never ask the same question twice in a row, and never ask about a slot marked answered.\n"
+                "- Short or garbled replies ('two c r', 'two b h k', 'the first', 'about 1.5') answer the question you last asked; trust the state above for what was understood. If you truly cannot tell, ask once more in different words with an example.\n"
                 "- As soon as the customer mentions their preferred location or configuration, briefly highlight our matching projects from inventory.\n"
                 "- Before ending the call, say the following EXACTLY ONCE (and ONLY ONCE): 'I have shared the matching properties according to your needs on your email, and our site visit scheduling agent will call you back shortly to help you choose your preferred home and schedule your tour. Have a wonderful day!' then end politely."
             )
@@ -231,9 +235,24 @@ class ContextManager:
             status_str = "answered" if ledger.is_answered(slot) else "unanswered"
             status_lines.append(f"- {slot.capitalize()}: {status_str}")
 
-        next_target = get_next_question_target(state)
-        target_str = next_target if next_target else "none (all core qualification information collected)"
-        status_lines.append(f"Current Target: {target_str}")
+        next_target = question_target_for_prompt(state)
+        missing = get_missing_slots(state)
+        if next_target:
+            status_lines.append(f"Current Target: {next_target}")
+        elif missing:
+            # Not 'all collected': these were asked several times without an answer. Say so, so the model
+            # neither claims they are known nor asks a fourth time.
+            status_lines.append(
+                f"Current Target: none - no answer yet for {', '.join(missing)} after several tries. Do NOT ask about them again; a person will follow up."
+            )
+        else:
+            status_lines.append("Current Target: none (all core qualification information collected)")
+        still_needed = [slot for slot in missing if slot not in get_exhausted_slots(state)]
+        if still_needed:
+            status_lines.append(f"Still needed, in order (ask ONLY the first): {', '.join(still_needed)}")
+        last_said = (state.last_assistant_response or "").strip()
+        if last_said:
+            status_lines.append(f'You last said: "{last_said[:220]}"')
         question_state = "\n".join(status_lines)
 
         # Layer 4: Conversation Summary

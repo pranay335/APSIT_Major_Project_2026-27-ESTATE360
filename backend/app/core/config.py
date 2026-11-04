@@ -173,6 +173,9 @@ class Settings(BaseSettings):
     # lazy imports and the first connection to the language model. Costs one tiny LLM request per start.
     estate360_voice_warmup: bool = True
     estate360_deepgram_language: str = "en-IN"
+    # Ask Deepgram to favour place names, project names and units (crore, lakh, BHK) so "Thane" is not heard as
+    # "Tani". Uses the Nova-2 `keywords` parameter; switch off if a model change makes Deepgram reject it.
+    estate360_deepgram_keywords_enabled: bool = True
     estate360_deepgram_model: str = Field(
         default="nova-2",
         validation_alias=AliasChoices(

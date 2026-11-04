@@ -25,10 +25,9 @@ from app.services.voice.intelligence import (
 )
 from app.services.voice.state import (
     ConversationState,
-    apply_state_patch,
-    extract_slots_from_text,
+    advance_question_target,
     get_missing_slots,
-    get_next_question_target,
+    ingest_user_utterance,
 )
 
 
@@ -62,20 +61,15 @@ class QualificationAgent:
         state = request.conversation_state or ConversationState(
             session_id=request.session_id or request.call_id or "default"
         )
-        state.last_user_utterance = request.user_utterance
-
-        # Step 1: Authoritative deterministic slot extraction (Phase 3)
-        patch = extract_slots_from_text(request.user_utterance)
-        apply_state_patch(state, patch)
+        # Step 1: Authoritative deterministic slot extraction (Phase 3). The voice handler has normally done
+        # this already for the turn; ingesting again is then a no-op instead of a second ledger entry.
+        ingest_user_utterance(state, request.user_utterance)
 
         # Step 2: Determine missing slots and next target
         missing = get_missing_slots(state)
         is_complete = (len(missing) == 0)
 
-        next_target = get_next_question_target(state)
-        state.current_question = next_target
-        if next_target:
-            state.question_ledger.record_question_asked(next_target, state.turn_count)
+        next_target = advance_question_target(state)
 
         # Step 3: Structured Context assembly (Phase 4)
         if request.conversation_context:

@@ -8,6 +8,15 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.services.lead.schemas import LeadStage
+from app.services.voice.vocabulary import (
+    fuzzy_location,
+    hinglish_to_digits,
+    infer_asked_slot,
+    match_location_alias,
+    normalise_units,
+    pick_bhk_by_ordinal,
+    strip_fillers,
+)
 
 
 class QualificationSlot(str, Enum):
@@ -112,6 +121,10 @@ class ConversationState(BaseModel):
     opt_out: bool = False
     # Phase 15 - Closing line deduplication guard
     brochure_dispatched: bool = False
+    # Per-turn idempotency: the same caller turn must update slots and the ask-ledger once, however many layers
+    # (voice handler, agent, CLI) ask for it.
+    ingested_turn_key: str | None = None
+    question_turn_key: str | None = None
 
     def invalidate_for_requirement_change(self) -> None:
         """Controlled invalidation when customer changes requirements during later conversation stages.
@@ -184,6 +197,7 @@ _KNOWN_LOCATIONS = sorted([
     "Mahalaxmi", "Prabhadevi", "Parel", "Byculla", "South Mumbai", "Central Mumbai"
 ], key=len, reverse=True)
 
+KNOWN_LOCATIONS = _KNOWN_LOCATIONS  # public name, for the speech-to-text keyword list
 
 
 MAX_ASKS_PER_SLOT = 3
@@ -223,13 +237,15 @@ def _word_number_to_digits(match: re.Match) -> str:
 
 
 def normalize_spoken_numbers(text: str) -> str:
-    """Speech-to-text gives 'three crore', 'one point two crore', 'six core' (sic) rather than '3 crore'.
+    """Speech-to-text gives 'three crore', 'one point two crore', 'six core' (sic), 'two c r', 'two b h k', 'do crore'
+    rather than '3 crore' / '2 BHK'.
 
-    Rewrites number words as digits and a mis-heard 'core' after a number as 'crore' so the regex
-    slot extractors below work on spoken input."""
+    Rewrites number words (English and Hinglish) as digits and mis-heard or spelled-out units as crore / BHK so the
+    regex slot extractors below work on spoken input. The unit tables live in vocabulary.py."""
+    text = hinglish_to_digits(text)
     text = _WORD_NUMBER.sub(_word_number_to_digits, text)
     text = re.sub(r"(\d+)\s+and\s+a\s+half\b", lambda m: f"{m.group(1)}.5", text, flags=re.IGNORECASE)
-    return re.sub(r"(\d+(?:\.\d+)?)\s*cores?\b", r"\1 crore", text, flags=re.IGNORECASE)
+    return normalise_units(text)
 
 
 def _extract_budget(raw_text: str) -> dict[str, Any]:
@@ -265,17 +281,22 @@ def _extract_budget(raw_text: str) -> dict[str, Any]:
     return patch
 
 
-def extract_slots_from_text(text: str) -> dict[str, Any]:
+def extract_slots_from_text(
+    text: str, pending: str | None = None, previous_assistant: str | None = None,
+) -> dict[str, Any]:
     """Fast, deterministic slot extraction from user utterances.
 
     Extracts configuration, budget (min/max), location, and timeline without blocking
     on an external LLM request. Avoids hardcoding vague/uncertain expressions as hard constraints.
+
+    `pending` is the slot the agent asked about last turn and `previous_assistant` what it said: a bare "1.5",
+    "two" or "the first" is the answer to that question, and is read as such.
     """
     patch: dict[str, Any] = {}
     if not text:
         return patch
 
-    raw_text = normalize_spoken_numbers(text.strip())
+    raw_text = strip_fillers(normalize_spoken_numbers(text.strip()))
 
     # 0. Disinterest and Opt-out Detection
     if re.search(r"\b(stop calling|don'?t call|do not call|remove my number|delete my number|unsubscribe|leave me alone)\b", raw_text, re.IGNORECASE):
@@ -287,7 +308,7 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
         return patch
 
     # 1. Configuration (e.g. 1BHK, 2 BHK, 3 bedroom, Studio, Villa, Penthouse)
-    bhk_match = re.search(r'\b([1-5])\s*(?:bhk|b\.h\.k|bedroom|bed)\b', raw_text, re.IGNORECASE)
+    bhk_match = re.search(r'(?<![\d.])\b([1-5])\s*(?:bhk|b\.h\.k|bedroom|bed)\b', raw_text, re.IGNORECASE)
     if bhk_match:
         patch["configuration"] = f"{bhk_match.group(1)}BHK"
     elif re.search(r'\bstudio\b', raw_text, re.IGNORECASE):
@@ -303,6 +324,14 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
         if re.search(pattern, raw_text, re.IGNORECASE):
             patch["location"] = loc
             break
+    if "location" not in patch:
+        alias = match_location_alias(raw_text)
+        if alias:
+            patch["location"] = alias
+    if "location" not in patch:
+        near = fuzzy_location(raw_text, _KNOWN_LOCATIONS, pending_location=(pending == "location"))
+        if near:
+            patch["location"] = near
     if "location" not in patch:
         loc_prep_match = re.search(r'\b(?:in|at|near|around)\s+([A-Z][a-zA-Z]+)\b', raw_text)
         if loc_prep_match:
@@ -375,13 +404,28 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
         patch["timeline"] = "just exploring"
     elif re.search(r'\b(?:within\s+(?:a|1)\s+year|next\s+year)\b', raw_text, re.IGNORECASE):
         patch["timeline"] = "within 1 year"
+    elif re.search(r'\bcouple of months\b', raw_text, re.IGNORECASE):
+        patch["timeline"] = "within 2 months"
+    elif bare_months := re.search(r'(?<![\d.])\b(\d{1,2})\s+months?\b', raw_text, re.IGNORECASE):
+        patch["timeline"] = f"within {bare_months.group(1)} months"
+    elif re.search(r'\bthis year\b', raw_text, re.IGNORECASE):
+        patch["timeline"] = "within 1 year"
+    elif by_month := re.search(
+        r'\bby\s+(january|february|march|april|may|june|july|august|september|october|november|december)\b',
+        raw_text, re.IGNORECASE,
+    ):
+        patch["timeline"] = f"by {by_month.group(1).capitalize()}"
 
     # 5. Site Visit Date/Time
     day_match = re.search(r'\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|this weekend|next weekend|weekend)\b', raw_text, re.IGNORECASE)
     if day_match:
         patch["site_visit_date"] = day_match.group(1).capitalize()
     
-    time_match = re.search(r'\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?|morning|afternoon|evening)\b', raw_text, re.IGNORECASE)
+    # A bare digit is NOT a time ("1.5 crore", "2 BHK", "6 months" used to set site_visit_time and mark the visit
+    # booked): it needs am/pm, a colon, or "at N" next to a day word.
+    time_match = re.search(r'\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2}|morning|afternoon|evening)\b', raw_text, re.IGNORECASE)
+    if not time_match and day_match:
+        time_match = re.search(r'\bat\s+(\d{1,2})\b(?![\d.]|\s*(?:crore|lakh|months?|years?|bhk))', raw_text, re.IGNORECASE)
     if time_match and any(c.isdigit() for c in time_match.group(1)):
         patch["site_visit_time"] = time_match.group(1).upper()
     elif time_match and time_match.group(1).lower() in ("morning", "afternoon", "evening"):
@@ -399,7 +443,43 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
     elif re.search(r'\b(?:prime vista|andheri)\b', raw_text, re.IGNORECASE):
         patch["selected_property_id"] = "Estate360 Prime Vista"
 
+    if pending:
+        _answer_pending_slot(patch, raw_text, pending, previous_assistant)
+
     return patch
+
+
+_BARE_NUMBER = re.compile(
+    r"\W*(?:(?:it'?s|its|it is|about|around|approximately|roughly|the|option)\s+)*(\d+(?:\.\d+)?)\W*", re.IGNORECASE
+)
+
+
+def _answer_pending_slot(patch: dict[str, Any], raw_text: str, pending: str, previous_assistant: str | None) -> None:
+    """Read a short reply as the answer to the question just asked: a bare number, or 'the first one'.
+
+    Only fills a slot the normal patterns left empty, so an explicit '2 crore' always wins."""
+    bare = _BARE_NUMBER.fullmatch(raw_text.strip())
+    value = float(bare.group(1)) if bare else None
+
+    if pending == QualificationSlot.BUDGET.value and "budget_min" not in patch and "budget_max" not in patch:
+        if value is not None:
+            # Home prices here are quoted in crore, and in lakh below that: 1.5 -> 1.5 crore, 80 -> 80 lakh.
+            if value < 20:
+                patch["budget_max"] = value * 1e7
+            elif value < 1000:
+                patch["budget_max"] = value * 1e5
+            elif value >= 100000:
+                patch["budget_max"] = value
+    elif pending == QualificationSlot.CONFIGURATION.value and "configuration" not in patch:
+        if value is not None and value == int(value) and 1 <= value <= 5:
+            patch["configuration"] = f"{int(value)}BHK"
+        else:
+            picked = pick_bhk_by_ordinal(raw_text, previous_assistant)
+            if picked:
+                patch["configuration"] = picked
+    elif pending == QualificationSlot.TIMELINE.value and "timeline" not in patch:
+        if value is not None and value == int(value) and 1 <= value <= 36:
+            patch["timeline"] = f"within {int(value)} months"
 
 
 def apply_state_patch(state: ConversationState, patch: dict[str, Any]) -> ConversationState:
@@ -432,6 +512,8 @@ def apply_state_patch(state: ConversationState, patch: dict[str, Any]) -> Conver
     if budget_updated or (state.budget_min is not None or state.budget_max is not None):
         if budget_updated:
             state.question_ledger.record_answer_received(QualificationSlot.BUDGET.value, state.turn_count)
+    if state.budget_min is not None and state.budget_max is not None and state.budget_min > state.budget_max:
+        state.budget_min = None  # the newer figure wins; a floor above the ceiling is a stale leftover
 
     if patch.get("timeline") is not None:
         state.timeline = patch["timeline"]
@@ -541,6 +623,70 @@ def get_next_question_target(state: ConversationState, ledger: QuestionLedger | 
         return slot
 
     return None
+
+
+def get_exhausted_slots(state: ConversationState) -> list[str]:
+    """Slots still missing that the agent has asked about MAX_ASKS_PER_SLOT times and is moving on from."""
+    return [
+        slot for slot in get_missing_slots(state)
+        if state.question_ledger.get_status(slot).attempts >= MAX_ASKS_PER_SLOT
+    ]
+
+
+def _turn_key(state: ConversationState, utterance: str | None) -> str:
+    return f"{state.turn_count}|{(utterance or '').strip()}"
+
+
+def ingest_user_utterance(state: ConversationState, utterance: str, *, extract: bool = True) -> dict[str, Any]:
+    """Read the caller's words into the state, once per turn. Returns the patch that was applied.
+
+    The voice handler, the qualification agent and the CLI all used to run their own copy of
+    extract -> patch -> ask-ledger for every turn, so each turn was counted twice and slots hit the ask cap in
+    two turns. Calling this again for the same turn is a no-op. `extract=False` is for scripted calls (a property
+    call) where what the lead says must not rewrite their stored preferences.
+    The reply is read against the question asked last turn (`current_question`) and what the agent said.
+    """
+    state.last_user_utterance = utterance
+    key = _turn_key(state, utterance)
+    if state.ingested_turn_key == key:
+        return {}
+    state.ingested_turn_key = key
+    # What the agent actually asked last turn: read from its words, else what the plan said it would ask.
+    # The ledger counts THAT. Counting the planned slot charged asks that never happened (the agent asked about
+    # area and budget while the plan said configuration), so a slot hit the cap before it was ever asked.
+    asked = infer_asked_slot(state.last_assistant_response) or state.current_question
+    if asked and (state.last_assistant_response or state.turn_count):
+        state.question_ledger.record_question_asked(asked, state.turn_count)
+    if not extract:
+        return {}
+    pending = asked
+    patch = extract_slots_from_text(utterance, pending=pending, previous_assistant=state.last_assistant_response)
+    apply_state_patch(state, patch)
+    return patch
+
+
+def question_target_for_prompt(state: ConversationState) -> str | None:
+    """The target to put in the prompt: the one this turn already chose, else a fresh pick.
+
+    Recomputing after `advance_question_target` recorded the ask is off by one (the slot can hit the cap just
+    by being asked) and used to make the prompt claim nothing was left to ask."""
+    if state.question_turn_key == _turn_key(state, state.last_user_utterance):
+        return state.current_question
+    return get_next_question_target(state)
+
+
+def advance_question_target(state: ConversationState) -> str | None:
+    """Pick what the agent should ask next, once per turn. Does not count an ask: asks are counted from what
+    the agent actually said (see `ingest_user_utterance`), not from this plan.
+
+    Safe to call from several layers: the second call for the same turn returns the same target."""
+    key = _turn_key(state, state.last_user_utterance)
+    if state.question_turn_key == key:
+        return state.current_question
+    state.question_turn_key = key
+    target = get_next_question_target(state)
+    state.current_question = target
+    return target
 
 
 def build_state_context_prompt(state: ConversationState) -> str:

@@ -51,13 +51,14 @@ from app.services.voice.security import (
     webhook_rate_limiter,
 )
 from app.services.lead.schemas import LeadStage
+from app.services.voice.vocabulary import stt_keywords_query
 from app.services.voice.state import (
+    KNOWN_LOCATIONS,
     ConversationState,
-    apply_state_patch,
+    advance_question_target,
     build_state_context_prompt,
-    extract_slots_from_text,
     get_missing_slots,
-    get_next_question_target,
+    ingest_user_utterance,
 )
 
 router = APIRouter()
@@ -79,6 +80,8 @@ DG_STT_URL = (
     f"&model={settings.estate360_deepgram_model}"
     f"&language={settings.estate360_deepgram_language}"
 )
+if settings.estate360_deepgram_keywords_enabled:
+    DG_STT_URL += stt_keywords_query(KNOWN_LOCATIONS)
 
 DG_TTS_URL = (
     "https://api.deepgram.com/v1/speak"
@@ -429,7 +432,7 @@ def _tts_client() -> httpx.AsyncClient:
     loop (tests, a reload) gets its own."""
     global _tts_http
     loop = asyncio.get_running_loop()
-    if _tts_http is None or _tts_http[0] is not loop or _tts_http[1].is_closed:
+    if _tts_http is None or _tts_http[0] is not loop or getattr(_tts_http[1], "is_closed", False):
         _tts_http = (loop, httpx.AsyncClient(
             timeout=8.0, limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60.0),
         ))
@@ -631,11 +634,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
         try:
             # Phase 3: Application-managed conversation state & slot tracking
-            session_state.conversation_state.last_user_utterance = transcript
             # (A property call is a scripted pick-and-book: prices or numbers the lead mentions must not overwrite
             # their stored budget and preferences, so nothing is mined from it.)
-            patch = extract_slots_from_text(transcript) if property_holder[0] is None else {}
-            apply_state_patch(session_state.conversation_state, patch)
+            ingest_user_utterance(session_state.conversation_state, transcript, extract=property_holder[0] is None)
 
             # Phase 14: Check for requirement changes during active conversation
             from app.services.voice.state import detect_requirement_change
@@ -643,13 +644,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                 session_state.conversation_state.invalidate_for_requirement_change()
                 operational_metrics.record_requirement_change()
 
-            # Determine next target & record in ledger if slot is targeted
-            next_target = get_next_question_target(session_state.conversation_state)
-            session_state.conversation_state.current_question = next_target
-            if next_target:
-                session_state.conversation_state.question_ledger.record_question_asked(
-                    next_target, session_state.conversation_state.turn_count
-                )
+            # Determine next target & record in ledger if slot is targeted (once per turn, however many
+            # layers ask - the agent below calls the same function and gets the same answer)
+            next_target = advance_question_target(session_state.conversation_state)
 
             # Collateral Dispatch (Instant Brochure via Brevo Email)
             t_low = transcript.lower()
