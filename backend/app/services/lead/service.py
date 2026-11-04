@@ -1,6 +1,7 @@
 """Lead Service business logic — Database_Design_V1.md §4.2-4.3,
 SRS FR-LEAD-001 through FR-LEAD-005.
 """
+import re
 from datetime import datetime, timezone
 
 from bson import ObjectId
@@ -50,6 +51,14 @@ class InvalidCampaignError(ValueError):
     """Raised when campaign_id does not reference an existing Child Campaign
     — FR-CAM-003: Lead/Pre-Lead creation must fail validation, not silently
     accept an unattributed source."""
+
+
+class ContactConflictError(ValueError):
+    """The corrected phone or email already belongs to another lead (named in the message)."""
+
+
+class InvalidContactError(ValueError):
+    """A corrected value is not a usable name, email or phone number."""
 
 
 class LeadNotFoundError(ValueError):
@@ -290,6 +299,57 @@ async def update_preferences(db: AsyncIOMotorDatabase, lead_id: str, payload: Pr
     await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": updates})
     updated = await get_lead(db, lead_id)
     return to_out(updated)
+
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+async def update_contact(
+    db: AsyncIOMotorDatabase, lead_id: str, *, name: str | None = None, email: str | None = None,
+    phone: str | None = None, actor: str = "Manual",
+) -> tuple[LeadOut, dict]:
+    """Correct a lead's name, email or phone. A wrong email or phone silently blocks the shortlist, quotation and
+    calls, and nothing else could fix it. Returns the lead and what changed ({field: [old, new]}).
+
+    A phone or email already on ANOTHER lead is refused (that would make two leads one person) and the other lead is
+    named. The change is written to the lead's history, so it can be audited."""
+    doc = await get_lead(db, lead_id)
+    if not doc:
+        raise LeadNotFoundError(f"Lead {lead_id!r} does not exist")
+
+    new: dict = {}
+    if name is not None:
+        if not name.strip():
+            raise InvalidContactError("The name can't be empty.")
+        new["name"] = name.strip()
+    if email is not None:
+        if not _EMAIL.match(email.strip()):
+            raise InvalidContactError("That doesn't look like an email address.")
+        new["email"] = email.strip()
+    if phone is not None:
+        digits = re.sub(r"\D", "", phone)
+        if len(digits) < 10:
+            raise InvalidContactError("A phone number needs at least 10 digits.")
+        new["phone"] = normalize_phone(phone)
+
+    changes = {k: [doc.get(k), v] for k, v in new.items() if doc.get(k) != v}
+    if not changes:
+        return to_out(doc), {}
+
+    for field, label in (("phone", "phone number"), ("email", "email")):
+        if field in changes:
+            other = await db.leads.find_one({"_id": {"$ne": doc["_id"]}, field: changes[field][1]})
+            if other:
+                raise ContactConflictError(f"That {label} already belongs to another lead ({other.get('name', 'unnamed')}).")
+
+    now = datetime.now(timezone.utc)
+    await db.leads.update_one({"_id": doc["_id"]}, {"$set": {**{k: v[1] for k, v in changes.items()}, "updated_at": now}})
+    stage = doc["customer_state"]["stage"]
+    summary = "; ".join(f"{k}: {old or '-'} -> {new_}" for k, (old, new_) in changes.items())
+    await db.lead_stage_events.insert_one(
+        {"lead_id": doc["_id"], "from_stage": stage, "to_stage": stage, "reason": f"Contact corrected ({summary})", "actor": actor, "at": now}
+    )
+    return to_out(await get_lead(db, lead_id)), changes
 
 
 async def list_pre_leads(db: AsyncIOMotorDatabase, lead_id: str) -> list[dict]:

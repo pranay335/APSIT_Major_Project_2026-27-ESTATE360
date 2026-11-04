@@ -56,6 +56,8 @@ import SiteVisitPanel from "../components/lead/SiteVisitPanel";
 import PropertyCallNote from "../components/lead/PropertyCallNote";
 import SelectedPropertyPanel from "../components/lead/SelectedPropertyPanel";
 import JourneyTracker from "../components/lead/JourneyTracker";
+import FixItPanel from "../components/lead/FixItPanel";
+import EditContactDialog from "../components/lead/EditContactDialog";
 import PdfPreview from "../components/ui/PdfPreview";
 import BookingAgentPanel from "../components/lead/BookingAgentPanel";
 import DecisionBadge from "../components/DecisionBadge";
@@ -153,10 +155,15 @@ export default function LeadDetail() {
   }
 
   // Asked with the app's own dialog (not window.confirm, which embedded browsers can block without a word).
-  const [pendingDanger, setPendingDanger] = useState(null); // "erase" | "delete"
+  const [pendingDanger, setPendingDanger] = useState(null); // "erase" | "delete" | "qualify" | "book" | "call"
+  const [contactOpen, setContactOpen] = useState(false); // the "fix contact details" dialog
   const [dangerBusy, setDangerBusy] = useState(false);
 
   async function runDanger() {
+    if (pendingDanger === "call") {
+      setPendingDanger(null);
+      return handleCallAgain();
+    }
     if (pendingDanger === "qualify" || pendingDanger === "book") {
       const kind = pendingDanger;
       setPendingDanger(null);
@@ -697,11 +704,16 @@ export default function LeadDetail() {
                 <span className="flex items-center gap-1.5 tabular-nums">
                   <Phone size={13} /> {lead.phone}
                 </span>
-                {lead.email && (
+                {lead.email ? (
                   <span className="flex items-center gap-1.5 truncate">
                     <Mail size={13} /> {lead.email}
                   </span>
+                ) : (
+                  <span className="pill-warning" title="Nothing can be emailed to this lead until an address is added">No email</span>
                 )}
+                <button type="button" onClick={() => setContactOpen(true)} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+                  <Pencil size={12} /> Fix contact
+                </button>
                 <span className="flex items-center gap-1.5">
                   <CalendarDays size={13} /> Created {formatRelativeTime(lead.created_at)}
                 </span>
@@ -711,8 +723,8 @@ export default function LeadDetail() {
               )}
             </div>
           </div>
-          <div className="flex items-center gap-4 lg:gap-6 shrink-0">
-            <button onClick={handleCallAgain} disabled={calling} className="btn-primary gap-1.5 py-1.5 px-3 disabled:opacity-60">
+          <div className="flex flex-wrap items-center gap-4 lg:gap-6 shrink-0">
+            <button onClick={() => setPendingDanger("call")} disabled={calling} aria-label="Call again" className="btn-primary gap-1.5 py-1.5 px-3 disabled:opacity-60">
               <Phone size={14} /> <span className="hidden sm:inline">{calling ? "Calling…" : "Call again"}</span>
             </button>
             <div className="relative">
@@ -772,6 +784,19 @@ export default function LeadDetail() {
         />
       </motion.section>
 
+      <FixItPanel
+        leadId={leadId}
+        refreshKey={`${stage}|${deal?.stage}|${deal?.confirmed_unit_id}|${lead.updated_at}|${followUpKey}|${aiReloadKey}`}
+        onOpenContact={() => setContactOpen(true)}
+        onChanged={async () => {
+          setLead(await getLead(leadId));
+          reloadDeal();
+          reloadAuditLog();
+          setFollowUpKey((k) => k + 1);
+          setAiReloadKey((k) => k + 1);
+        }}
+      />
+
       <Panel
         id="journey" icon={RouteIcon} title="Buying journey"
         subtitle="Shortlist email → the home they choose → confirmation call → quotation → site visit"
@@ -785,7 +810,15 @@ export default function LeadDetail() {
 
       <div className="grid lg:grid-cols-3 gap-5 items-start">
         <div className="lg:col-span-2 space-y-5">
-          <Panel id="score-breakdown" icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
+          <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen from this lead's stage and facts; Governance checked first">
+            <NextActionPanel
+              leadId={leadId}
+              refreshKey={`${stage}|${deal?.stage}|${deal?.units_of_interest?.length ?? 0}|${matches.length}|${lead.consent?.call?.granted}|${aiReloadKey}|${followUpKey}`}
+              onRan={handleNextActionRan}
+            />
+          </Panel>
+
+          <Panel id="score-breakdown" collapsible icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
             <ScoreBreakdownPanel leadId={leadId} refreshKey={`${stage}-${lead.lead_score}-${lead.win_probability}`} />
           </Panel>
 
@@ -890,14 +923,6 @@ export default function LeadDetail() {
               ineligibleReason={`Not eligible — stage is ${humanizeStage(stage)}.`}
               onFinished={handleConversationFinished}
               reloadKey={aiReloadKey}
-            />
-          </Panel>
-
-          <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen from this lead's stage and facts; Governance checked first">
-            <NextActionPanel
-              leadId={leadId}
-              refreshKey={`${stage}|${deal?.stage}|${deal?.units_of_interest?.length ?? 0}|${matches.length}|${lead.consent?.call?.granted}|${aiReloadKey}|${followUpKey}`}
-              onRan={handleNextActionRan}
             />
           </Panel>
 
@@ -1374,7 +1399,7 @@ export default function LeadDetail() {
             )}
           </Panel>
 
-          <Panel id="contact-history" icon={History} title={`Contact history (${preLeads.length})`} subtitle="Every tagged touchpoint (Pre-Lead) for this lead">
+          <Panel id="contact-history" collapsible icon={History} title={`Contact history (${preLeads.length})`} subtitle="Every tagged touchpoint (Pre-Lead) for this lead">
             {preLeads.length === 0 && <p className="text-sm text-neutral">No touchpoints logged yet.</p>}
             <ol className="relative space-y-5 before:absolute before:left-[17px] before:top-2 before:bottom-2 before:w-px before:bg-gray-200">
               {preLeads.map((pl) => {
@@ -1410,7 +1435,7 @@ export default function LeadDetail() {
         </div>
 
         <aside className="space-y-5 lg:sticky lg:top-24">
-          <Panel icon={ShieldCheck} title="Consent" subtitle="Granular, per channel — checked before any outreach">
+          <Panel id="consent" icon={ShieldCheck} title="Consent" subtitle="Granular, per channel — checked before any outreach">
             <ul className="space-y-1">
               {[
                 ["call", "Calls", Phone],
@@ -1433,7 +1458,7 @@ export default function LeadDetail() {
             </ul>
           </Panel>
 
-          <Panel icon={Target} title="Attribution">
+          <Panel collapsible icon={Target} title="Attribution">
             <dl className="text-sm divide-y divide-gray-100">
               <div className="flex justify-between items-center gap-3 py-2.5">
                 <dt className="text-neutral">First touch</dt>
@@ -1466,7 +1491,7 @@ export default function LeadDetail() {
             </dl>
           </Panel>
 
-          <Panel icon={ShieldCheck} title={`Governance events (${auditLog.length})`}>
+          <Panel collapsible icon={ShieldCheck} title={`Governance events (${auditLog.length})`}>
             {auditLog.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-6 text-center">
                 <span className="w-10 h-10 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center mb-3">
@@ -1497,22 +1522,42 @@ export default function LeadDetail() {
 
       <PdfPreview open={!!pdfPreview} url={pdfPreview ? quotationPdfUrl(pdfPreview.id) : ""} title={pdfPreview ? `Quotation ${pdfPreview.quotation_no} · v${pdfPreview.version}` : "Quotation"} onClose={() => setPdfPreview(null)} />
 
+      <EditContactDialog
+        open={contactOpen}
+        lead={lead}
+        onClose={() => setContactOpen(false)}
+        onSaved={async (result) => {
+          setLead(await getLead(leadId));
+          reloadDeal();
+          reloadAuditLog();
+          setFollowUpKey((k) => k + 1);
+          setAiReloadKey((k) => k + 1);
+          setCallNote({
+            ok: true,
+            text: result.shortlist_email === "sent_matches"
+              ? "Contact details saved. Their shortlist had never gone out, so it was emailed now."
+              : "Contact details saved.",
+          });
+        }}
+      />
+
       <ConfirmDialog
         open={!!pendingDanger}
         tone="danger"
         icon={AlertTriangle}
-        title={{ erase: "Erase this lead's personal data?", delete: "Delete this lead?", qualify: "Mark this lead as Qualified?", book: "Book this unit now?" }[pendingDanger] ?? ""}
+        title={{ erase: "Erase this lead's personal data?", delete: "Delete this lead?", qualify: "Mark this lead as Qualified?", book: "Book this unit now?", call: `Call ${lead.name} now?` }[pendingDanger] ?? ""}
         description={{
           erase: `${lead.name}'s name, phone, email, conversations, call transcripts and messages are anonymised and every consent is withdrawn. Deals, quotations and bookings are kept without anything that identifies them. This cannot be undone.`,
           delete: "The lead is permanently removed with its deals, conversations, calls, site visits, quotations, bookings and messages. This cannot be undone.",
           qualify: `Use this after you have spoken to ${lead.name} yourself. No call is placed; the deal is created and matching properties are attached.`,
+          call: `The AI agent phones ${lead.phone} now to carry on qualifying them. It uses the same consent, Do-Not-Call and calling-hours checks as every call.`,
           book: (() => {
             const u = manualUnits.find((x) => x.id === manualUnitId);
             return `Book ${u ? `${u.project_name} unit ${u.unit_number}` : "this unit"} for ${lead.name}? The lead moves straight to Booked, skipping the remaining steps, and the unit is taken off the market.`;
           })(),
         }[pendingDanger] ?? ""}
-        confirmLabel={{ erase: "Erase data", delete: "Delete lead", qualify: "Mark as Qualified", book: "Book unit" }[pendingDanger] ?? "Confirm"}
-        {...(pendingDanger === "qualify" || pendingDanger === "book" ? { tone: "primary" } : {})}
+        confirmLabel={{ erase: "Erase data", delete: "Delete lead", qualify: "Mark as Qualified", book: "Book unit", call: "Call now" }[pendingDanger] ?? "Confirm"}
+        {...(["qualify", "book", "call"].includes(pendingDanger) ? { tone: "primary" } : {})}
         busy={dangerBusy}
         onCancel={() => setPendingDanger(null)}
         onConfirm={runDanger}
@@ -1536,7 +1581,25 @@ export default function LeadDetail() {
   );
 }
 
-function Panel({ id, icon: Icon, title, subtitle, children }) {
+function Panel({ id, icon: Icon, title, subtitle, children, collapsible = false }) {
+  if (collapsible) {
+    // Low-value panels start closed so the ones that need a person stay in view; the header still says what is inside.
+    return (
+      <details id={id} className="card p-5 scroll-mt-24 group">
+        <summary className="flex items-start gap-3 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+          <span className="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center shrink-0">
+            <Icon size={16} strokeWidth={1.9} />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-gray-900 leading-8">{title}</h2>
+            {subtitle && <p className="text-xs text-neutral -mt-1">{subtitle}</p>}
+          </div>
+          <ChevronRight size={16} className="ml-auto mt-2 shrink-0 text-gray-400 transition-transform group-open:rotate-90" aria-hidden="true" />
+        </summary>
+        <div className="mt-4">{children}</div>
+      </details>
+    );
+  }
   return (
     <section id={id} className="card p-5 scroll-mt-24">
       <header className="flex items-start gap-3 mb-4">

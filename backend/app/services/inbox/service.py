@@ -77,12 +77,18 @@ async def raise_escalation(
     return await _to_out(db, doc), True
 
 
-async def list_escalations(db: AsyncIOMotorDatabase, status: str = "open", limit: int = 100) -> list[EscalationOut]:
+async def list_escalations(
+    db: AsyncIOMotorDatabase, status: str = "open", limit: int = 100, lead_id: str | None = None
+) -> list[EscalationOut]:
     # Only inbox-shaped documents: the same collection can hold records written by other
     # components (e.g. a voice transfer record) that have no type/title/options.
     query: dict = {"type": {"$exists": True}}
     if status != "all":
         query["status"] = status
+    if lead_id:
+        if not ObjectId.is_valid(lead_id):
+            return []
+        query["lead_id"] = ObjectId(lead_id)
     cursor = db.escalations.find(query).sort("created_at", -1).limit(limit)
     return [await _to_out(db, d) async for d in cursor]
 

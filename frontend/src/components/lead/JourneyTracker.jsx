@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home } from "lucide-react";
 import { getJourney, ringAboutShortlist } from "../../api/leads";
+import ConfirmDialog from "../ui/ConfirmDialog";
 import { formatCurrency, formatRelativeTime } from "../../utils/format";
 
 // The buying journey of one lead, drawn from the server's /journey view:
@@ -23,6 +24,7 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
   const [failed, setFailed] = useState(false);
   const [ringing, setRinging] = useState(false);
   const [note, setNote] = useState(null); // { ok, text }
+  const [confirming, setConfirming] = useState(false); // asking before the phone rings
 
   useEffect(() => {
     let cancelled = false;
@@ -33,6 +35,7 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
   }, [leadId, refreshKey]);
 
   async function ring() {
+    setConfirming(false);
     setRinging(true);
     setNote(null);
     try {
@@ -60,7 +63,7 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
 
   return (
     <div>
-      <ol className="grid gap-3 sm:grid-cols-5" aria-label="Buying journey">
+      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Buying journey">
         {journey.steps.map((step, i) => {
           const st = STATUS[step.status] ?? STATUS.pending;
           const Icon = STEP_ICON[step.key];
@@ -93,7 +96,7 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
       {(canRing || note) && (
         <div className="mt-3 flex flex-wrap items-center gap-3">
           {canRing && (
-            <button type="button" onClick={ring} disabled={ringing} className="btn-primary btn-sm inline-flex items-center gap-2">
+            <button type="button" onClick={() => setConfirming(true)} disabled={ringing} className="btn-primary btn-sm inline-flex items-center gap-2">
               {ringing ? <Loader2 size={14} className="animate-spin" /> : <Phone size={14} />}
               {ringing ? "Calling…" : "Ring them now to confirm their home"}
             </button>
@@ -103,6 +106,14 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
           )}
         </div>
       )}
+      <ConfirmDialog
+        open={confirming}
+        title="Ring the lead now?"
+        description="The AI agent phones the lead to ask which of the emailed homes they want. It uses the same consent, Do-Not-Call and calling-hours checks as every call."
+        confirmLabel="Ring now"
+        onConfirm={ring}
+        onCancel={() => setConfirming(false)}
+      />
     </div>
   );
 }

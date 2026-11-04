@@ -11,8 +11,10 @@ export async function getLead(leadId) {
   return data;
 }
 
-export async function listLeads({ stage, campaignId } = {}) {
-  const { data } = await apiClient.get("/leads", { params: { stage, campaign_id: campaignId } });
+// `filter`: needs_me | stuck | no_email | call_failed | no_home. `sort: "attention"` puts leads that need a person first.
+// Every lead comes back with an `attention` summary (open Inbox items, next step, whether a home is chosen...).
+export async function listLeads({ stage, campaignId, filter, sort, limit = 200 } = {}) {
+  const { data } = await apiClient.get("/leads", { params: { stage, campaign_id: campaignId, filter, sort, limit } });
   return data;
 }
 
@@ -82,5 +84,24 @@ export async function getJourney(leadId) {
 // A person rings the lead now to confirm which emailed home they want (same guards as the automatic call).
 export async function ringAboutShortlist(leadId) {
   const { data } = await apiClient.post(`/voice/leads/${leadId}/confirmation-call`);
+  return data;
+}
+
+// Correct a lead's name / email / phone. A wrong email or phone silently blocks every message and call.
+// Returns { lead, changed, shortlist_email } - fixing an email also sends a shortlist that never went out.
+export async function updateContact(leadId, payload) {
+  const { data } = await apiClient.patch(`/leads/${leadId}/contact`, payload);
+  return data;
+}
+
+// What is wrong with this lead and what to press to fix it (empty when healthy). See the "Fix it" panel.
+export async function getRecovery(leadId) {
+  const { data } = await apiClient.get(`/leads/${leadId}/recovery`);
+  return data;
+}
+
+// Run one fix from getRecovery(): the backend tells us the method, route and body (all existing, guarded actions).
+export async function runRecoveryFix(fix) {
+  const { data } = await apiClient.request({ method: fix.method, url: fix.route, data: fix.body });
   return data;
 }
