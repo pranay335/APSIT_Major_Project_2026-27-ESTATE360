@@ -20,3 +20,26 @@ def get_groq_api_key() -> str:
             "Like this:  ESTATE360_GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxx\n"
         )
     return key
+
+
+def get_groq_model() -> str:
+    """LLM model for all sandbox agent nodes. Override via backend/.env."""
+    return os.getenv("ESTATE360_GROQ_MODEL", "qwen/qwen3.8-27b")
+
+
+def get_deepgram_api_key() -> str:
+    return os.getenv("ESTATE360_DEEPGRAM_API_KEY", "")
+
+
+def get_twilio_credentials() -> tuple[str, str, str]:
+    """Returns (account_sid, auth_token, from_number). Empty strings if unset."""
+    return (
+        os.getenv("ESTATE360_TELEPHONY_ACCOUNT_SID", ""),
+        os.getenv("ESTATE360_TELEPHONY_AUTH_TOKEN", ""),
+        os.getenv("ESTATE360_TWILIO_FROM_NUMBER", ""),
+    )
+
+
+MAX_TURNS = int(os.getenv("ESTATE360_SANDBOX_MAX_TURNS", "10"))
+
+AGENT_VERSION = "sandbox_supervisor_v1"

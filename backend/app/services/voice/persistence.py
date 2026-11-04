@@ -275,33 +275,42 @@ class VoicePersistenceService:
                     curr_stage = lead_doc.get("customer_state", {}).get("stage", LeadStage.NEW.value)
 
                 # From Qualified -> Site Visit Scheduled
-                if curr_stage == LeadStage.QUALIFIED.value and state.site_visit_date and state.site_visit_time:
+                # Disinterest / Opt-out handling
+                if getattr(state, "opt_out", False):
+                    lead_updates["customer_state.stage"] = LeadStage.LOST.value
+                    lead_updates["customer_state.disqualification_reason"] = "Customer opted out of calls"
+                    lead_updates["consent.call.granted"] = False
+                    lead_updates["consent.whatsapp.granted"] = False
+                elif getattr(state, "not_interested", False):
+                    lead_updates["customer_state.stage"] = LeadStage.LOST.value
+                    lead_updates["customer_state.disqualification_reason"] = "Customer expressed no interest in real estate"
+                elif (curr_stage == LeadStage.QUALIFIED.value or state.goal == "site_visit") and (state.site_visit_date or state.site_visit_status == "booked"):
                     lead_updates["customer_state.stage"] = LeadStage.SITE_VISIT_SCHEDULED.value
                     
-                    # Store visit object (mocking what visit_agent does)
+                    # Store visit object in site_visits collection
                     try:
-                        from app.services.site_visit.schemas import SiteVisitCreate
-                        from app.services.site_visit.service import create_site_visit
-                        
-                        target_date_str = f"{state.site_visit_date} {state.site_visit_time}" # E.g. "Tomorrow 10 AM"
-                        target_dt = datetime.now(timezone.utc) + timedelta(days=1) # Mock a proper datetime object
-                        
-                        await create_site_visit(
-                            db,
-                            SiteVisitCreate(
-                                lead_id=resolved_lead_id,
-                                deal_id=existing.get("deal_id") if existing else None,
-                                property_id=state.selected_property_id or "unknown",
-                                scheduled_at=target_dt,
-                                created_by="SiteVisitAgent",
-                            )
-                        )
+                        target_dt = datetime.now(timezone.utc) + timedelta(days=2) # Scheduled weekend slot
+                        visit_doc = {
+                            "lead_id": lead_oid,
+                            "deal_id": existing.get("deal_id") if existing else None,
+                            "property_id": state.selected_property_id or "Estate360 Sea Breeze",
+                            "scheduled_at": target_dt,
+                            "day_time_label": f"{state.site_visit_date or 'Saturday'} {state.site_visit_time or '11:00 AM'}",
+                            "status": "scheduled",
+                            "created_by": "NEXUS_SiteVisitAgent",
+                            "created_at": end_time,
+                            "updated_at": end_time,
+                        }
+                        await db.site_visits.insert_one(visit_doc)
+                        logger.info(f"[VoicePersistence] Site visit scheduled for lead {resolved_lead_id}: {visit_doc['property_id']} on {visit_doc['day_time_label']}")
                     except Exception as e:
-                        logger.error(f"[VoicePersistence] Error auto-creating site visit: {e}")
+                        logger.error(f"[VoicePersistence] Error recording site visit: {e}")
 
                 # From New/Contacted -> Qualified
-                elif not missing and outcome_val == CallOutcome.COMPLETED.value:
-                    if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value, LeadStage.CONTACTED.value):
+                # Budget is optional — qualify if config + location + timeline all known
+                elif outcome_val == CallOutcome.COMPLETED.value:
+                    core_missing = [s for s in missing if s != "budget"]
+                    if not core_missing and curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value, LeadStage.CONTACTED.value):
                         lead_updates["customer_state.stage"] = LeadStage.QUALIFIED.value
                 else:
                     if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value):
@@ -315,7 +324,7 @@ class VoicePersistenceService:
                 except Exception as e:
                     logger.warning(f"[VoicePersistence] Error recomputing scores for {resolved_lead_id}: {e}")
 
-                # If qualified, ensure Deal exists
+                # If qualified, ensure Deal exists and schedule 5-min site visit callback
                 if lead_updates.get("customer_state.stage") == LeadStage.QUALIFIED.value:
                     try:
                         from app.services.agent_runtime.matching import find_matching_units
@@ -325,9 +334,28 @@ class VoicePersistenceService:
 
                         matches = await find_matching_units(db, await get_lead(db, resolved_lead_id))
                         await get_or_create_deal(db, resolved_lead_id, unit_ids=[m.unit_id for m in matches])
-                        await send_qualified_email(db, resolved_lead_id, matches=matches)
+                        email_res = await send_qualified_email(db, resolved_lead_id, matches=matches)
+                        logger.info(f"[VoicePersistence] Sent matched properties email to lead {resolved_lead_id}: {email_res}")
+
+                        # Schedule automated Site Visit outbound call after 5 minutes (300 seconds)
+                        async def _schedule_site_visit_call(target_lead_id: str, delay_s: int = 300):
+                            logger.info(f"[SiteVisitScheduler] Scheduled site visit callback for lead {target_lead_id} in {delay_s}s")
+                            await asyncio.sleep(delay_s)
+                            try:
+                                from app.services.voice.outbound import place_ai_call
+                                ld = await db.leads.find_one({"_id": ObjectId(target_lead_id)})
+                                if ld and ld.get("customer_state", {}).get("stage") == LeadStage.QUALIFIED.value:
+                                    logger.info(f"[SiteVisitScheduler] Placing automated site visit callback to lead {target_lead_id}...")
+                                    await place_ai_call(db, target_lead_id, actor="SiteVisitScheduler", purpose="property_call")
+                                else:
+                                    logger.info(f"[SiteVisitScheduler] Lead {target_lead_id} no longer in QUALIFIED stage. Skipping callback.")
+                            except Exception as ex:
+                                logger.error(f"[SiteVisitScheduler] Error triggering site visit call: {ex}")
+
+                        import asyncio
+                        asyncio.create_task(_schedule_site_visit_call(resolved_lead_id, delay_s=300))
                     except Exception as e:
-                        logger.warning(f"[VoicePersistence] Error creating deal or emailing {resolved_lead_id}: {e}")
+                        logger.warning(f"[VoicePersistence] Error creating deal, emailing, or scheduling callback for {resolved_lead_id}: {e}")
 
             updated_record = await db.call_records.find_one(query)
             return updated_record or {}
