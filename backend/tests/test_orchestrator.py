@@ -43,7 +43,7 @@ def _ctx(stage, **over):
         (S.QUALIFIED, Action.SCHEDULE_SITE_VISIT),
         (S.SITE_VISIT_SCHEDULED, Action.RECORD_VISIT_OUTCOME),
         (S.SITE_VISIT_COMPLETED, Action.SEND_QUOTATION),
-        (S.QUOTATION_SENT, Action.AWAIT_BUYER_APPROVAL),
+        (S.QUOTATION_SENT, Action.SCHEDULE_SITE_VISIT),  # quotation-first: the visit is offered next
         (S.QUOTATION_APPROVED, Action.CREATE_BOOKING),
         (S.BOOKED, Action.COLLECT_PAYMENT),
         (S.NURTURING, Action.FOLLOW_UP),
@@ -60,6 +60,27 @@ def test_every_lifecycle_stage_is_covered():
     for stage in LeadStage:
         action, _ = choose_action(_ctx(stage))
         assert isinstance(action, Action)
+
+
+def test_a_chosen_home_is_quoted_before_any_visit_is_offered():
+    action, reason = choose_action(_ctx(S.QUALIFIED, quotation={"home_chosen": True, "quoted": False}))
+    assert action == Action.SEND_QUOTATION and "quote" in reason.lower()
+
+
+def test_a_quotation_waiting_for_a_person_comes_before_the_visit():
+    action, _ = choose_action(_ctx(S.QUALIFIED, quotation={"pending_confirmation": True, "home_chosen": True}))
+    assert action == Action.CONFIRM_QUOTATION
+
+
+def test_once_quoted_the_visit_is_offered_then_the_buyer_is_awaited():
+    assert choose_action(_ctx(S.QUOTATION_SENT, visit={"started": False}))[0] == Action.SCHEDULE_SITE_VISIT
+    assert choose_action(_ctx(S.QUOTATION_SENT, visit={"pending_invitation": True, "started": True}))[0] == Action.NO_ACTION
+    assert choose_action(_ctx(S.QUOTATION_SENT, visit={"started": True}))[0] == Action.AWAIT_BUYER_APPROVAL
+
+
+def test_a_completed_visit_after_a_quotation_waits_for_the_buyer_instead_of_re_quoting():
+    action, _ = choose_action(_ctx(S.SITE_VISIT_COMPLETED, quotation={"quoted": True}))
+    assert action == Action.AWAIT_BUYER_APPROVAL
 
 
 def test_qualified_without_attached_units_matches_properties_first():

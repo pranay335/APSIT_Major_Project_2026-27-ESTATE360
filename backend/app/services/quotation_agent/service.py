@@ -195,6 +195,24 @@ async def ask_confirmation(db: AsyncIOMotorDatabase, doc: dict, now: datetime) -
     )
 
 
+async def _carry_quotation_forward(db: AsyncIOMotorDatabase, deal: dict, quotes: list[dict]) -> str | None:
+    """A visit that follows a quotation: put the deal back on the quotation's track so the buyer's approval
+    and the chasing carry on. Returns None when there is no quotation yet (the classic visit-then-quote path)."""
+    from app.services.deal.schemas import DealStageUpdate
+    from app.services.deal.service import InvalidDealStageTransitionError, update_deal_stage
+
+    accepted = any(q["status"] == QuotationStatus.ACCEPTED.value for q in quotes)
+    sent = any(q["status"] == QuotationStatus.SENT.value for q in quotes)
+    if not (accepted or sent):
+        return None
+    target = LeadStage.QUOTATION_APPROVED if accepted else LeadStage.QUOTATION_SENT
+    try:
+        await update_deal_stage(db, str(deal["_id"]), DealStageUpdate(stage=target, actor=AGENT), bypass_high_value_gate=True)
+    except InvalidDealStageTransitionError:
+        return "skipped:cannot_resume"
+    return "resumed"
+
+
 async def prepare_now(
     db: AsyncIOMotorDatabase, lead_id: str, *, unit_id: str | None = None, discount_pct: float = 0.0,
     send_now: bool = True, actor: str = "Manual", now: datetime | None = None,
@@ -210,8 +228,8 @@ async def prepare_now(
     lead = await get_lead(db, lead_id)
     if not lead:
         raise QuotationAgentError("Lead not found.")
-    if LeadStage(lead["customer_state"]["stage"]) not in (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
-        raise QuotationAgentError("A quotation is prepared once the site visit is completed.")
+    if LeadStage(lead["customer_state"]["stage"]) not in (LeadStage.QUALIFIED, LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
+        raise QuotationAgentError("A quotation is prepared once the lead has chosen a home, or once the site visit is completed.")
     deal = await open_deal(db, lead["_id"])
     if not deal:
         raise QuotationAgentError("This lead has no open deal.")
@@ -265,7 +283,7 @@ async def release(db: AsyncIOMotorDatabase, quotation_id: str, confirmer: str, *
     )
 
     deal = await db.deals.find_one({"_id": doc["deal_id"]})
-    if deal and deal["stage"] == LeadStage.SITE_VISIT_COMPLETED.value:
+    if deal and deal["stage"] in (LeadStage.SITE_VISIT_COMPLETED.value, LeadStage.QUALIFIED.value):
         # The >₹1 Cr gate held the stage — a manager must approve before the lead is contacted.
         # dispatch marked it Sent before the gate was known to hold, so take that back: it is
         # still a Draft until the manager approves (approve_held_high_value marks it Sent).
@@ -525,7 +543,27 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm, lead_id: str, *, now: da
         return "skipped:paused"
     quotes = await deal_quotations(db, deal["_id"])
 
+    if stage == LeadStage.QUALIFIED:
+        # Quotation-first: the lead chose a home from the shortlist email, so quote it before any visit.
+        unit_id = deal.get("confirmed_unit_id")
+        if not unit_id:
+            return "skipped:no_home_chosen"
+        if any(q.get("awaiting_confirmation") or q["status"] in (QuotationStatus.SENT.value, QuotationStatus.ACCEPTED.value) for q in quotes):
+            return "skipped:has_quotation"
+        if not deliverable_channels(lead):
+            return "skipped:no_channel"
+        if await db.escalations.find_one({"lead_id": lead["_id"], "type": "quotation_needs_human", "status": "open"}):
+            return "skipped:awaiting_decision"
+        try:
+            await draft_quotation(db, lead_id, deal, str(unit_id), 0.0, now=now)
+        except UnitNotFoundError:
+            return "skipped:unit_missing"
+        return "drafted"
+
     if stage == LeadStage.SITE_VISIT_COMPLETED:
+        carried = await _carry_quotation_forward(db, deal, quotes)
+        if carried:
+            return carried
         if lead["customer_state"].get("visit_outcome") != "positive":
             return "skipped:visit_not_positive"
         if any(q.get("awaiting_confirmation") or q["status"] in (QuotationStatus.SENT.value, QuotationStatus.ACCEPTED.value) for q in quotes):

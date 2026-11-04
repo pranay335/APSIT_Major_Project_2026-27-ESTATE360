@@ -49,6 +49,15 @@ def _no_real_side_effects(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_vector_db_sync(monkeypatch):
+    """Creating a project or unit mirrors it into Qdrant (embedding the text with fastembed first). That is
+    seconds of model loading and a network call per record, and no test here is about the vector store."""
+    from app.services.knowledge import service as knowledge_service
+
+    monkeypatch.setattr(knowledge_service, "upsert_knowledge_points", lambda points: len(points))
+
+
+@pytest.fixture(autouse=True)
 def mock_agent_runtime_now_for_nighttime(monkeypatch):
     """Ensure API smoke tests that trigger run_qualification_agent don't fail when run outside TRAI calling hours (09:00-21:00 IST)."""
     # 14:00 UTC is 19:30 IST, safely within 09:00-21:00 IST

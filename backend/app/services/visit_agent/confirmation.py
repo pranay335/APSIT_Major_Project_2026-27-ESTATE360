@@ -12,6 +12,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
+from app.services.channels.email_theme import render_email
 from app.services.channels.schemas import Attachment, MessageChannel
 from app.services.channels.service import ChannelBlockedError, ChannelSendError, send_message
 from app.services.lead.service import get_lead
@@ -104,23 +105,18 @@ def build_email(*, lead_name: str, when: datetime, project: dict | None, resched
     )
     button = (f'<p style="margin:24px 0 8px;"><a href="{escape(link)}" style="display:inline-block;background:#4f46e5;color:#ffffff;'
               'text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:8px;">View on map</a></p>') if link else ""
-    html = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(subject)}</title></head>
-<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<div style="display:none;max-height:0;overflow:hidden;">{escape(date_s)} at {escape(time_s)}{(' · ' + escape(place)) if place else ''}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:24px 12px;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
-<tr><td style="background:#4f46e5;padding:22px 28px;color:#ffffff;font-size:18px;font-weight:700;">{escape(company)}</td></tr>
-<tr><td style="padding:28px;">
-<h1 style="margin:0 0 6px;font-size:22px;color:#111827;">Your site visit {verb}</h1>
-<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">Hi {escape(first)}, we're looking forward to showing you{(' ' + escape(place)) if place else ' the property'}. Here are the details.</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{''.join(rows)}</table>
-{button}
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;border-top:1px solid #e5e7eb;">{contact_html}</table>
-<p style="margin:22px 0 0;font-size:14px;line-height:1.55;color:#374151;">Please arrive 10 minutes early and carry a photo ID. If you need to change the time, just reply to this email or call us.</p>
-<p style="margin:22px 0 0;font-size:14px;color:#374151;">Warm regards,<br><strong>{escape(settings.estate360_agent_name)}</strong><br>{escape(company)}</p>
-<!--rera-->
-</td></tr></table></td></tr></table></body></html>"""
+    body_html = (
+        f'<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">Hi {escape(first)}, we are looking forward to showing you{(" " + escape(place)) if place else " the property"}. Here are the details.</p>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{"".join(rows)}</table>'
+        f'{button}'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;border-top:1px solid #e5e7eb;">{contact_html}</table>'
+        '<p style="margin:22px 0 0;font-size:14px;line-height:1.55;color:#374151;">Please arrive 10 minutes early and carry a photo ID. If you need to change the time, just reply to this email or call us.</p>'
+    )
+    html = render_email(
+        step=5, subject=subject, kicker="Step 4 of 4 - Site visit",
+        heading=f"Your site visit {verb}", body_html=body_html,
+        preheader=f"{date_s} at {time_s}{(' - ' + place) if place else ''}",
+    )
     return subject, text, html
 
 

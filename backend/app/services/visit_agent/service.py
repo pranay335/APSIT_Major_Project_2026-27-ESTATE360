@@ -230,9 +230,23 @@ async def send_invitation(db: AsyncIOMotorDatabase, llm: LLMClient | None, inv: 
     subject, text = await _invite_text(llm, lead, project, channel, bool(inv.get("reschedule_visit_id")))
     link = await create_link(db, str(inv["lead_id"]), "visit_slot_pick", ref_id=str(inv["_id"]), ttl_days=INVITE_RESEND_DAYS + 5, now=now)
     body = finalize_message(channel, text) + f"\n\nChoose your time here: {link.url}"
+    html = None
+    if channel == MessageChannel.EMAIL:
+        from html import escape
+
+        from app.services.channels.email_theme import button, render_email
+
+        subject = subject or "Pick a time for your site visit"
+        html = render_email(
+            step=4, subject=subject, kicker="Step 4 of 4 - Site visit",
+            heading="Choose a time to see your home",
+            body_html=f'<p style="font-size:15px;line-height:1.7;color:#374151;white-space:pre-line;">{escape(finalize_message(channel, text))}</p>'
+                      + button("Choose your time", link.url),
+            preheader="Pick a site-visit time that suits you.",
+        )
     try:
         out = await send_message(
-            db, str(inv["lead_id"]), channel, subject=subject, body=body,
+            db, str(inv["lead_id"]), channel, subject=subject, body=body, html=html,
             template_id=T_INVITE if channel == MessageChannel.WHATSAPP else None,
             related={"type": "visit_invitation", "id": str(inv["_id"])}, now=now,
         )
@@ -539,7 +553,7 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_i
     if not lead:
         return "skipped:no_lead"
     stage = LeadStage(lead["customer_state"]["stage"])
-    if stage not in (LeadStage.QUALIFIED, LeadStage.SITE_VISIT_SCHEDULED):
+    if stage not in (LeadStage.QUALIFIED, LeadStage.SITE_VISIT_SCHEDULED, LeadStage.QUOTATION_SENT):
         return "skipped:wrong_stage"
 
     # 1. an invitation in flight?
@@ -547,7 +561,14 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_i
     if inv:
         return await _drive_invitation(db, llm, inv, now)
 
-    if stage == LeadStage.QUALIFIED:
+    if stage == LeadStage.QUOTATION_SENT:
+        # Quotation-first journey: the quotation has reached the lead, now offer them a visit. Once any visit or
+        # invitation exists this lead is past that step, so the quotation agent keeps the deal moving instead.
+        quote = await db.quotations.find_one({"lead_id": lead["_id"], "status": "Sent", "delivered_at": {"$ne": None}})
+        if not quote or await db.site_visits.find_one({"lead_id": lead["_id"]}) or await db.visit_invitations.find_one({"lead_id": lead["_id"]}):
+            return "skipped:quotation_stage"
+
+    if stage in (LeadStage.QUALIFIED, LeadStage.QUOTATION_SENT):
         deal = await _open_deal(db, lead["_id"])
         if not deal or not deal.get("units_of_interest"):
             return "skipped:no_units"  # property matching comes first

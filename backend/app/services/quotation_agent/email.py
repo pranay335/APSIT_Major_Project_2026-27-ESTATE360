@@ -4,6 +4,7 @@ from datetime import datetime
 from html import escape
 
 from app.core.config import settings
+from app.services.channels.email_theme import button, render_email
 from app.services.quotation.pdf import rs
 
 
@@ -55,26 +56,17 @@ def build_quotation_email(
                 f'<td style="padding:9px 0;font-size:{size};color:{color};font-weight:{weight};">{escape(value)}</td></tr>')
 
     rows = "".join(row(k, v, strong=(k == "Total payable")) for k, v in facts)
-    contact = escape(agent)
-    if phone:
-        contact += f' · <a href="tel:{escape("".join(c for c in phone if c.isdigit() or c == "+"))}" style="color:#4f46e5;text-decoration:none;">{escape(phone)}</a>'
-    if mail:
-        contact += f' · <a href="mailto:{escape(mail)}" style="color:#4f46e5;text-decoration:none;">{escape(mail)}</a>'
-    html = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(subject)}</title></head>
-<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<div style="display:none;max-height:0;overflow:hidden;">Total {escape(rs(total))} · valid until {escape(valid)} · PDF attached</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:24px 12px;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
-<tr><td style="background:#4f46e5;padding:22px 28px;color:#ffffff;font-size:18px;font-weight:700;">{escape(company)}</td></tr>
-<tr><td style="padding:28px;">
-<h1 style="margin:0 0 6px;font-size:22px;color:#111827;">Your {'updated ' if revised else ''}quotation is ready</h1>
-<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">Hi {escape(first)}, thank you for visiting{(' ' + escape((project or {}).get('name', ''))) if (project or {}).get('name') else ''}. The full quotation <strong>{escape(quotation_no)}</strong> is attached as a PDF — here are the headlines.</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{rows}</table>
-<p style="margin:24px 0 8px;"><a href="{escape(respond_url)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:8px;">Review &amp; respond</a></p>
-<p style="margin:0;font-size:13px;color:#6b7280;">Approve it, or ask for changes — one tap, no login.</p>
-<p style="margin:22px 0 0;font-size:14px;line-height:1.55;color:#374151;">Questions? Reach {contact}.</p>
-<p style="margin:22px 0 0;font-size:14px;color:#374151;">Warm regards,<br><strong>{escape(agent)}</strong><br>{escape(company)}</p>
-<!--rera-->
-</td></tr></table></td></tr></table></body></html>"""
+    chosen = (project or {}).get("name", "")
+    lead_in = f"Hi {escape(first)}, thank you for choosing{(' ' + escape(chosen)) if chosen else ' your home'}. " if not revised else f"Hi {escape(first)}, "
+    body_html = (
+        f'<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">{lead_in}The full quotation <strong>{escape(quotation_no)}</strong> is attached as a PDF - here are the headlines.</p>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{rows}</table>'
+        + button("Review & respond", respond_url)
+        + '<p style="margin:0;font-size:13px;color:#6b7280;">Approve it, or ask for changes - one tap, no login. After this, we will help you pick a time for a site visit.</p>'
+    )
+    html = render_email(
+        step=3, subject=subject, kicker="Step 3 of 4 - Your quotation",
+        heading=f"Your {'updated ' if revised else ''}quotation is ready", body_html=body_html,
+        preheader=f"Total {rs(total)} - valid until {valid} - PDF attached",
+    )
     return subject, text, html

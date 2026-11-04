@@ -103,6 +103,32 @@ async def _handle_booking(db, llm, lead: dict, now: datetime) -> str | None:
     return f"booking_{head}" if head in ("form_sent", "form_resent", "reminded", "escalated") else None
 
 
+SELECTION_WAIT_DAYS = 3  # how long the shortlist email gets to be answered before the visit link goes out anyway
+
+
+async def _quote_first_step(db, llm, lead: dict, now: datetime) -> tuple[str | None, bool]:
+    """The quotation-first journey for a Qualified lead: (action taken, hold).
+
+    Shortlist email -> the lead chooses a home -> quotation -> visit. Once a home is chosen the quotation agent
+    quotes it. `hold` is true while that journey is waiting on someone (the lead's choice, or a person confirming
+    the quotation), so the visit link must not jump the queue."""
+    deal = await db.deals.find_one({"lead_id": lead["_id"], "stage": LeadStage.QUALIFIED.value})
+    if not deal:
+        return None, False
+    if deal.get("confirmed_unit_id"):
+        acted = await _handle_quotation(db, llm, lead, now)
+        waiting = await db.quotations.find_one({"deal_id": deal["_id"], "awaiting_confirmation": True})
+        return acted, bool(waiting)
+    sent = await db.outbox.find_one(
+        {"lead_id": lead["_id"], "channel": "email", "status": {"$in": ["sent", "simulated"]}, "related.purpose": "qualified_matches"},
+        sort=[("created_at", -1)],
+    )
+    when = (sent or {}).get("created_at")
+    if when is not None:
+        when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    return None, bool(when and now < when + timedelta(days=SELECTION_WAIT_DAYS))
+
+
 STALL_DAYS = 7
 _DEAL_STAGES = (
     LeadStage.QUALIFIED, LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_COMPLETED,
@@ -169,15 +195,21 @@ async def _process_lead(db, llm, lead: dict, now: datetime) -> str | None:
         matched = await _handle_match(db, llm, lead, now)
         if matched:
             return matched
+        quoted, hold_for_journey = await _quote_first_step(db, llm, lead, now)
+        if quoted:
+            return quoted
         call = await _handle_property_call(db, lead, now)
         if call.action:
             return call.action
-        if call.hold:
+        if call.hold or hold_for_journey:
             return None
         return await _handle_visit(db, llm, lead, now) or await _handle_engagement(db, llm, lead, now)
     if stage == LeadStage.SITE_VISIT_SCHEDULED:
         return await _handle_visit(db, llm, lead, now)
-    if stage in (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
+    if stage == LeadStage.QUOTATION_SENT:
+        # The quotation is out: offer the visit first (once), then keep the quotation moving.
+        return await _handle_visit(db, llm, lead, now) or await _handle_quotation(db, llm, lead, now)
+    if stage == LeadStage.SITE_VISIT_COMPLETED:
         return await _handle_quotation(db, llm, lead, now)
     if stage in (LeadStage.QUOTATION_APPROVED, LeadStage.BOOKED):
         return await _handle_booking(db, llm, lead, now)

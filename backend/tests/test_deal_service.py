@@ -139,13 +139,13 @@ async def test_deal_stage_change_mirrors_onto_the_leads_own_stage(db):
 
 
 async def test_invalid_stage_transition_is_rejected(db):
-    """Cannot skip straight from Qualified to Quotation Sent — same
+    """Cannot skip straight from Qualified to Quotation Approved — same
     forward-only pipeline discipline as Campaign status transitions."""
     lead_id = await _make_lead(db)
     deal = await get_or_create_deal(db, lead_id)
 
     with pytest.raises(InvalidDealStageTransitionError):
-        await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_SENT))
+        await update_deal_stage(db, deal.id, DealStageUpdate(stage=LeadStage.QUOTATION_APPROVED))
 
 
 async def test_high_value_deal_moving_to_quotation_sent_is_governance_blocked(db):

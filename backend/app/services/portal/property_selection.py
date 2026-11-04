@@ -1,4 +1,6 @@
 """Secure portal action for choosing one of the matched homes."""
+import logging
+
 from bson import ObjectId
 
 from app.services.deal.service import UnitSelectionError, select_unit
@@ -6,6 +8,8 @@ from app.services.lead.service import get_lead
 from app.services.portal.registry import Purpose, register_purpose
 from app.services.portal.schemas import Detail, PortalForm
 from app.services.quotation.pdf import rs
+
+log = logging.getLogger(__name__)
 
 
 async def _property_form(db, link: dict) -> PortalForm:
@@ -41,6 +45,12 @@ async def _property_submit(db, link: dict, answers: dict) -> str:
         await select_unit(db, deal_id, link["ref_id"], actor="Buyer via property email")
     except UnitSelectionError as exc:
         raise ValueError(str(exc)) from exc
+    try:  # the written record of the choice must never undo the choice itself
+        from app.services.agent_runtime.selection_email import send_selection_email
+
+        await send_selection_email(db, str(link["lead_id"]), deal_id, link["ref_id"])
+    except Exception:
+        log.exception("property selection email for lead %s failed", link["lead_id"])
     return "Thank you! We have saved this property as your preferred home and will arrange the next step with you."
 
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from bson import ObjectId
 
 from app.core.config import settings
+from app.services.channels.email_theme import render_email
 from app.services.channels.schemas import Attachment
 from app.services.quotation.pdf import rs
 
@@ -98,25 +99,13 @@ def build_matches_email(name, matches, attachments, missing, selection_links=Non
         note += " Brochure unavailable for: " + ", ".join(missing) + "."
     text.extend([note, "", "Use the Select this property button for your preferred home. You can select another home later if your choice changes.",
                  "Brochures are project snapshots; current prices and availability will be confirmed before booking.", "", f"Warm regards,\n{agent}\n{company}"])
-    contact = escape(agent)
-    for label, prefix in ((settings.estate360_agent_email.strip(), "mailto:"), (settings.estate360_agent_phone.strip(), "tel:")):
-        if label:
-            contact += f'<br><a href="{prefix}{escape(label, quote=True)}" style="color:#4f46e5;">{escape(label)}</a>'
-    html = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Your matched properties</title></head>
-<body style="margin:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;">
-<div style="display:none;max-height:0;overflow:hidden;">Your property shortlist, prices and project brochures.</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;">
-<tr><td style="padding:22px 24px;background:#4f46e5;color:#ffffff;font-size:18px;font-weight:700;">{escape(company)}</td></tr>
-<tr><td style="padding:26px 24px;overflow-wrap:anywhere;">
-<p style="margin:0 0 8px;font-size:12px;color:#4f46e5;font-weight:700;">YOUR PROPERTY SHORTLIST</p>
-<h1 style="margin:0 0 16px;font-size:25px;color:#111827;">A closer look at your next home</h1>
-<p style="font-size:15px;line-height:1.6;color:#374151;">Hello {escape(name)}, explore the homes matched to your preferences below.</p>
+    body_html = f'''<p style="font-size:15px;line-height:1.6;color:#374151;">Hello {escape(name)}, explore the homes matched to your preferences below. Pick the one you like and we will prepare your quotation.</p>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">{''.join(rows)}</table>
 <p style="padding:16px;background:#eef2ff;font-size:14px;line-height:1.6;color:#3730a3;"><strong>Your project brochures</strong><br>{escape(note)}</p>
-<h2 style="font-size:18px;color:#111827;">Found a home you like?</h2>
-<p style="font-size:14px;line-height:1.6;color:#374151;">Tell our team your preferred home and we will help arrange a site visit.</p>
-<p style="font-size:14px;line-height:1.7;color:#374151;">Warm regards,<br><strong>{contact}</strong><br>{escape(company)}</p>
-<p style="font-size:12px;line-height:1.6;color:#6b7280;">Brochures are project snapshots. Current prices and availability will be confirmed before booking.</p>
-<!--rera--></td></tr></table></td></tr></table></body></html>'''
+<p style="font-size:12px;line-height:1.6;color:#6b7280;">Brochures are project snapshots. Current prices and availability will be confirmed before booking.</p>'''
+    html = render_email(
+        step=1, subject="Your matched properties", kicker="Step 1 of 4 - Your property shortlist",
+        heading="A closer look at your next home", body_html=body_html,
+        preheader="Your property shortlist, prices and project brochures.",
+    )
     return "\n".join(text), html
