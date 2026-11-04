@@ -82,7 +82,7 @@ class ConversationContext(BaseModel):
                 "- When they provide a day and time, explicitly confirm: 'Wonderful! Your site visit for [Property] is confirmed for [Day/Time]. Our site manager will be ready to welcome you. Have a great day!'\n"
                 "- NEVER re-qualify the lead or ask about budget, configuration, or timeline."
             )
-        elif getattr(state, 'brochure_dispatched', False):
+        elif self.qualification_state.get("brochure_dispatched"):
             # Brochure closing line already delivered — only allow polite farewell now
             guidance = (
                 "=== INSTRUCTIONS FOR RESPONSE (CALL CLOSING) ===\n"
@@ -221,6 +221,7 @@ class ContextManager:
             "site_visit_status": state.site_visit_status,
             "site_visit_date": state.site_visit_date,
             "site_visit_time": state.site_visit_time,
+            "brochure_dispatched": state.brochure_dispatched,
         }
 
         # Layer 3: Question Status
