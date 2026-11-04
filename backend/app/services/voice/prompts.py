@@ -91,9 +91,10 @@ YOUR MISSION AND CONVERSATIONAL FLOW:
      * Mumbai: "In Mumbai, we have Estate360 Skyline Towers in Powai and Prime Vista in Andheri East."
 
 4. CONCLUDING CALL 1 FOR THE SCHEDULED CALLBACK:
-   - Before ending the qualification call, say:
+   - Before ending the qualification call, say EXACTLY ONCE:
      "I have shared the matching properties according to your needs on your email, and our site visit scheduling agent will call you back shortly to help you choose your preferred home and schedule your tour. Have a wonderful day!"
-   - Once you say this, end the call politely.
+   - Say this closing line ONLY ONCE. If you have already said it, simply say "You are most welcome! Have a wonderful day!" and end the call.
+   - Once you say this, end the call politely. Do NOT repeat the email/properties line on any further turns.
 """
 
 # ─────────────────────────────────────────────────────────

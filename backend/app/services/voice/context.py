@@ -82,6 +82,15 @@ class ConversationContext(BaseModel):
                 "- When they provide a day and time, explicitly confirm: 'Wonderful! Your site visit for [Property] is confirmed for [Day/Time]. Our site manager will be ready to welcome you. Have a great day!'\n"
                 "- NEVER re-qualify the lead or ask about budget, configuration, or timeline."
             )
+        elif getattr(state, 'brochure_dispatched', False):
+            # Brochure closing line already delivered — only allow polite farewell now
+            guidance = (
+                "=== INSTRUCTIONS FOR RESPONSE (CALL CLOSING) ===\n"
+                "- You have ALREADY told the customer that matched properties were sent to their email and that the site visit agent will call.\n"
+                "- Do NOT repeat that message again.\n"
+                "- If the caller says anything further (e.g. 'Yes', 'Thank you', 'Hello', 'Okay'), reply ONLY with a warm farewell: 'You are most welcome! Have a wonderful day!' and end the call.\n"
+                "- Do NOT offer new information, re-qualify, or repeat the properties email line."
+            )
         else:
             guidance = (
                 "=== INSTRUCTIONS FOR RESPONSE ===\n"
@@ -90,7 +99,7 @@ class ConversationContext(BaseModel):
                 "- If the user just greeted (e.g. 'Hello?', 'Hi'), introduce yourself warmly: 'Hello Sir or Ma'am! This is NEXUS from Estate360. We noticed your interest in Mumbai properties. Are you currently exploring or looking to purchase a home?'\n"
                 "- Never ask for information already present in CUSTOMER QUALIFICATION STATE.\n"
                 "- As soon as the customer mentions their preferred location or configuration, briefly highlight our matching projects from inventory.\n"
-                "- Before ending the call, say: 'I have shared the matching properties according to your needs on your email, and our site visit scheduling agent will call you back shortly to help you choose your preferred home and schedule your tour. Have a wonderful day!' and end politely."
+                "- Before ending the call, say the following EXACTLY ONCE (and ONLY ONCE): 'I have shared the matching properties according to your needs on your email, and our site visit scheduling agent will call you back shortly to help you choose your preferred home and schedule your tour. Have a wonderful day!' then end politely."
             )
         sections.append(guidance)
 

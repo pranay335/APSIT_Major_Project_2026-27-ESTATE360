@@ -307,8 +307,10 @@ class VoicePersistenceService:
                         logger.error(f"[VoicePersistence] Error recording site visit: {e}")
 
                 # From New/Contacted -> Qualified
-                elif not missing and outcome_val == CallOutcome.COMPLETED.value:
-                    if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value, LeadStage.CONTACTED.value):
+                # Budget is optional — qualify if config + location + timeline all known
+                elif outcome_val == CallOutcome.COMPLETED.value:
+                    core_missing = [s for s in missing if s != "budget"]
+                    if not core_missing and curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value, LeadStage.CONTACTED.value):
                         lead_updates["customer_state.stage"] = LeadStage.QUALIFIED.value
                 else:
                     if curr_stage in (LeadStage.NEW.value, LeadStage.CONTACT_ATTEMPTED.value):

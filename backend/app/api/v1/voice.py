@@ -895,6 +895,11 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                     session_state.conversation_state.turn_count += 1
                     print(f"[NEXUS] {full_reply}")
 
+                    # Phase 15: Brochure-dispatched guard — detect closing line and set flag
+                    _CLOSING_MARKER = "our site visit scheduling agent will call you back"
+                    if _CLOSING_MARKER.lower() in full_reply.lower():
+                        session_state.conversation_state.brochure_dispatched = True
+
                     # Phase 6: Persist assistant turn and update intermediate qualification state
                     asst_entry = {
                         "role": "assistant",

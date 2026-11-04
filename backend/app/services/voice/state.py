@@ -110,6 +110,8 @@ class ConversationState(BaseModel):
     requirements_changed: bool = False
     not_interested: bool = False
     opt_out: bool = False
+    # Phase 15 - Closing line deduplication guard
+    brochure_dispatched: bool = False
 
     def invalidate_for_requirement_change(self) -> None:
         """Controlled invalidation when customer changes requirements during later conversation stages.
