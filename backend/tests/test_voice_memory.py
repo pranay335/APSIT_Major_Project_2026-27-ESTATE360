@@ -573,3 +573,19 @@ async def test_phase1_to_6_behavior_preserved_with_phase7(db):
     assert cstate["configuration_preference"] == "2BHK"
     assert cstate["location_preference"] == "Thane"
     assert cstate["memory_summary"] == final_summary
+
+
+async def test_a_summary_is_saved_even_when_the_call_record_has_no_state_yet(db):
+    """A record created before any state was saved has qualification_state null; Mongo refuses to set a field
+    inside null, which used to fail the save (and logged '[MemoryService] Error saving summary')."""
+    await db.call_records.insert_one({"stream_sid": "MZ1", "qualification_state": None})
+    await db.call_records.insert_one({"stream_sid": "MZ2", "qualification_state": {"budget_min": 5}})
+    memory = ConversationMemoryService(db=db)
+
+    assert await memory.save_summary(None, "MZ1", "Wants a 2BHK in Thane.") is True
+    assert await memory.save_summary(None, "MZ2", "Budget five crore.") is True
+
+    first = await db.call_records.find_one({"stream_sid": "MZ1"})
+    second = await db.call_records.find_one({"stream_sid": "MZ2"})
+    assert first["qualification_state"] == {"conversation_summary": "Wants a 2BHK in Thane."}
+    assert second["qualification_state"] == {"budget_min": 5, "conversation_summary": "Budget five crore."}  # nothing lost

@@ -41,7 +41,7 @@ from app.services.voice.outbound import CallPlacementError, place_ai_call
 from app.services.property_call import service as property_call
 from app.services.voice.observability import log_voice_event, operational_metrics
 from app.services.voice.persistence import get_voice_persistence
-from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, build_system_prompt
+from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, TROUBLE_TEXT, build_system_prompt
 from app.services.voice.security import (
     reconstruct_public_webhook_url,
     validate_lead_id,
@@ -65,6 +65,7 @@ router = APIRouter()
 # ─── Config ───────────────────────────────────────────────────────────────────
 DEEPGRAM_API_KEY = settings.estate360_deepgram_api_key
 SEND_CHUNK_SIZE = 4000
+TURN_LLM_TIMEOUT_SECONDS = 12.0  # a phone caller will not wait longer than this for the first words
 SILENCE_1SEC = b"\x7f" * 8000
 
 DG_STT_URL = (
@@ -608,6 +609,8 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         """Pipelined turn execution: AgentRuntime -> Sentence Chunker -> Parallel TTS -> Ordered Playback."""
         playback_queue: asyncio.Queue = asyncio.Queue()
         playback_worker_task: asyncio.Task | None = None
+        turn_error: str | None = None
+        timed_out = False
 
         try:
             # Phase 3: Application-managed conversation state & slot tracking
@@ -659,9 +662,12 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                 )
 
             # Phase 4: Context Manager builds structured, bounded conversation context
-            conv_context = context_manager.build_context(
+            # (Off the event loop: it can search the knowledge base, and a stalled event loop stops the
+            # call's audio in both directions.)
+            conv_context = await asyncio.to_thread(
+                context_manager.build_context,
                 state=session_state.conversation_state,
-                recent_messages=messages,
+                recent_messages=list(messages),
                 current_user_utterance=transcript,
             )
 
@@ -794,7 +800,7 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
             # Stream tokens incrementally from AgentRuntime (with timeout protection)
             try:
-                async with asyncio.timeout(20.0):
+                async with asyncio.timeout(TURN_LLM_TIMEOUT_SECONDS):
                     async for event in (property_holder[0] or agent_runtime).run(runtime_req):
                         if not session_state.is_generation_current(gen_id):
                             break
@@ -835,6 +841,21 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                             )))
                             continue
 
+                        if event.type == AgentRuntimeEventType.ERROR:
+                            # The runtime reports its own failures as events. They used to be dropped here, which
+                            # left the caller in silence with nothing in the logs.
+                            turn_error = event.error_message or "unknown error"
+                            operational_metrics.record_llm_error()
+                            log_voice_event("agent_error", {
+                                "session_id": session_state.stream_sid,
+                                "call_sid": session_state.call_sid,
+                                "turn_id": session_state.conversation_state.turn_count,
+                                "error_type": (event.metadata or {}).get("error_type"),
+                                "error": turn_error[:300],
+                            })
+                            print(f"[Agent error] {(event.metadata or {}).get('error_type', '')}: {turn_error[:300]}")
+                            continue
+
                         if event.type != AgentRuntimeEventType.TEXT_DELTA:
                             continue
 
@@ -866,6 +887,8 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                             await playback_queue.put((seq_counter, chunk, tts_task))
                             seq_counter += 1
             except TimeoutError:
+                timed_out = True
+                print(f"[LLM timeout] no complete reply within {TURN_LLM_TIMEOUT_SECONDS:g}s")
                 log_voice_event("llm_timeout", {
                     "session_id": session_state.stream_sid,
                     "call_sid": session_state.call_sid,
@@ -943,6 +966,18 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                                     )
                                 )
                             )
+                else:
+                    # Nothing was said for this turn: the agent failed, timed out or returned no words.
+                    # Never leave the caller in silence - say so and invite them to repeat.
+                    log_voice_event("turn_no_reply", {
+                        "session_id": session_state.stream_sid,
+                        "call_sid": session_state.call_sid,
+                        "turn_id": session_state.conversation_state.turn_count,
+                        "error": (turn_error or "")[:300] or None,
+                        "timed_out": timed_out,
+                    })
+                    print(f"[No reply] error={turn_error!r} timed_out={timed_out} - speaking the fallback line")
+                    await speak_canned(TROUBLE_TEXT, gen_id, None)
 
         except asyncio.CancelledError:
             session_state.assistant_is_speaking = False
@@ -951,7 +986,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         except Exception as e:
             session_state.assistant_is_speaking = False
             operational_metrics.record_llm_error()
-            print(f"[LLM/TTS streaming error] {e}")
+            print(f"[LLM/TTS streaming error] {type(e).__name__}: {e}")
+            if session_state.is_generation_current(gen_id):
+                await speak_canned(TROUBLE_TEXT, gen_id, None)
         finally:
             for task in list(session_state.active_tts_tasks):
                 if not task.done():
@@ -1104,8 +1141,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         except asyncio.CancelledError:
             pass
 
-    async def speak_canned(text: str, gen_id: int, heard: str):
-        """Speaks a fixed line (no LLM) and records it; used to ask the caller to repeat."""
+    async def speak_canned(text: str, gen_id: int, heard: str | None):
+        """Speaks a fixed line (no LLM) and records it; used to ask the caller to repeat. `heard` is what
+        the caller said that was unclear, or None when the line is our own fallback (nothing to record of theirs)."""
         try:
             session_state.assistant_is_speaking = True
             tts_task = asyncio.create_task(tts(text))
@@ -1128,7 +1166,8 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                 session_state.assistant_is_speaking = False
 
             now = datetime.now(timezone.utc).isoformat()
-            for role, line in (("user", f"[unclear] {heard}"), ("assistant", text)):
+            lines = ([("user", f"[unclear] {heard}")] if heard is not None else []) + [("assistant", text)]
+            for role, line in lines:
                 session_state.transcript.append({"role": role, "text": line, "timestamp": now})
                 if session_state.stream_sid:
                     session_state.track_background_task(

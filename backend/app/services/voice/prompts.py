@@ -18,6 +18,9 @@ Version: qualification_v1
 # ─────────────────────────────────────────────────────────
 REPROMPT_TEXT = "Sorry, the line was a bit unclear. Could you please say that again?"
 
+# Spoken when a turn produced no reply at all (the agent failed or timed out) - silence is the worst outcome.
+TROUBLE_TEXT = "Sorry, I had a small problem on my side. Could you please say that again?"
+
 DISCLOSURE_STATEMENT = (
     "Hello Sir or Ma'am! This is NEXUS calling from Estate360. "
     "We noticed your recent inquiry showing interest in real estate properties in Mumbai. "

@@ -438,8 +438,10 @@ python -m venv .venv
 # source .venv/bin/activate     # macOS/Linux
 
 pip install -e .
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --port 8000 --timeout-graceful-shutdown 3
 ```
+
+`--timeout-graceful-shutdown` matters in dev: without it, `--reload` waits forever for the browser's open polling connections to close, the swap to your new code never happens, and the old code keeps answering (including live phone calls).
 
 The API is now live at `http://localhost:8000`, docs at `http://localhost:8000/docs`. On startup it also migrates any leads/deals stored under older stage names (see [Lead lifecycle](#lead-lifecycle)).
 

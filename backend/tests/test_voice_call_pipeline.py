@@ -19,7 +19,7 @@ from app.api.v1 import voice
 from app.core.config import settings
 from app.main import app
 from app.services.agent_runtime.runtime import AgentRuntimeEvent, AgentRuntimeEventType
-from app.services.voice.prompts import REPROMPT_TEXT
+from app.services.voice.prompts import REPROMPT_TEXT, TROUBLE_TEXT
 
 LEAD_ID = "6ac6921a05dc3d78800e1b53"
 PHONE = "+918237488172"
@@ -372,3 +372,70 @@ def test_a_property_call_with_nothing_to_present_falls_back_to_the_general_agent
                   script=[(0.3, dg_result("hello"))], hold=1.0) as call:
         pass
     assert call.runtime.requests          # the ordinary agent handled the call
+
+
+# ─── A turn that produces nothing must never leave the caller in silence ──────────
+
+class ErroringRuntime:
+    """The orchestrator reports its own failures as ERROR events instead of raising."""
+    async def run(self, request):
+        yield AgentRuntimeEvent(event_type=AgentRuntimeEventType.ERROR, text="boom", is_final=True,
+                                metadata={"error_type": "NameError"})
+
+
+class SilentRuntime:
+    async def run(self, request):
+        return
+        yield  # pragma: no cover - makes this an async generator
+
+
+class RaisingRuntime:
+    async def run(self, request):
+        raise RuntimeError("the language model is down")
+        yield  # pragma: no cover
+
+
+class StalledRuntime:
+    async def run(self, request):
+        await asyncio.sleep(30)
+        yield  # pragma: no cover
+
+
+@pytest.mark.parametrize("runtime", [ErroringRuntime(), SilentRuntime(), RaisingRuntime()])
+def test_a_failed_turn_says_so_instead_of_going_silent(runtime):
+    with run_call(script=[(0.2, dg_result("I am planning to buy a house"))], window=0.2, hold=1.5, runtime=runtime) as h:
+        pass
+    assert h.spoken.count(TROUBLE_TEXT) == 1
+    assert [t for t in h.spoken if t not in (TROUBLE_TEXT, voice.DISCLOSURE_STATEMENT)] == []
+
+
+def test_a_stalled_language_model_is_cut_off_and_the_caller_hears_the_fallback(monkeypatch):
+    monkeypatch.setattr(voice, "TURN_LLM_TIMEOUT_SECONDS", 0.3)
+    with run_call(script=[(0.2, dg_result("I am planning to buy a house"))], window=0.2, hold=2.0, runtime=StalledRuntime()) as h:
+        pass
+    assert h.spoken.count(TROUBLE_TEXT) == 1
+
+
+def test_a_normal_reply_does_not_trigger_the_fallback():
+    with run_call(script=[(0.2, dg_result("I want a villa"))], window=0.2, hold=1.5) as h:
+        pass
+    assert TROUBLE_TEXT not in h.spoken and "Okay, noted." in h.spoken
+
+
+def test_the_context_is_built_off_the_event_loop(monkeypatch):
+    """Building it can search the knowledge base; on the loop it would freeze the call's audio."""
+    import threading
+
+    from app.services.voice.context import ContextManager
+
+    seen = []
+
+    class Recording(ContextManager):
+        def build_context(self, *args, **kwargs):
+            seen.append(threading.current_thread() is threading.main_thread())
+            return super().build_context(*args, **kwargs)
+
+    monkeypatch.setattr(voice, "ContextManager", Recording)
+    with run_call(script=[(0.2, dg_result("I want a villa"))], window=0.2, hold=1.5) as h:
+        pass
+    assert h.runtime.requests and seen and not any(seen)

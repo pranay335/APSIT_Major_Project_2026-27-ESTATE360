@@ -3,8 +3,12 @@ Handles fastembed embedding generation, Qdrant collection lifecycle,
 inventory indexing, project synchronization, and semantic knowledge retrieval.
 """
 import logging
+import socket
+import threading
+import time
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
@@ -18,16 +22,84 @@ COLLECTION_NAME = "estate360_knowledge"
 EMBEDDING_MODEL_NAME = "BAAI/bge-small-en-v1.5"
 VECTOR_DIMENSION = 384
 
+# Retrieval is a bonus on a live phone call, never a dependency: it must not be able to stall the call.
+# Three things keep it honest (measured on Windows: a refused Qdrant connection cost 4-7s per search, and
+# the first embedding-model load 34s, both on the call's event loop):
+#   * after a failure Qdrant is skipped for QDRANT_RETRY_SECONDS instead of being retried every turn;
+#   * a 0.3s TCP probe runs before any real work;
+#   * a search never loads the embedding model - it starts loading it in the background and answers empty.
+QDRANT_RETRY_SECONDS = 60.0
+QDRANT_PROBE_TIMEOUT = 0.3
+
 _qdrant_client: QdrantClient | None = None
 _embedding_model: TextEmbedding | None = None
+_model_lock = threading.Lock()
+_warmup_started = False
+_qdrant_down_until = 0.0
+_collection_ready = False
+
+
+def _qdrant_endpoint() -> tuple[str, int]:
+    url = settings.estate360_qdrant_url or "http://localhost:6333"
+    parsed = urlparse(url if "://" in url else f"http://{url}")
+    return parsed.hostname or "localhost", parsed.port or (443 if parsed.scheme == "https" else 6333)
+
+
+def mark_qdrant_down(reason: str) -> None:
+    """Stop trying Qdrant for QDRANT_RETRY_SECONDS. Logs once per outage, not once per turn."""
+    global _qdrant_down_until, _collection_ready
+    first = time.monotonic() >= _qdrant_down_until
+    _qdrant_down_until = time.monotonic() + QDRANT_RETRY_SECONDS
+    _collection_ready = False
+    if first:
+        logger.warning("Qdrant unavailable (%s): knowledge search is off for %.0fs", reason, QDRANT_RETRY_SECONDS)
+
+
+def qdrant_reachable() -> bool:
+    """True when something accepts connections at the Qdrant address. Bounded by QDRANT_PROBE_TIMEOUT, and
+    answers False instantly while an outage is being waited out."""
+    if time.monotonic() < _qdrant_down_until:
+        return False
+    host, port = _qdrant_endpoint()
+    try:
+        with socket.create_connection((host, port), timeout=QDRANT_PROBE_TIMEOUT):
+            return True
+    except OSError as e:
+        mark_qdrant_down(str(e) or type(e).__name__)
+        return False
+
+
+def embedding_model_ready() -> bool:
+    return _embedding_model is not None
 
 
 def get_embedding_model() -> TextEmbedding:
-    """Returns the cached Fastembed TextEmbedding instance."""
+    """Returns the cached Fastembed TextEmbedding instance (loads it, once, if needed - this can take
+    tens of seconds on first use, so never call it from a live call; see warm_up_embedding_model)."""
     global _embedding_model
-    if _embedding_model is None:
-        _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL_NAME)
-    return _embedding_model
+    with _model_lock:
+        if _embedding_model is None:
+            _embedding_model = TextEmbedding(model_name=EMBEDDING_MODEL_NAME)
+        return _embedding_model
+
+
+def warm_up_embedding_model() -> None:
+    """Load the embedding model on a background thread, once, so the first real search finds it ready."""
+    global _warmup_started
+    if _embedding_model is not None or _warmup_started:
+        return
+    _warmup_started = True
+
+    def _load() -> None:
+        global _warmup_started
+        try:
+            get_embedding_model()
+            logger.info("Embedding model %s is ready", EMBEDDING_MODEL_NAME)
+        except Exception as e:
+            _warmup_started = False  # allow a later retry
+            logger.warning("Embedding model failed to load: %s", e)
+
+    threading.Thread(target=_load, name="embedding-warmup", daemon=True).start()
 
 
 def get_qdrant_client() -> QdrantClient:
@@ -36,12 +108,15 @@ def get_qdrant_client() -> QdrantClient:
     if _qdrant_client is None:
         url = settings.estate360_qdrant_url or "http://localhost:6333"
         api_key = settings.estate360_qdrant_api_key or None
-        _qdrant_client = QdrantClient(url=url, api_key=api_key, timeout=10)
+        _qdrant_client = QdrantClient(url=url, api_key=api_key, timeout=3, check_compatibility=False)
     return _qdrant_client
 
 
 def ensure_collection() -> None:
     """Ensures that the knowledge collection exists in Qdrant with cosine distance."""
+    global _collection_ready
+    if _collection_ready:
+        return
     client = get_qdrant_client()
     try:
         collections = client.get_collections().collections
@@ -55,6 +130,7 @@ def ensure_collection() -> None:
                 ),
             )
             logger.info("Created Qdrant collection %r (dim=%d)", COLLECTION_NAME, VECTOR_DIMENSION)
+        _collection_ready = True
     except Exception as e:
         logger.error("Failed to ensure Qdrant collection %r: %s", COLLECTION_NAME, e)
         raise
@@ -78,6 +154,8 @@ def upsert_knowledge_points(points: list[dict[str, Any]]) -> int:
     """Upserts points into Qdrant. Each point must have 'id', 'text', 'metadata'."""
     if not points:
         return 0
+    if not qdrant_reachable():
+        return 0  # the record is already saved in Mongo; the vector copy catches up on the next ingest
     ensure_collection()
     client = get_qdrant_client()
     texts = [p["text"] for p in points]
@@ -120,6 +198,12 @@ def search_knowledge(
     """
     if not query or not query.strip():
         return []
+    if not qdrant_reachable():
+        return []
+    if not embedding_model_ready():
+        warm_up_embedding_model()
+        logger.info("Knowledge search skipped: the embedding model is still loading")
+        return []
     try:
         ensure_collection()
         client = get_qdrant_client()
@@ -155,6 +239,7 @@ def search_knowledge(
         return results
     except Exception as e:
         logger.warning("Qdrant search_knowledge failed: %s", e)
+        mark_qdrant_down(type(e).__name__)
         return []
 
 

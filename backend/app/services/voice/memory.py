@@ -303,8 +303,12 @@ class ConversationMemoryService:
 
             # Persist to CallRecord document
             if session_id:
+                match = {"$or": [{"call_id": session_id}, {"stream_sid": session_id}]}
+                # A record created before any state was saved has qualification_state null, and Mongo refuses
+                # to set a field inside null - make it an object first (matches null or missing only).
+                await db.call_records.update_one({**match, "qualification_state": None}, {"$set": {"qualification_state": {}}})
                 await db.call_records.update_one(
-                    {"$or": [{"call_id": session_id}, {"stream_sid": session_id}]},
+                    match,
                     {
                         "$set": {
                             "qualification_state.conversation_summary": summary.strip(),

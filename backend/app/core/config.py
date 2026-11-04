@@ -169,6 +169,9 @@ class Settings(BaseSettings):
     estate360_voice_turn_merge_window_seconds: float = 0.8
     # Below this average Deepgram confidence the agent asks the caller to repeat instead of guessing.
     estate360_voice_min_stt_confidence: float = 0.55
+    # Run one throwaway agent turn when the server starts, so the first real caller does not wait ~10s for
+    # lazy imports and the first connection to the language model. Costs one tiny LLM request per start.
+    estate360_voice_warmup: bool = True
     estate360_deepgram_language: str = "en-IN"
     estate360_deepgram_model: str = Field(
         default="nova-2",
