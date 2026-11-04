@@ -182,6 +182,55 @@ async def run_autonomous(
     return Step("property_call_placed", hold=True)
 
 
+class ConfirmationCallError(outbound.CallPlacementError):
+    """A person asked for the confirmation call now, and it cannot happen (and why)."""
+
+    status, code = 409, "confirmation_call_not_possible"
+
+
+async def ring_now(
+    db: AsyncIOMotorDatabase, lead_id: str, *, actor: str = "Manual", now: datetime | None = None,
+    place_call: PlaceCall | None = None,
+) -> dict:
+    """A person rings the lead about their shortlist right now (the lead page's button).
+
+    The same record and the same guards as the automatic call - consent, DNC, hours, the pilot allow-list, Twilio set
+    up - so the call lands in the confirm-the-choice conversation (an unrecorded call would reach the general agent).
+    It does not wait for the retry gap and it does not use up the automatic attempts' limit."""
+    now = now or datetime.now(timezone.utc)
+    place_call = place_call or outbound.place_ai_call
+    lead = await get_lead(db, lead_id)
+    if not lead:
+        raise ConfirmationCallError("Lead not found.")
+    if lead["customer_state"]["stage"] != LeadStage.QUALIFIED.value:
+        raise ConfirmationCallError("The confirmation call is for a Qualified lead who has been sent a shortlist.")
+    deal = await _open_deal(db, lead["_id"])
+    if not deal or not deal.get("units_of_interest"):
+        raise ConfirmationCallError("There are no matched homes to ask about yet.")
+    if deal.get("confirmed_unit_id"):
+        raise ConfirmationCallError("The lead has already chosen a home, so there is nothing to confirm.")
+    if problem := _calling_problem(lead, now):
+        raise ConfirmationCallError(f"This lead can't be rung: {problem[1]}.")
+
+    req = await db.property_calls.find_one({"lead_id": lead["_id"], "deal_id": deal["_id"]})
+    fields = {"status": "calling", "last_call_at": now, "outcome": None, "last_status": None, "call_sid": None,
+              "reason": None, "updated_at": now}
+    if req:
+        await db.property_calls.update_one({"_id": req["_id"]}, {"$set": fields, "$inc": {"attempts": 1}})
+        req_id = req["_id"]
+    else:
+        req_id = (await db.property_calls.insert_one(
+            {"lead_id": lead["_id"], "deal_id": deal["_id"], "attempts": 1, "created_at": now, **fields}
+        )).inserted_id
+    try:
+        placed = await place_call(db, lead_id, actor=actor, purpose=PURPOSE, now=now)
+    except outbound.CallPlacementError:
+        await _undo_attempt(db, req_id, existed=bool(req))
+        raise
+    await db.property_calls.update_one({"_id": req_id}, {"$set": {"call_sid": placed.get("call_sid")}})
+    return placed
+
+
 async def _send_brochure(db: AsyncIOMotorDatabase, lead: dict, now: datetime) -> bool:
     """Deliver the deal's actual shortlist through the same once-per-deal email path."""
     try:

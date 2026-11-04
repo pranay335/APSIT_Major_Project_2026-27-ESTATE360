@@ -220,11 +220,13 @@ async def call_lead_again(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_d
         raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
 
 
-@router.post("/leads/{lead_id}/site-visit-call")
-async def trigger_site_visit_call(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
-    """Trigger the 2nd Site Visit Scheduling outbound call immediately."""
+@router.post("/leads/{lead_id}/confirmation-call")
+@router.post("/leads/{lead_id}/site-visit-call")  # the old name, kept for existing callers
+async def trigger_confirmation_call(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The lead page's "Call about the matched homes": ring now to confirm which emailed home the lead wants.
+    Same record and guards as the automatic call (the conversation needs the record to start)."""
     try:
-        return await place_ai_call(db, lead_id, actor="SiteVisitManual", purpose="property_call")
+        return await property_call.ring_now(db, lead_id, actor="Manual")
     except CallPlacementError as e:
         raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
 

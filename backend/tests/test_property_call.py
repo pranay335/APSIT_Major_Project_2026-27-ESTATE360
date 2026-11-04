@@ -570,3 +570,67 @@ async def test_the_status_endpoint_for_the_lead_page(client, db, twilio):
     await _tick(db, NOON)
     body = (await client.get(f"/api/v1/voice/leads/{lead_id}/property-call")).json()
     assert body["status"] == "calling" and body["attempts"] == 1 and body["max_attempts"] == 3
+
+
+# ================================================================== a person rings now (the lead page's button)
+
+@pytest.fixture
+def anytime(monkeypatch):
+    """A person's button uses the real clock; the calling-hours rule (TRAI) is tested elsewhere, so open the window."""
+    monkeypatch.setattr(settings, "estate360_governance_calling_hour_start", 0)
+    monkeypatch.setattr(settings, "estate360_governance_calling_hour_end", 24)
+
+
+async def test_ringing_now_places_the_call_with_a_record_so_the_confirm_conversation_starts(client, db, twilio, anytime):
+    lead_id, unit_ids = await _qualified(client)
+    resp = await client.post(f"/api/v1/voice/leads/{lead_id}/confirmation-call")
+    assert resp.status_code == 200, resp.text
+    (sent,) = twilio
+    assert sent["Url"].endswith(f"/voice/twiml?lead_id={lead_id}&purpose=property_call")
+    req = await _req(db, lead_id)
+    assert req["status"] == "calling" and req["attempts"] == 1 and req["call_sid"] == "CAprop1"
+    session = await pcs.build_session(db, lead_id)             # the call will reach the confirm conversation
+    assert session is not None and [o.unit_id for o in session.offers] == await _shortlist(db, lead_id)
+
+
+async def test_the_old_site_visit_call_route_does_the_same_thing(client, db, twilio, anytime):
+    lead_id, _ = await _qualified(client)
+    assert (await client.post(f"/api/v1/voice/leads/{lead_id}/site-visit-call")).status_code == 200
+    assert (await _req(db, lead_id))["status"] == "calling"
+
+
+async def test_ringing_again_by_hand_does_not_wait_for_the_retry_gap(client, db, twilio, anytime):
+    lead_id, _ = await _qualified(client)
+    await client.post(f"/api/v1/voice/leads/{lead_id}/confirmation-call")
+    assert (await client.post(f"/api/v1/voice/leads/{lead_id}/confirmation-call")).status_code == 200
+    assert (await _req(db, lead_id))["attempts"] == 2 and len(twilio) == 2
+
+
+async def test_ringing_now_is_refused_with_the_reason_when_there_is_nothing_to_ask(client, db, twilio, anytime):
+    lead_id, unit_ids = await _qualified(client)
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    await select_unit(db, str(deal["_id"]), unit_ids[0], actor="Buyer via property email")
+    resp = await client.post(f"/api/v1/voice/leads/{lead_id}/confirmation-call")
+    assert resp.status_code == 409 and "already chosen a home" in resp.json()["detail"]["error"]["message"] and twilio == []
+
+
+async def test_ringing_now_still_obeys_consent_and_the_stage(client, db, twilio, anytime):
+    no_consent, _ = await _qualified(client)
+    await client.patch(f"/api/v1/leads/{no_consent}/consent", json={"channel": "call", "granted": False})
+    refused = await client.post(f"/api/v1/voice/leads/{no_consent}/confirmation-call")
+    assert refused.status_code == 409 and "no call consent" in refused.json()["detail"]["error"]["message"]
+    fresh, _ = await _qualified(client)
+    await db.leads.update_one({"_id": ObjectId(fresh)}, {"$set": {"customer_state.stage": "Contacted"}})
+    assert (await client.post(f"/api/v1/voice/leads/{fresh}/confirmation-call")).status_code == 409
+    assert twilio == [] and await db.property_calls.count_documents({}) == 0     # nothing recorded for a refused call
+
+
+async def test_a_call_blocked_by_twilio_rolls_the_record_back(client, db, twilio, anytime, monkeypatch):
+    lead_id, _ = await _qualified(client)
+
+    async def rejected(data):
+        raise outbound.TwilioRejectedError("nope")
+
+    monkeypatch.setattr(outbound, "_twilio_create_call", rejected)
+    assert (await client.post(f"/api/v1/voice/leads/{lead_id}/confirmation-call")).status_code == 502
+    assert await db.property_calls.count_documents({}) == 0

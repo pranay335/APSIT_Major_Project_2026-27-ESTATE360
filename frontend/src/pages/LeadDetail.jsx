@@ -34,9 +34,10 @@ import {
   Pencil,
   Wallet,
   Home,
+  Route as RouteIcon,
 } from "lucide-react";
 import { Eraser, Trash2 } from "lucide-react";
-import { callLeadAgain, changeLeadStage, eraseLead, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
+import { callLeadAgain, changeLeadStage, eraseLead, getLead, getPreLeads, getScoreBreakdown, getStageHistory, updateConsent, updatePreferences, deleteLead } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, qualifyLeadManually, runQualificationAgent } from "../api/agentRuntime";
@@ -54,6 +55,7 @@ import OutboxPanel from "../components/lead/OutboxPanel";
 import SiteVisitPanel from "../components/lead/SiteVisitPanel";
 import PropertyCallNote from "../components/lead/PropertyCallNote";
 import SelectedPropertyPanel from "../components/lead/SelectedPropertyPanel";
+import JourneyTracker from "../components/lead/JourneyTracker";
 import PdfPreview from "../components/ui/PdfPreview";
 import BookingAgentPanel from "../components/lead/BookingAgentPanel";
 import DecisionBadge from "../components/DecisionBadge";
@@ -89,6 +91,11 @@ const CALL_OUTCOME_LABELS = {
   in_progress: "Call in progress",
   blocked_by_governance: "Blocked by Governance",
   escalated_by_governance: "Escalated by Governance",
+  completed: "Call completed",
+  caller_disconnected: "Caller hung up",
+  agent_error: "Agent error",
+  transfer_requested: "Asked for a person",
+  failed: "Call failed",
 };
 
 // Property Matching's fit score: configuration 2 + budget 2 + location 1
@@ -185,6 +192,7 @@ export default function LeadDetail() {
   const [campaignNames, setCampaignNames] = useState({});
   const [error, setError] = useState(null);
   const [callRecords, setCallRecords] = useState([]);
+  const [stageHistory, setStageHistory] = useState([]); // the stages this lead has been through, for the stepper
   const [consentUpdating, setConsentUpdating] = useState(null);
   const [agentRunning, setAgentRunning] = useState(false);
   const [aiReloadKey, setAiReloadKey] = useState(0);
@@ -627,6 +635,10 @@ export default function LeadDetail() {
   }, [leadId]);
 
   useEffect(() => {
+    getStageHistory(leadId).then(setStageHistory).catch(() => {});
+  }, [leadId, lead?.customer_state?.stage]);
+
+  useEffect(() => {
     if (!lead || !hash) return;
     document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [lead, hash]);
@@ -749,7 +761,7 @@ export default function LeadDetail() {
             )}
           </div>
         </div>
-        <StageStepper stage={stage} />
+        <StageStepper stage={stage} history={stageHistory} />
         <StageActions
           stage={stage}
           resumeTo={deal?.stage === "Nurturing" ? "Qualified" : "Contacted"}
@@ -759,6 +771,17 @@ export default function LeadDetail() {
           onAskLost={() => setPendingTransition("Lost")}
         />
       </motion.section>
+
+      <Panel
+        id="journey" icon={RouteIcon} title="Buying journey"
+        subtitle="Shortlist email → the home they choose → confirmation call → quotation → site visit"
+      >
+        <JourneyTracker
+          leadId={leadId}
+          refreshKey={`${stage}|${deal?.stage}|${deal?.confirmed_unit_id}|${lead.updated_at}|${followUpKey}|${aiReloadKey}`}
+          onChanged={() => getLead(leadId).then(setLead).catch(() => {})}
+        />
+      </Panel>
 
       <div className="grid lg:grid-cols-3 gap-5 items-start">
         <div className="lg:col-span-2 space-y-5">
@@ -976,13 +999,17 @@ export default function LeadDetail() {
 
               {QUOTABLE_STAGES.has(deal.stage) && (
                 <SubSection title="Quotations" icon={FileText}>
-                  {["SiteVisitCompleted", "QuotationSent"].includes(deal.stage) && !quotations.some((q) => q.awaiting_confirmation) && (
+                  {(["SiteVisitCompleted", "QuotationSent"].includes(deal.stage) || (deal.stage === "Qualified" && !!deal.confirmed_unit_id && quotations.length === 0)) &&
+                    !quotations.some((q) => q.awaiting_confirmation) && (
                     <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4">
                       <p className="text-sm font-medium text-gray-900">
-                        {deal.stage === "SiteVisitCompleted" ? "The visit is done — send the lead their quotation" : "Send a revised quotation"}
+                        {deal.stage === "Qualified"
+                          ? "The lead chose a home — send them their quotation"
+                          : deal.stage === "SiteVisitCompleted" ? "The visit is done — send the lead their quotation" : "Send a revised quotation"}
                       </p>
                       <p className="mt-1 text-xs text-neutral">
                         Priced from the unit's list price, with GST and charges added and a PDF attached. It goes to the lead by email and WhatsApp, with a link to approve or ask for changes.
+                        {deal.stage === "Qualified" && " The agent drafts this by itself once the lead chooses a home; a person confirms it in the Inbox before it is sent."}
                         {deal.stage === "SiteVisitCompleted" && " The agent only does this by itself after a positive site-head review — this works after any visit."}
                       </p>
                       <div className="mt-3 flex flex-col sm:flex-row gap-2">
@@ -1314,15 +1341,33 @@ export default function LeadDetail() {
             ) : (
               <ul className="divide-y divide-gray-100 -mx-1">
                 {callRecords.map((rec) => (
-                  <li key={rec.id} className="px-1 py-3 text-sm flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-gray-900">
-                      <Sparkles size={14} className="text-info" />
-                      {CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}
-                    </span>
-                    <div className="flex items-center gap-3">
-                      <DecisionBadge decision={rec.governance_decision} />
-                      <span className="text-xs text-neutral">{new Date(rec.created_at).toLocaleString()}</span>
+                  <li key={rec.id} className="px-1 py-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 text-gray-900">
+                        <Sparkles size={14} className="text-info" />
+                        {CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}
+                        {rec.duration_seconds ? <span className="text-xs text-neutral">{Math.max(1, Math.round(rec.duration_seconds))}s</span> : null}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <DecisionBadge decision={rec.governance_decision} />
+                        <span className="text-xs text-neutral">{new Date(rec.created_at).toLocaleString()}</span>
+                      </div>
                     </div>
+                    {rec.transcript?.length > 0 && (
+                      <details className="mt-2 rounded-lg border border-gray-200">
+                        <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-primary">Transcript ({rec.transcript.length} turns)</summary>
+                        <ul className="space-y-1.5 px-3 pb-3 pt-1 text-xs">
+                          {rec.transcript.map((t, i) => (
+                            <li key={i} className="flex gap-2">
+                              <span className={`shrink-0 font-semibold ${t.role === "assistant" ? "text-primary" : "text-gray-700"}`}>
+                                {t.role === "assistant" ? "Agent" : "Lead"}
+                              </span>
+                              <span className="text-gray-800">{t.text}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -1597,10 +1642,14 @@ function StageActions({ stage, resumeTo, busy, error, onMove, onAskLost }) {
   );
 }
 
-function StageStepper({ stage }) {
+function StageStepper({ stage, history = [] }) {
   const lost = stage === "Lost";
   const nurturing = stage === "Nurturing";
   const idx = STAGE_PATH.indexOf(stage);
+  // A step is done when the lead has been through that stage, not when it sits left of the current one: a lead is
+  // quoted before or after its visit (both orders are legal), so position alone would draw one of them backwards.
+  // Without history (an old lead) fall back to position.
+  const reached = new Set(history.flatMap((e) => [e.from_stage, e.to_stage]));
   return (
     <div className="relative border-t border-gray-100 bg-gray-50/50 px-5 sm:px-6 py-4 overflow-x-auto">
       {lost ? (
@@ -1614,8 +1663,8 @@ function StageStepper({ stage }) {
       ) : (
         <ol className="flex items-center min-w-[640px]" aria-label="Pipeline progress">
           {STAGE_PATH.map((s, i) => {
-            const done = i < idx;
             const current = i === idx;
+            const done = !current && (reached.size > 0 ? reached.has(s) : i < idx);
             return (
               <li key={s} className="flex items-center flex-1 last:flex-none">
                 <div className="flex flex-col items-center gap-1.5">

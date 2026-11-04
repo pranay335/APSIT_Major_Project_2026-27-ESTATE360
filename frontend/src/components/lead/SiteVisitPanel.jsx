@@ -220,7 +220,8 @@ export default function SiteVisitPanel({ leadId, dealId, dealStage, dealUnitIds 
   const labelFor = (id) => unitLabels[id] ?? "a flat";
   const status = visit?.status;
   const [pillClass, pillText] = STATUS[status] ?? ["pill-neutral", ""];
-  const canBook = !visit && dealStage === "Qualified";
+  // Offered once the quotation is out (the normal order) - or at Qualified, by hand, when someone wants it sooner.
+  const canBook = !visit && ["Qualified", "QuotationSent"].includes(dealStage);
 
   async function afterChange() {
     setForm(null);
@@ -332,7 +333,7 @@ export default function SiteVisitPanel({ leadId, dealId, dealStage, dealUnitIds 
   } else if (status === "completed") {
     const ev = visit.evaluation;
     card = (
-      <NextStepCard tone="success" title={`Visit complete — ${OUTCOME_LABEL[ev?.outcome] ?? "done"}`} text={dealStage === "SiteVisitCompleted" ? "Next: send the lead their quotation." : undefined}>
+      <NextStepCard tone="success" title={`Visit complete — ${OUTCOME_LABEL[ev?.outcome] ?? "done"}`} text={dealStage === "SiteVisitCompleted" ? "Next: send the lead their quotation (if one is not already with them)." : undefined}>
         {dealStage === "SiteVisitCompleted" && (
           <a href="#deal" className="btn-primary">Send the quotation →</a>
         )}

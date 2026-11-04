@@ -71,3 +71,16 @@ export async function deleteLead(leadId) {
   const { data } = await apiClient.delete(`/leads/${leadId}`);
   return data;
 }
+
+// One lead's buying journey, computed on the server: shortlist emailed -> home chosen (and how) -> confirmation
+// call -> quotation -> site visit, each with a status and a plain-language detail.
+export async function getJourney(leadId) {
+  const { data } = await apiClient.get(`/leads/${leadId}/journey`);
+  return data;
+}
+
+// A person rings the lead now to confirm which emailed home they want (same guards as the automatic call).
+export async function ringAboutShortlist(leadId) {
+  const { data } = await apiClient.post(`/voice/leads/${leadId}/confirmation-call`);
+  return data;
+}
