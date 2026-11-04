@@ -18,13 +18,19 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 
 from twilio.rest import Client
 
-ACCOUNT_SID = os.getenv("ESTATE360_TELEPHONY_ACCOUNT_SID", "AC89270d409061aedd86ed7346bead6f3f")
-AUTH_TOKEN = os.getenv("ESTATE360_TELEPHONY_AUTH_TOKEN", "73489c1ce0092b0e600b1ac655c20efa")
-TWILIO_NUMBER = os.getenv("ESTATE360_TWILIO_FROM_NUMBER", "+16515046836")
-TARGET_NUMBER = "+918237488172"  # Your personal number from call.py
+ACCOUNT_SID = os.getenv("ESTATE360_TELEPHONY_ACCOUNT_SID", "")
+AUTH_TOKEN = os.getenv("ESTATE360_TELEPHONY_AUTH_TOKEN", "")
+TWILIO_NUMBER = os.getenv("ESTATE360_TWILIO_FROM_NUMBER", "")
+# Destination for manual test calls. Override with --to or ESTATE360_TEST_TARGET_NUMBER.
+TARGET_NUMBER = os.getenv("ESTATE360_TEST_TARGET_NUMBER", "+918237488172")
 
 
 def initiate_call(ngrok_url: str, to_number: str = TARGET_NUMBER):
+    if not ACCOUNT_SID or not AUTH_TOKEN or not TWILIO_NUMBER:
+        raise SystemExit(
+            "[Twilio] Missing credentials: set ESTATE360_TELEPHONY_ACCOUNT_SID, "
+            "ESTATE360_TELEPHONY_AUTH_TOKEN and ESTATE360_TWILIO_FROM_NUMBER in backend/.env"
+        )
     clean_url = ngrok_url.rstrip("/")
     twiml_url = f"{clean_url}/twiml"
 

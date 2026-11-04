@@ -108,6 +108,10 @@ class ConversationState(BaseModel):
     site_visit_confirmation_pending: bool = False
     # Phase 14 — Requirement changes & re-search state
     requirements_changed: bool = False
+    not_interested: bool = False
+    opt_out: bool = False
+    # Phase 15 - Closing line deduplication guard
+    brochure_dispatched: bool = False
 
     def invalidate_for_requirement_change(self) -> None:
         """Controlled invalidation when customer changes requirements during later conversation stages.
@@ -273,6 +277,15 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
 
     raw_text = normalize_spoken_numbers(text.strip())
 
+    # 0. Disinterest and Opt-out Detection
+    if re.search(r"\b(stop calling|don'?t call|do not call|remove my number|delete my number|unsubscribe|leave me alone)\b", raw_text, re.IGNORECASE):
+        patch["opt_out"] = True
+        patch["not_interested"] = True
+        return patch
+    elif re.search(r"\b(not interested|no interest|no need|not looking|already bought|already purchased|wrong number|don'?t want|dont want|not required|no thank you|no thanks)\b", raw_text, re.IGNORECASE):
+        patch["not_interested"] = True
+        return patch
+
     # 1. Configuration (e.g. 1BHK, 2 BHK, 3 bedroom, Studio, Villa, Penthouse)
     bhk_match = re.search(r'\b([1-5])\s*(?:bhk|b\.h\.k|bedroom|bed)\b', raw_text, re.IGNORECASE)
     if bhk_match:
@@ -336,12 +349,14 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
 
     # 4. Timeline
     timeline_match = re.search(
-        r'\bwithin\s+(?:the\s+next\s+)?(\d+)\s+months?\b',
+        r'\bwithin\s+(?:the\s+next\s+)?(\d+|a|one)\s+months?\b',
         raw_text,
         re.IGNORECASE,
     )
     if timeline_match:
-        patch["timeline"] = f"within {timeline_match.group(1)} months"
+        val = timeline_match.group(1).lower()
+        num_m = "1" if val in ("a", "one") else val
+        patch["timeline"] = f"within {num_m} months"
     elif re.search(r'\b(\d+\s*[-–]\s*\d+\s+months?)\b', raw_text, re.IGNORECASE):
         m = re.search(r'\b(\d+\s*[-–]\s*\d+\s+months?)\b', raw_text, re.IGNORECASE)
         patch["timeline"] = m.group(1) if m else None
@@ -361,14 +376,28 @@ def extract_slots_from_text(text: str) -> dict[str, Any]:
     elif re.search(r'\b(?:within\s+(?:a|1)\s+year|next\s+year)\b', raw_text, re.IGNORECASE):
         patch["timeline"] = "within 1 year"
 
-    # 5. Site Visit Date/Time (basic detection for demo)
-    day_match = re.search(r'\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', raw_text, re.IGNORECASE)
+    # 5. Site Visit Date/Time
+    day_match = re.search(r'\b(today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|this weekend|next weekend|weekend)\b', raw_text, re.IGNORECASE)
     if day_match:
         patch["site_visit_date"] = day_match.group(1).capitalize()
     
-    time_match = re.search(r'\b(\d{1,2}(?::\d{2})?\s*(?:am|pm))\b', raw_text, re.IGNORECASE)
-    if time_match:
+    time_match = re.search(r'\b(\d{1,2}(?::\d{2})?\s*(?:am|pm)?|morning|afternoon|evening)\b', raw_text, re.IGNORECASE)
+    if time_match and any(c.isdigit() for c in time_match.group(1)):
         patch["site_visit_time"] = time_match.group(1).upper()
+    elif time_match and time_match.group(1).lower() in ("morning", "afternoon", "evening"):
+        patch["site_visit_time"] = time_match.group(1).capitalize()
+
+    # 6. Selected Property
+    if re.search(r'\b(?:sea breeze|kharghar)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Sea Breeze"
+    elif re.search(r'\b(?:palm meadows|vashi)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Palm Meadows"
+    elif re.search(r'\b(?:grandeur|thane)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Grandeur Thane"
+    elif re.search(r'\b(?:skyline|powai)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Skyline Towers"
+    elif re.search(r'\b(?:prime vista|andheri)\b', raw_text, re.IGNORECASE):
+        patch["selected_property_id"] = "Estate360 Prime Vista"
 
     return patch
 
@@ -377,6 +406,12 @@ def apply_state_patch(state: ConversationState, patch: dict[str, Any]) -> Conver
     """Deterministically applies an extracted patch to the conversation state and updates the ledger."""
     if not patch:
         return state
+
+    if patch.get("opt_out"):
+        state.opt_out = True
+        state.not_interested = True
+    elif patch.get("not_interested"):
+        state.not_interested = True
 
     if patch.get("configuration") is not None:
         state.configuration = patch["configuration"]
@@ -405,10 +440,14 @@ def apply_state_patch(state: ConversationState, patch: dict[str, Any]) -> Conver
     if "uncertainty_detected" in patch:
         state.uncertainty_detected = bool(patch["uncertainty_detected"])
         
+    if patch.get("selected_property_id"):
+        state.selected_property_id = patch["selected_property_id"]
     if patch.get("site_visit_date"):
         state.site_visit_date = patch["site_visit_date"]
+        state.site_visit_status = "booked"
     if patch.get("site_visit_time"):
         state.site_visit_time = patch["site_visit_time"]
+        state.site_visit_status = "booked" 
 
     if patch.get("stage") is not None:
         state.stage = patch["stage"]
@@ -537,7 +576,14 @@ def build_state_context_prompt(state: ConversationState) -> str:
         "If the user has already provided multiple qualification fields in one message, "
         "acknowledge them naturally and ask only for the remaining relevant information."
     )
-    if not next_target:
+    if state.opt_out or state.not_interested:
+        guidance = (
+            "CRITICAL:\n"
+            "The customer has stated they are NOT interested or requested to stop calling.\n"
+            "Acknowledge politely: 'Understood, thank you so much for your time. I will update our records so you won't be contacted again. Have a great day!'\n"
+            "Do NOT ask for any more information, do NOT offer any properties, and close the call immediately."
+        )
+    elif not next_target:
         guidance += "\nAll core qualification criteria are satisfied. Summarize what you have understood and propose matching options."
 
     return (

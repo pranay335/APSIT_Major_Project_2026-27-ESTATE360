@@ -13,15 +13,16 @@ import logging
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.services.agent_runtime.matching import find_matching_units
-from app.services.channels.schemas import MessageChannel, OutboxStatus
+from app.services.channels.collateral import get_brochure_bytes
+from app.services.channels.schemas import Attachment, MessageChannel, OutboxStatus
 from app.services.channels.service import ChannelBlockedError, ChannelSendError, send_message
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.lead.service import get_lead
 
 log = logging.getLogger(__name__)
 
-MATCHES_SUBJECT = "Your Matched Properties - Vastu Realty"
-THANKS_SUBJECT = "Thank you for speaking with us - Vastu Realty"
+MATCHES_SUBJECT = "Your Matched Properties & Brochure - Estate360"
+THANKS_SUBJECT = "Thank you for speaking with Estate360"
 _DELIVERED = [OutboxStatus.SENT.value, OutboxStatus.SIMULATED.value]
 
 
@@ -32,14 +33,14 @@ def _matches_body(name: str, matches: list) -> str:
         body += f"  Configuration: {m.configuration}\n"
         body += f"  Base Price: ₹{m.base_price:,.0f}\n"
         body += f"  Why it fits: {', '.join(m.match_reasons)}\n\n"
-    return body + "We will reach out to schedule a site visit soon!\n\nBest Regards,\nVastu Realty"
+    return body + "We have attached our official project brochure. Our site visit scheduling agent will call you shortly to help you choose your preferred home and confirm an exclusive tour time!\n\nBest Regards,\nEstate360 Luxury Residences"
 
 
 def _thanks_body(name: str) -> str:
     return (
         f"Hello {name},\n\nThank you for speaking with us. We have noted your requirements and our team is "
         "shortlisting properties that fit them. We will share the options and arrange a site visit soon.\n\n"
-        "Best Regards,\nVastu Realty"
+        "Best Regards,\nEstate360 Luxury Residences"
     )
 
 
@@ -66,10 +67,22 @@ async def send_qualified_email(db: AsyncIOMotorDatabase, lead_id: str, *, matche
 
     name = lead.get("name", "")
     try:
+        attachments = []
+        brochure_bytes = get_brochure_bytes()
+        if brochure_bytes:
+            attachments.append(
+                Attachment(
+                    filename="Estate360_Grandeur_Thane_Brochure.pdf",
+                    content_type="application/pdf",
+                    data=brochure_bytes,
+                )
+            )
+
         await send_message(
             db, lead_id, MessageChannel.EMAIL,
             subject=MATCHES_SUBJECT if matches else THANKS_SUBJECT,
             body=_matches_body(name, matches) if matches else _thanks_body(name),
+            attachments=attachments,
             related={"purpose": purpose, "deal_id": deal_id},
         )
     except ChannelBlockedError as e:

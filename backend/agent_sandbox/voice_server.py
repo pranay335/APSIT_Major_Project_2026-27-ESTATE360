@@ -1,14 +1,21 @@
-"""NEXUS Real-Time Interactive Voice Server — v5 (Smooth Audio)
-================================================================
-Root cause of choppy audio in v4:
-  asyncio.sleep(0.020) is imprecise on Windows (~15.6ms resolution).
-  Chunks arrived in irregular bursts causing jitter.
+"""NEXUS Real-Time Interactive Voice Server — supervisor-backed (v6).
+====================================================================
+Transport (unchanged): Twilio Media Streams ⇄ Deepgram Live STT ⇄ Deepgram
+Aura TTS, Twilio mark events, Deepgram + Twilio keepalives, echo guard.
 
-Fix: Send audio to Twilio as fast as possible in larger packets.
-Twilio has its OWN internal jitter buffer that paces playback smoothly.
-We use Twilio's 'mark' event to know when playback finishes.
+What changed: the brain. v5 called the LLM directly (raw llm.invoke), which
+meant the voice channel bypassed the agent graph entirely — no disclosure
+guarantee, no human-transfer gate, no subagents, no memory. v6 drives every
+caller turn through the LangGraph SUPERVISOR (agent_sandbox/graph.py):
+
+  caller transcript → step_turn() → supervisor routes to exactly one
+  subagent (qualification / property / site_visit / quotation / followup /
+  escalation) → governance_check → spoken reply → TTS → Twilio.
+
+The active subagent follows the lead stage (MULTI_AGENT_PLAN.md):
+  New/Contacted → qualification · Qualified → site_visit →
+  Site Visit Completed → quotation. Pass ?lead_stage= / ?lead_name= on /twiml.
 """
-
 import asyncio
 import base64
 import json
@@ -16,6 +23,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -25,10 +33,8 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 import httpx
 from websockets.asyncio.client import connect as ws_connect
 from fastapi import FastAPI, WebSocket, Request, Response
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-
-from agent_sandbox.llm import get_llm
-from agent_sandbox.prompts import DISCLOSURE_STATEMENT, build_system_prompt
+from agent_sandbox.graph import build_initial_state, deliver_disclosure, step_turn, summarize_call
+from agent_sandbox.prompts import DISCLOSURE_STATEMENT
 
 # ─── Config ───────────────────────────────────────────────────────────────────
 DEEPGRAM_API_KEY = os.getenv("ESTATE360_DEEPGRAM_API_KEY", "")
@@ -36,7 +42,6 @@ DEEPGRAM_API_KEY = os.getenv("ESTATE360_DEEPGRAM_API_KEY", "")
 # Twilio allows up to 8000 bytes per media message payload (1 second of audio).
 # We use ~4000 bytes (~500ms) per message for a good balance.
 SEND_CHUNK_SIZE = 4000
-SILENCE_1SEC    = b"\x7f" * 8000  # 1 second of mulaw silence
 
 DG_STT_URL = (
     "wss://api.deepgram.com/v1/listen"
@@ -56,21 +61,30 @@ DG_TTS_URL = (
     "&container=none"
 )
 
-app = FastAPI(title="NEXUS Voice Agent v5")
+app = FastAPI(title="NEXUS Voice Agent (supervisor-backed)")
 
 
 @app.get("/")
 async def root():
-    return {"status": "online", "service": "NEXUS Voice Agent v5"}
+    return {"status": "online", "service": "NEXUS Voice Agent (supervisor v1)"}
 
 
 @app.api_route("/twiml", methods=["GET", "POST"])
 async def get_twiml(request: Request):
     host = request.headers.get("host")
+    # Carry lead context through to the media stream (MULTI_AGENT_PLAN router).
+    passthrough = {}
+    for key in ("lead_id", "lead_name", "lead_stage"):
+        value = request.query_params.get(key)
+        if value:
+            passthrough[key] = value
+    stream_url = f"wss://{host}/media-stream"
+    if passthrough:
+        stream_url += "?" + urlencode(passthrough)
     twiml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
     <Connect>
-        <Stream url="wss://{host}/media-stream" />
+        <Stream url="{stream_url}" />
     </Connect>
     <Pause length="120"/>
 </Response>"""
@@ -98,7 +112,7 @@ async def tts(text: str) -> bytes:
 
 async def play_audio(ws: WebSocket, audio_bytes: bytes, stream_sid: str, mark_name: str):
     """Sends audio to Twilio as fast as possible in ~500ms packets.
-    
+
     Twilio buffers and paces playback internally — we do NOT add sleeps.
     After all audio is sent, we send a 'mark' event. Twilio will fire
     a 'mark' event back when playback is complete.
@@ -129,16 +143,20 @@ async def media_stream(ws: WebSocket):
     await ws.accept()
     print("\n[Twilio] ✓ WebSocket connected")
 
+    # Lead context rides the stream URL query string (see /twiml above).
+    query = dict(ws.query_params) if hasattr(ws, "query_params") else {}
+    lead_name = query.get("lead_name", "Caller")
+    lead_stage = query.get("lead_stage", "New")
+    print(f"[Supervisor] lead={lead_name!r} stage={lead_stage!r}")
+
+    # One long-lived supervisor state per call (§6 session memory).
+    call_state = build_initial_state(lead_name=lead_name, lead_stage=lead_stage)
+    call_state["voice_style"] = True
+    # Mandatory disclosure first — hard-coded, never LLM (FR-GOV-003).
+    call_state.update(deliver_disclosure(call_state))
+    turn_counter = 0
+
     stream_sid: str | None = None
-    messages: list = []
-    llm = get_llm(temperature=0.3)
-    system_prompt = build_system_prompt(
-        lead_name="Caller",
-        stage="New",
-        memory_summary=None,
-        existing_preferences={},
-        max_turns=10,
-    )
     stop_event = asyncio.Event()
     is_speaking = False
 
@@ -158,6 +176,7 @@ async def media_stream(ws: WebSocket):
 
                 if event == "start":
                     stream_sid = msg["start"]["streamSid"]
+                    stream_sid_holder["sid"] = stream_sid
                     print(f"[Twilio] ✓ Stream SID: {stream_sid}")
 
                     # Play mandatory disclosure immediately
@@ -170,7 +189,6 @@ async def media_stream(ws: WebSocket):
                     else:
                         print("[Disclosure] WARNING: TTS returned empty!")
                         playback_done.set()
-                    messages.append(AIMessage(content=DISCLOSURE_STATEMENT))
 
                 elif event == "media":
                     # Only forward caller audio to STT when agent is NOT speaking
@@ -211,9 +229,9 @@ async def media_stream(ws: WebSocket):
         except asyncio.CancelledError:
             pass
 
-    # ── Task 3: Receive transcripts → LLM → TTS → Twilio ────────────────────
+    # ── Task 3: transcripts → SUPERVISOR → TTS → Twilio ──────────────────────
     async def transcriber():
-        nonlocal is_speaking
+        nonlocal is_speaking, turn_counter
         dg_ws = dg_ws_holder[0]
         try:
             async for raw in dg_ws:
@@ -240,37 +258,47 @@ async def media_stream(ws: WebSocket):
                     continue
 
                 print(f"\n[Caller] {transcript}")
-                messages.append(HumanMessage(content=transcript))
 
                 try:
-                    # LLM call in thread pool
-                    prompt = [SystemMessage(content=system_prompt)] + messages[-8:]
+                    # ── SUPERVISOR TURN (LangGraph, runs in a thread) ──
                     t0 = time.time()
-                    ai_resp = await asyncio.to_thread(llm.invoke, prompt)
-                    reply = ai_resp.content.strip()
+                    reply, call_ended = await asyncio.to_thread(
+                        step_turn, call_state, transcript
+                    )
                     elapsed = time.time() - t0
+                    turn_counter += 1
 
-                    # Strip <think>...</think> blocks (Qwen model)
-                    if "<think>" in reply and "</think>" in reply:
-                        reply = reply.split("</think>", 1)[-1].strip()
-
-                    print(f"[NEXUS] ({elapsed:.1f}s) {reply}")
-                    messages.append(AIMessage(content=reply))
+                    print(
+                        f"[NEXUS/{call_state.get('active_agent')}"
+                        f"/{call_state.get('nba_action')}] ({elapsed:.1f}s) {reply}"
+                    )
 
                     # TTS and play
                     is_speaking = True
                     playback_done.clear()
                     audio = await tts(reply)
                     if audio and stream_sid:
-                        await play_audio(ws, audio, stream_sid, f"reply_{len(messages)}")
+                        await play_audio(ws, audio, stream_sid, f"reply_{turn_counter}")
                     else:
                         is_speaking = False
                         playback_done.set()
 
+                    if call_ended or call_state.get("outcome") in (
+                        "human_transferred", "opted_out",
+                    ):
+                        # Fold the call into running memory (§6) for the next contact.
+                        try:
+                            summary = await asyncio.to_thread(summarize_call, dict(call_state))
+                            if summary.get("memory_summary"):
+                                print(f"[Memory] {summary['memory_summary'][:120]}...")
+                        except Exception as e:
+                            print(f"[Memory error] {e}")
+                        print(f"[Supervisor] Call ended: {call_state.get('outcome')}")
+
                 except Exception as e:
                     is_speaking = False
                     playback_done.set()
-                    print(f"[LLM/TTS error] {e}")
+                    print(f"[Supervisor error] {e}")
 
         except asyncio.CancelledError:
             pass
@@ -288,6 +316,7 @@ async def media_stream(ws: WebSocket):
             dg_ws_holder[0] = dg_ws
 
             ka_task = asyncio.create_task(keepalive())
+            silence_task = asyncio.create_task(_silence_keepalive(ws, stream_sid_holder := {}, stop_event))
             try:
                 await asyncio.gather(
                     receiver(),
@@ -296,15 +325,36 @@ async def media_stream(ws: WebSocket):
             finally:
                 stop_event.set()
                 ka_task.cancel()
+                silence_task.cancel()
                 print("[Session] Ended.")
 
     except Exception as e:
         print(f"[Deepgram connection error] {e}")
 
 
+async def _silence_keepalive(ws: WebSocket, holder: dict, stop_event: asyncio.Event):
+    """Twilio drops calls with no media for a while — send mulaw silence (\x7f)
+    every 3s while nobody is speaking to keep the line active."""
+    try:
+        while not stop_event.is_set():
+            await asyncio.sleep(3)
+            sid = holder.get("sid")
+            if sid and not stop_event.is_set():
+                try:
+                    await ws.send_text(json.dumps({
+                        "event": "media",
+                        "streamSid": sid,
+                        "media": {"payload": base64.b64encode(b"\x7f" * 800).decode("ascii")},
+                    }))
+                except Exception:
+                    break
+    except asyncio.CancelledError:
+        pass
+
+
 if __name__ == "__main__":
     import uvicorn
     print("\n" + "=" * 55)
-    print("  NEXUS Voice Server v5 — Starting on port 8000")
+    print("  NEXUS Voice Server (supervisor-backed) — port 8000")
     print("=" * 55 + "\n")
     uvicorn.run(app, host="0.0.0.0", port=8000, log_level="warning")

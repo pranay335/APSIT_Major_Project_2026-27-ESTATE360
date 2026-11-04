@@ -1,19 +1,28 @@
 """Property Inventory Service — Database_Design_V1.md §4.5,
 FR-INV-001 through FR-INV-006. The Knowledge Layer's MongoDB half
 (shared reference data, per Agent_Architecture_V1.md §6) — Qdrant
-embedding sync is a follow-up once an embedding provider is configured.
+embedding sync integrated for live RAG and conversational retrieval.
 """
+import logging
 from datetime import datetime, timezone
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from app.services.knowledge.rag_service import (
+    format_project_chunk,
+    format_unit_chunk,
+    search_knowledge,
+    upsert_knowledge_points,
+)
 from app.services.knowledge.schemas import (
     PropertyProjectCreate,
     PropertyProjectOut,
     PropertyUnitCreate,
     PropertyUnitOut,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ProjectNotFoundError(ValueError):
@@ -37,6 +46,24 @@ async def create_project(db: AsyncIOMotorDatabase, payload: PropertyProjectCreat
     }
     result = await db.property_projects.insert_one(doc)
     doc["_id"] = result.inserted_id
+
+    # Sync to Qdrant Vector DB
+    try:
+        upsert_knowledge_points([{
+            "id": f"proj-{doc['_id']}",
+            "category": "project",
+            "text": format_project_chunk(doc),
+            "metadata": {
+                "project_id": str(doc["_id"]),
+                "project_name": doc.get("name"),
+                "location": doc.get("location"),
+                "rera": doc.get("rera_registration_number"),
+            },
+        }])
+        logger.info("Indexed project %r into Qdrant", doc.get("name"))
+    except Exception as e:
+        logger.warning("Vector sync for project %r failed: %s", doc.get("name"), e)
+
     return _project_to_out(doc)
 
 
@@ -60,8 +87,6 @@ async def create_unit(db: AsyncIOMotorDatabase, payload: PropertyUnitCreate) -> 
         "facing": payload.facing,
         "configuration": payload.configuration.value,
         "base_price": payload.base_price,
-        # FR-INV-004: price changes append to priceHistory, never overwrite
-        # — this is the initial entry, seeded at creation.
         "price_history": [{"price": payload.base_price, "effective_from": now, "effective_to": None}],
         "availability_status": payload.availability_status.value,
         "amenities": payload.amenities,
@@ -69,6 +94,29 @@ async def create_unit(db: AsyncIOMotorDatabase, payload: PropertyUnitCreate) -> 
     }
     result = await db.property_units.insert_one(doc)
     doc["_id"] = result.inserted_id
+
+    # Sync to Qdrant Vector DB
+    try:
+        p_name = project.get("name", "Residential Project")
+        p_loc = project.get("location", "Mumbai Region")
+        upsert_knowledge_points([{
+            "id": f"unit-{doc['_id']}",
+            "category": "unit_inventory",
+            "text": format_unit_chunk(doc, p_name, p_loc),
+            "metadata": {
+                "unit_id": str(doc["_id"]),
+                "project_id": str(payload.project_id),
+                "project_name": p_name,
+                "configuration": doc.get("configuration"),
+                "price": doc.get("base_price"),
+                "status": doc.get("availability_status"),
+                "location": p_loc,
+            },
+        }])
+        logger.info("Indexed unit %r into Qdrant", doc.get("unit_number"))
+    except Exception as e:
+        logger.warning("Vector sync for unit %r failed: %s", doc.get("unit_number"), e)
+
     return _unit_to_out(doc, project["name"], project["location"])
 
 
@@ -81,9 +129,6 @@ async def get_unit(db: AsyncIOMotorDatabase, unit_id: str) -> PropertyUnitOut:
 
 
 async def update_unit_price(db: AsyncIOMotorDatabase, unit_id: str, new_price: float) -> PropertyUnitOut:
-    """FR-INV-004 — price changes append to price_history with real
-    effective-date ranges; the prior entry's effective_to is closed out,
-    never overwritten or discarded."""
     doc = await db.property_units.find_one({"_id": ObjectId(unit_id)})
     if not doc:
         raise UnitNotFoundError(f"unit_id {unit_id!r} does not reference an existing PropertyUnit")
@@ -102,10 +147,6 @@ async def update_unit_price(db: AsyncIOMotorDatabase, unit_id: str, new_price: f
 
 
 async def update_unit_availability(db: AsyncIOMotorDatabase, unit_id: str, availability_status) -> PropertyUnitOut:
-    """FR-INV-002/003 — a manual staff correction. The automatic case (a
-    Deal reaching Booked) already happens internally via deal/service.py
-    and booking/service.py; this is for the exceptions — e.g. a unit
-    pulled from listing, or a booking reversed."""
     if not await db.property_units.find_one({"_id": ObjectId(unit_id)}):
         raise UnitNotFoundError(f"unit_id {unit_id!r} does not reference an existing PropertyUnit")
 
@@ -160,12 +201,10 @@ async def update_unit_details(db: AsyncIOMotorDatabase, unit_id: str, changes: d
 
 
 async def delete_unit(db: AsyncIOMotorDatabase, unit_id: str) -> None:
-    """Remove a unit that nothing refers to. A unit that is on a deal's shortlist, quoted, booked or
-    has a site visit keeps its record: deleting it would break those, so it is refused instead."""
     oid = _oid(unit_id)
     if not await db.property_units.find_one({"_id": oid}):
         raise UnitNotFoundError(f"unit_id {unit_id!r} does not reference an existing PropertyUnit")
-    forms = [oid, str(oid)]  # references are stored as either an ObjectId or its string
+    forms = [oid, str(oid)]
     used_by = {
         "deals": await db.deals.count_documents({"units_of_interest": {"$in": forms}}),
         "quotations": await db.quotations.count_documents({"unit_id": {"$in": forms}}),

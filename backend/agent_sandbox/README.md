@@ -1,76 +1,149 @@
-# NEXUS Agent Sandbox (Archived)
+# NEXUS Agent Sandbox — LangGraph Supervisor + Subagents
 
-> **Note:** The real-time voice pipeline built in this sandbox has been successfully integrated into the main FastAPI application (under `backend/app/api/v1/voice.py` and `backend/app/services/voice/`). 
-> This folder is preserved as a standalone development and testing environment for the NEXUS AI Voice Agent.
+Standalone development and testing environment for the NEXUS AI voice/text
+agent, built **only** with LangChain / LangGraph primitives. It mirrors the
+production multi-agent design (`docs/Agent_Architecture_V1.md`,
+`docs/MULTI_AGENT_PLAN.md`, `backend/app/services/agent_runtime/`) without
+needing MongoDB, the FastAPI app, or the frontend.
 
-This sandbox contains the full real-time bidirectional AI voice pipeline using **Twilio Media Streams**, **Deepgram Live STT**, **Groq (Qwen) LLM**, and **Deepgram Aura TTS**.
+## Architecture (what was fixed)
+
+The old sandbox was "something else": the voice server called the LLM
+directly (`llm.invoke`), bypassing the graph — so disclosure, the
+human-transfer gate, memory, and the subagents only existed on paper. Now:
+
+```
+                    ┌─────────────┐
+                    │ EVENT_ENTRY │  caller transcript / CLI input
+                    └──────┬──────┘
+                           ▼
+               ┌───────────────────┐
+               │ LOAD_CUSTOMER_    │  deterministic stage → default subagent
+               │     STATE         │
+               └──────┬────────────┘
+                      ▼
+               ┌─────────────────┐
+               │  NBA_DECISION   │  LLM closed-set choice + deterministic
+               └──────┬──────────┘  pre/post-filter (§3.3)
+                      ▼
+               ┌─────────────────┐
+               │  CHECK_STATE    │  deterministic human-transfer / opt-out
+               └──────┬──────────┘  gates (FR-GOV-006 — work even if LLM is down)
+                      ▼ (PURE router — no LLM calls in any conditional edge)
+      ┌───────────┬───┴───┬───────────┬────────────┬───────────┐
+      ▼           ▼       ▼           ▼            ▼           ▼
+ QUALIFY    PROPERTY  SITE_VISIT  QUOTATION   FOLLOW_UP   ESCALATION
+ (subagent) (subagent)(subagent)  (subagent)  (subagent)  (immediate, ungated)
+      │           │       │           │            │
+      └───────────┴───────┴───────────┴────────────┘
+                      ▼
+            ┌───────────────────┐
+            │ GOVERNANCE_CHECK   │──── Halted ──► graceful_conclude
+            └─────────┬──────────┘
+               Allowed│
+                      ▼
+            ┌───────────────────┐
+            │  EXECUTE_TOOL      │  parked tool requests (post-gate only)
+            └─────────┬──────────┘
+                      ▼
+            ┌───────────────────┐
+            │ UPDATE_MEMORY_&_   │  extract_preferences → summarize_call
+            │  EMIT_EVENT        │  (§6 running memory summary)
+            └───────────────────┘
+```
+
+Subagent → production counterpart mapping:
+
+| Sandbox subagent (`subagents.py`) | Production counterpart |
+|---|---|
+| `qualification` | `agent_runtime/agents/qualification.py` + `conversation/` brain |
+| `property` | `agent_runtime/agents/property_search.py` + `property_recommendation.py` |
+| `site_visit` | `agent_runtime/agents/site_visit.py` + `visit_agent/` |
+| `quotation` | `quotation_agent/` (code-computed money, human-confirmed PDF) |
+| `followup` | `followup/` (code timing/channel/guardrails, LLM phrases) |
+| `escalation` | `agent_runtime/agents/human_escalation.py` (FR-GOV-006) |
+
+Stage routing (`STAGE_TO_AGENT` in `prompts.py`, per `MULTI_AGENT_PLAN.md`):
+New / Contact Attempted / Contacted / Nurturing → qualification ·
+Qualified → site_visit · Site Visit Completed → quotation.
 
 ## File Structure
 
 ```
 agent_sandbox/
-├── __init__.py        — Package marker
-├── config.py          — Reads backend/.env
-├── llm.py             — Lazy ChatGroq factory (@lru_cache)
-├── prompts.py         — Versioned, layered prompt blocks
-├── graph.py           — Text-based LangGraph state machine 
-├── cli_tester.py      — Interactive terminal chat tester
-├── voice_server.py    — Standalone FastAPI real-time voice server (Twilio WebSockets)
-└── make_call.py       — Script to trigger outbound calls via Twilio REST API
+├── __init__.py    — package marker
+├── config.py      — reads backend/.env (Groq, Deepgram, Twilio, tunables)
+├── llm.py         — LangChain ChatGroq factory (dialogue / classifier / extraction)
+├── prompts.py     — versioned layered blocks per subagent + supervisor router prompt
+├── tools.py       — LangChain @tool registry (§4): RAG, inventory, slots,
+│                     quotation policy, follow-up draft, escalation intent.
+│                     Deterministic gates (transfer / opt-out regex) live here too.
+├── subagents.py   — the six subagent turn functions + allowed handoffs (§2/§3.2)
+├── graph.py       — supervisor graph (§3.1): disclosure → load → NBA → route →
+│                     subagent → governance → tool → extract → summarize.
+│                     Exports step_turn() (one cycle per caller message).
+├── cli_tester.py  — terminal chat against the supervisor (one step_turn per reply)
+├── voice_server.py— Twilio/Deepgram transport; every transcript goes through
+│                     step_turn() (voice_style=True, short spoken replies)
+└── make_call.py   — trigger an outbound call via Twilio REST API
 ```
+
+Rules the code enforces (not just documents):
+
+- Disclosure is hard-coded and opens every call — never LLM output (§5.2).
+- Conditional-edge functions are **pure**: no LLM calls inside any router
+  (the old `route_after_check` ran LLM classifiers mid-route — removed).
+- Human-transfer / opt-out gates are **deterministic regex first**
+  (mirror `orchestrator.detect_turn_goal` + conversation-brain `_STOP_PHRASES`);
+  the LLM classifier is fallback only — the gate works with the model down.
+- Subagents never invent inventory or prices: property text is grounded in
+  `lookup_property_matches` output; quotation turns never state figures.
+- Dialogue turns are **ReAct**: the qualification/property LLMs reason and call
+  RAG/inventory tools themselves (max 3 iterations/turn, single-shot fallback),
+  while classifiers/extraction stay at temperature 0 and gates stay in code.
+- `extract_preferences` is fill-only and no longer clobbers a terminal outcome
+  (`graceful_exit` / `opted_out` survive extraction); JSON fence parsing fixed.
 
 ## Prerequisites
 
-1. Add your API keys and Twilio credentials in `backend/.env`:
+1. API keys in `backend/.env`:
    ```env
    ESTATE360_GROQ_API_KEY=gsk_...
+   ESTATE360_GROQ_MODEL=qwen/qwen3.8-27b
    ESTATE360_DEEPGRAM_API_KEY=...
    ESTATE360_TELEPHONY_ACCOUNT_SID=AC...
    ESTATE360_TELEPHONY_AUTH_TOKEN=...
    ESTATE360_TWILIO_FROM_NUMBER=+1...
    ESTATE360_TEST_TARGET_NUMBER=+91...
    ```
-
-2. Dependencies must be installed in your `.venv`:
+2. Dependencies (from `backend/`):
    ```powershell
    & ".venv\Scripts\python.exe" -m pip install langchain-groq langgraph langchain-core python-dotenv twilio deepgram-sdk websockets fastapi uvicorn httpx
    ```
 
-## Running the Voice Agent (Standalone)
-
-You will need three terminal windows running in the `backend/` directory:
-
-**Terminal 1: Start the Voice Server**
-```powershell
-& ".venv\Scripts\python.exe" agent_sandbox/voice_server.py
-```
-
-**Terminal 2: Start ngrok**
-Twilio needs a public URL to reach your local server.
-```powershell
-.\ngrok.exe http 8000
-```
-*(Copy the `https://xxxx.ngrok-free.dev` URL it generates)*
-
-**Terminal 3: Trigger the Call**
-Run the call script with your ngrok URL.
-```powershell
-& ".venv\Scripts\python.exe" agent_sandbox/make_call.py --ngrok "https://xxxx.ngrok-free.dev"
-```
-
-Your phone will ring, and you can speak directly to NEXUS!
-
-## Key Voice Pipeline Features (v5)
-
-1. **Jitter Buffer Support:** We send audio packets at full speed to Twilio and let Twilio's internal jitter buffer smoothly pace the playback.
-2. **Echo Prevention:** Uses Twilio `mark` events and an `is_speaking` flag to automatically mute the STT while the agent is generating speech. This prevents the agent from transcribing its own voice.
-3. **Deepgram KeepAlive:** A dedicated background task sends `{"type": "KeepAlive"}` to Deepgram every 5 seconds to prevent the WebSocket from timing out while waiting for user input or LLM generation.
-4. **Twilio Silence KeepAlive:** Twilio drops calls if no media is sent for a while. We send empty silence packets (`\x7f`) when nobody is speaking to keep the line active.
-
 ## Running the Text Agent (CLI Tester)
-
-If you just want to test the LangGraph qualification logic without voice:
 
 ```powershell
 & ".venv\Scripts\python.exe" agent_sandbox/cli_tester.py --name "Rahul Sharma"
+& ".venv\Scripts\python.exe" agent_sandbox/cli_tester.py --name "Priya" --stage Qualified
 ```
+
+Commands: `/quit` `/state` `/agent` `/help`. Try "I want to talk to a human"
+(escalation), "stop calling me" (opt-out), or a Qualified stage (site-visit agent).
+
+## Running the Voice Agent
+
+Three terminals in `backend/`:
+
+```powershell
+# 1. Voice server (supervisor-backed)
+& ".venv\Scripts\python.exe" agent_sandbox/voice_server.py
+# 2. Public URL for Twilio
+.\ngrok.exe http 8000
+# 3. Trigger the call (stage rides along: ?lead_stage=Qualified&lead_name=Priya)
+& ".venv\Scripts\python.exe" agent_sandbox/make_call.py --ngrok "https://xxxx.ngrok-free.dev"
+```
+
+Note: `make_call.py` uses the base `/twiml`; append
+`?lead_stage=Qualified&lead_name=Priya` to the TwiML URL when creating the
+call if you want the site-visit persona from the first second.

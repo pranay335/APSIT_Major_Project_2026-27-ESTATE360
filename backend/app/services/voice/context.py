@@ -40,6 +40,7 @@ class ConversationContext(BaseModel):
     recent_turns: list[Any] = Field(default_factory=list)
     current_user_utterance: str
     current_goal: str
+    rag_knowledge: str | None = None
     diagnostics: ContextDiagnostics = Field(default_factory=ContextDiagnostics)
 
     def format_system_prompt(self) -> str:
@@ -58,6 +59,13 @@ class ConversationContext(BaseModel):
             f"=== QUESTION STATUS ===\n{self.question_state}",
         ]
 
+        if self.rag_knowledge:
+            sections.append(
+                f"=== RELEVANT PROJECT & INVENTORY KNOWLEDGE (QDRANT VECTOR DB) ===\n"
+                f"{self.rag_knowledge}\n"
+                "- Ground all factual statements about amenities, floor plans, RERA, possession, and pricing strictly in this knowledge."
+            )
+
         if self.conversation_summary:
             sections.append(f"=== CONVERSATION SUMMARY ===\n{self.conversation_summary}")
 
@@ -65,14 +73,34 @@ class ConversationContext(BaseModel):
             f"=== CURRENT USER MESSAGE ===\n\"{self.current_user_utterance}\""
         )
 
-        guidance = (
-            "=== INSTRUCTIONS FOR RESPONSE ===\n"
-            "- Never ask for information already marked 'answered' or present in CUSTOMER QUALIFICATION STATE.\n"
-            "- If the user corrected a previous preference (e.g. from 2BHK to 3BHK), the value in CUSTOMER QUALIFICATION STATE is authoritative.\n"
-            "- If there is any contradiction between CONVERSATION SUMMARY and CUSTOMER QUALIFICATION STATE, the values in CUSTOMER QUALIFICATION STATE are absolute ground truth.\n"
-            "- If all core fields are answered, summarize their requirements and transition to property recommendations.\n"
-            "- Acknowledge their message naturally and focus exclusively on the remaining information needed or next steps."
-        )
+        if self.current_goal == "site_visit" or self.qualification_state.get("stage") == "Qualified":
+            guidance = (
+                "=== INSTRUCTIONS FOR RESPONSE (SITE VISIT BOOKING) ===\n"
+                "- This is a follow-up call to book a site visit for an already QUALIFIED buyer who received our matched properties on email.\n"
+                "- Speak naturally, concisely, and conversationally in 1-2 spoken sentences (under 35 words). No markdown or bullet points.\n"
+                "- When the caller names a property or option (e.g. Sea Breeze, Palm Meadows, Grandeur), acknowledge it warmly and ask for their preferred day and time (e.g. this Saturday or Sunday morning).\n"
+                "- When they provide a day and time, explicitly confirm: 'Wonderful! Your site visit for [Property] is confirmed for [Day/Time]. Our site manager will be ready to welcome you. Have a great day!'\n"
+                "- NEVER re-qualify the lead or ask about budget, configuration, or timeline."
+            )
+        elif getattr(state, 'brochure_dispatched', False):
+            # Brochure closing line already delivered — only allow polite farewell now
+            guidance = (
+                "=== INSTRUCTIONS FOR RESPONSE (CALL CLOSING) ===\n"
+                "- You have ALREADY told the customer that matched properties were sent to their email and that the site visit agent will call.\n"
+                "- Do NOT repeat that message again.\n"
+                "- If the caller says anything further (e.g. 'Yes', 'Thank you', 'Hello', 'Okay'), reply ONLY with a warm farewell: 'You are most welcome! Have a wonderful day!' and end the call.\n"
+                "- Do NOT offer new information, re-qualify, or repeat the properties email line."
+            )
+        else:
+            guidance = (
+                "=== INSTRUCTIONS FOR RESPONSE ===\n"
+                "- Speak naturally, concisely, and conversationally in 1-2 spoken sentences (under 35 words). Never use lists, bullet points, or markdown.\n"
+                "- If the user expresses disinterest (e.g. 'not interested', 'stop calling', 'not looking', 'no thanks'): politely say 'Understood, thank you for your time. I will update our records so you won't be contacted again. Have a great day!' and stop.\n"
+                "- If the user just greeted (e.g. 'Hello?', 'Hi'), introduce yourself warmly: 'Hello Sir or Ma'am! This is NEXUS from Estate360. We noticed your interest in Mumbai properties. Are you currently exploring or looking to purchase a home?'\n"
+                "- Never ask for information already present in CUSTOMER QUALIFICATION STATE.\n"
+                "- As soon as the customer mentions their preferred location or configuration, briefly highlight our matching projects from inventory.\n"
+                "- Before ending the call, say the following EXACTLY ONCE (and ONLY ONCE): 'I have shared the matching properties according to your needs on your email, and our site visit scheduling agent will call you back shortly to help you choose your preferred home and schedule your tour. Have a wonderful day!' then end politely."
+            )
         sections.append(guidance)
 
         return "\n\n".join(sections)
@@ -227,6 +255,28 @@ class ContextManager:
         # Layer 6: Current User Utterance
         clean_utterance = current_user_utterance.strip()
 
+        # RAG retrieval from Qdrant Vector DB
+        rag_knowledge = None
+        rag_query = clean_utterance
+        if state.location and state.location.lower() not in clean_utterance.lower():
+            rag_query = f"{clean_utterance} in {state.location}"
+        elif not rag_query or len(rag_query) <= 3:
+            if state.location:
+                rag_query = f"Properties in {state.location}"
+            elif state.configuration:
+                rag_query = f"{state.configuration} homes in Mumbai"
+
+        if rag_query and len(rag_query) >= 3:
+            try:
+                from app.services.knowledge.service import search_knowledge
+                chunks = search_knowledge(rag_query, k=2, score_threshold=0.30)
+                if not chunks and state.location:
+                    chunks = search_knowledge(f"Estate360 {state.location}", k=2, score_threshold=0.30)
+                if chunks:
+                    rag_knowledge = "\n---\n".join(c.get("text", str(c)) for c in chunks)
+            except Exception:
+                pass
+
         # Diagnostics measurement
         summary_len = len(summary) if summary else 0
         state_len = len(customer_facts)
@@ -259,5 +309,6 @@ class ContextManager:
             recent_turns=bounded_turns,
             current_user_utterance=clean_utterance,
             current_goal=state.goal,
+            rag_knowledge=rag_knowledge,
             diagnostics=diagnostics,
         )
