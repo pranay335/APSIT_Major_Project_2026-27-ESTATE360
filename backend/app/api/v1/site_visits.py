@@ -238,6 +238,21 @@ class ConcludeIn(BaseModel):
     outcome: Literal["positive", "negative", "revisit"] = "positive"
 
 
+class ConcludeForLeadIn(ConcludeIn):
+    lead_id: str
+
+
+@router.post("/conclude", response_model=SiteVisitOut)
+async def post_conclude_for_lead(payload: ConcludeForLeadIn, db: AsyncIOMotorDatabase = Depends(get_db), llm: LLMClient | None = Depends(get_llm)):
+    """The lead page's Conclude button: closes the open visit, or records one as held now when none was booked."""
+    from app.services.visit_agent.service import VisitAgentError, conclude_for_lead
+
+    try:
+        return await conclude_for_lead(db, llm, payload.lead_id, payload.outcome)
+    except VisitAgentError as e:
+        raise _visit_error(e)
+
+
 @router.post("/{visit_id}/conclude", response_model=SiteVisitOut)
 async def post_conclude(visit_id: str, payload: ConcludeIn, db: AsyncIOMotorDatabase = Depends(get_db), llm: LLMClient | None = Depends(get_llm)):
     """Close the visit by hand: it happened, and it went well / badly / the lead wants another look."""

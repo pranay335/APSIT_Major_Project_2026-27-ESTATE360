@@ -451,6 +451,33 @@ async def conclude_visit(db: AsyncIOMotorDatabase, llm: LLMClient | None, visit_
     return _to_out(await _visit_doc(db, visit_id))
 
 
+async def conclude_for_lead(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_id: str, outcome: str, *, now: datetime | None = None) -> SiteVisitOut:
+    """The lead page's Conclude button. Closes the lead's open visit; when none was booked (the lead was met in person,
+    or picked no time) it records the visit as held now and closes that, so the pipeline has a visit to show."""
+    now = now or datetime.now(timezone.utc)
+    lead = await get_lead(db, lead_id)
+    if not lead:
+        raise VisitAgentError("Lead not found.")
+    open_visit = await db.site_visits.find_one({"lead_id": lead["_id"], "evaluation": {"$exists": False}}, sort=[("created_at", -1)])
+    if open_visit:
+        return await conclude_visit(db, llm, str(open_visit["_id"]), outcome, now=now)
+    deal = await _open_deal(db, lead["_id"])
+    if not deal:
+        raise VisitAgentError("This lead has no open deal, so there is no visit to conclude.")
+    await db.visit_invitations.update_many({"lead_id": lead["_id"], "status": "pending"}, {"$set": {"status": "closed"}})
+    unit = deal.get("confirmed_unit_id") or next(iter(deal.get("units_of_interest") or []), None)
+    created = await db.site_visits.insert_one({
+        "lead_id": lead["_id"], "deal_id": deal["_id"], "unit_id": ObjectId(str(unit)) if unit and ObjectId.is_valid(str(unit)) else None,
+        "scheduled_at": now, "assigned_agent_id": "Manual", "attended": None, "feedback": None, "follow_up_action_triggered": None,
+        "reminders": {}, "created_at": now, "updated_at": now,
+    })
+    try:  # Qualified / Quotation Sent -> Site Visit Scheduled, so the stage can then complete; later stages are left alone
+        await update_deal_stage(db, str(deal["_id"]), DealStageUpdate(stage=LeadStage.SITE_VISIT_SCHEDULED, actor="Manual"))
+    except InvalidDealStageTransitionError:
+        pass
+    return await conclude_visit(db, llm, str(created.inserted_id), outcome, now=now)
+
+
 async def request_lead_feedback(db: AsyncIOMotorDatabase, visit_id: str, *, now: datetime | None = None, reminder: bool = False) -> bool:
     from app.services.portal import purposes  # noqa: F401
     from app.services.portal.service import create_link

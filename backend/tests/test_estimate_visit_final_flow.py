@@ -308,3 +308,33 @@ async def test_a_deal_booked_without_a_visit_shows_no_visit_step_so_the_two_pipe
     steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
     assert steps["visit"]["status"] == "skipped" and "before a visit" in steps["visit"]["detail"]
     assert steps["final"]["status"] == "skipped"
+
+
+async def test_the_conclude_button_works_even_when_no_visit_was_booked(client, db, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "estate360_final_quotation_auto_send", True)
+    lead_id, *_ = await _after_the_call(client, db, prefer=False)
+    await _tick(db)
+    assert (await _confirm(client, lead_id)).status_code == 200
+    await _tick(db)                                           # visit times are emailed; the lead has picked nothing
+    assert await db.site_visits.count_documents({}) == 0
+
+    r = await client.post("/api/v1/site-visits/conclude", json={"lead_id": lead_id, "outcome": "positive"})
+    assert r.status_code == 200, r.text
+    assert await _stage(client, lead_id) == "SiteVisitCompleted"
+    assert (await db.visit_invitations.find_one({}))["status"] == "closed"            # the open time options no longer apply
+    assert (await _tick(db)).actions == {"quotation_delivered": 1}
+    steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    assert steps["visit"]["status"] == "done" and steps["final"]["status"] == "done"
+
+
+async def test_concluding_a_booked_deal_records_the_visit_without_moving_the_stage_back(client, db):
+    lead_id, *_ = await _after_the_call(client, db)
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"customer_state.stage": "Booked"}})
+    await db.deals.update_many({"lead_id": ObjectId(lead_id)}, {"$set": {"stage": "Booked"}})
+    r = await client.post("/api/v1/site-visits/conclude", json={"lead_id": lead_id, "outcome": "positive"})
+    assert r.status_code == 200, r.text
+    assert await _stage(client, lead_id) == "Booked"
+    steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    assert steps["visit"]["status"] == "done"

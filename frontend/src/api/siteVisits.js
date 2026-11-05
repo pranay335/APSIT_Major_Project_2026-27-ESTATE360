@@ -87,6 +87,11 @@ export async function listVisitInvitations(leadId) {
 }
 
 // A person closes the visit by hand: outcome is "positive", "negative" or "revisit". Nothing is sent to the lead.
+export async function concludeVisitForLead(leadId, outcome) {
+  const { data } = await apiClient.post("/site-visits/conclude", { lead_id: leadId, outcome });
+  return data;
+}
+
 export async function concludeVisit(visitId, outcome) {
   const { data } = await apiClient.post(`/site-visits/${visitId}/conclude`, { outcome });
   return data;
