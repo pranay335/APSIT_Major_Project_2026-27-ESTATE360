@@ -58,7 +58,7 @@ def build_selection_email(name: str, project: dict, unit: dict, preferred_visit:
     return text, html
 
 
-async def send_selection_email(db: AsyncIOMotorDatabase, lead_id: str, deal_id: str, unit_id: str) -> str:
+async def send_selection_email(db: AsyncIOMotorDatabase, lead_id: str, deal_id: str, unit_id: str, *, force: bool = False) -> str:
     """Returns sent | skipped:<why> | blocked | failed. Sent once per (deal, unit) choice."""
     lead = await get_lead(db, lead_id)
     if not lead:
@@ -70,7 +70,7 @@ async def send_selection_email(db: AsyncIOMotorDatabase, lead_id: str, deal_id: 
     if not unit or not project:
         return "skipped:no_unit"
     related = {"purpose": "property_selected", "deal_id": deal_id, "unit_id": unit_id}
-    if await db.outbox.find_one({
+    if not force and await db.outbox.find_one({
         "lead_id": lead["_id"], "status": {"$in": _DELIVERED}, **{f"related.{k}": v for k, v in related.items()},
     }):
         return "skipped:already_sent"

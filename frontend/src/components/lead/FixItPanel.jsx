@@ -15,7 +15,7 @@ const SEVERITY = {
   info: { box: "border-info/30 bg-info/5", icon: Info, tone: "text-info" },
 };
 
-export default function FixItPanel({ leadId, refreshKey, onChanged, onOpenContact }) {
+export default function FixItPanel({ leadId, refreshKey, onChanged, onOpenContact, onAnchor }) {
   const [recovery, setRecovery] = useState(null);
   const [pending, setPending] = useState(null); // { fix, problem } waiting for the person to confirm
   const [busyKey, setBusyKey] = useState(null);
@@ -49,7 +49,8 @@ export default function FixItPanel({ leadId, refreshKey, onChanged, onOpenContac
   function press(fix, problem) {
     if (fix.kind === "dialog") return onOpenContact?.();
     if (fix.kind === "anchor") {
-      document.querySelector(fix.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (onAnchor) onAnchor(fix.anchor);
+      else document.querySelector(fix.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
       return undefined;
     }
     if (fix.confirm) return setPending({ fix, problem });

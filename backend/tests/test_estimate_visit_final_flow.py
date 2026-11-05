@@ -139,3 +139,14 @@ def test_a_final_quotation_is_the_last_step_of_the_tracker():
     from app.services.channels.email_theme import STEPS
 
     assert STEPS == ("Properties", "Your choice", "Estimate", "Site visit", "Final quotation")
+
+
+async def test_a_person_can_resend_the_shortlist_and_selected_home_emails(client, db):
+    lead_id, units, deal, wanted = await _after_the_call(client, db)
+    base = f"/api/v1/leads/{lead_id}/journey/emails"
+    before = await db.outbox.count_documents({"lead_id": ObjectId(lead_id), "channel": "email"})
+    assert (await client.post(f"{base}/selection")).status_code == 200
+    assert (await client.post(f"{base}/shortlist")).status_code == 200
+    assert await db.outbox.count_documents({"lead_id": ObjectId(lead_id), "channel": "email"}) == before + 2
+    assert (await client.post(f"{base}/nope")).status_code == 404
+    assert (await client.post(f"/api/v1/leads/{ObjectId()}/journey/emails/shortlist")).status_code == 404

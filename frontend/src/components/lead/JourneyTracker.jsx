@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home, FileCheck2 } from "lucide-react";
-import { getJourney, ringAboutShortlist } from "../../api/leads";
+import { getJourney, ringAboutShortlist, sendJourneyEmail } from "../../api/leads";
+import { confirmQuotation } from "../../api/quotations";
+import { offerTimes } from "../../api/siteVisits";
+import { runNextAction } from "../../api/orchestrator";
 import ConfirmDialog from "../ui/ConfirmDialog";
+import { useToast } from "../ui/Toast";
 import { formatCurrency, formatRelativeTime } from "../../utils/format";
 
-// The buying journey of one lead, drawn from the server's /journey view:
-//   shortlist emailed -> home chosen -> confirmation call -> estimate quotation -> site visit -> final quotation
-// so a person can see where the lead is, how they chose their home (email link, call or a person) and what is
-// holding them up, without reading the outbox and the call log.
+// The pipeline of one lead, drawn from the server's /journey view: one card per step, each with the button that
+// drives it.
+//   1 shortlist email -> 2 their choice -> 3 confirmation call -> 4 estimate -> 5 site visit -> 6 final quotation
+// Every button that sends something or rings a phone asks first and says who it goes to; the server still applies
+// consent, Do-Not-Call and calling-hours checks.
 const STEP_ICON = { shortlist: Mail, selection: Home, call: Phone, quotation: Receipt, visit: MapPin, final: FileCheck2 };
 
 const STATUS = {
@@ -19,13 +24,83 @@ const STATUS = {
   failed: { ring: "bg-danger text-white", text: "text-danger", label: "Needs attention", Icon: AlertTriangle },
 };
 
-export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
+// The button(s) for one step, given the whole journey. `ask` is what the confirm dialog says; `run` does it.
+function actionsFor(step, journey, name, email) {
+  const by = Object.fromEntries(journey.steps.map((s) => [s.key, s]));
+  const open = journey.has_deal && journey.stage !== "Lost";
+  const who = name || "the lead";
+  const whoMail = `${who}${email ? ` (${email})` : ""}`;
+  switch (step.key) {
+    case "shortlist":
+      if (!open) return [];
+      return [{
+        key: "shortlist", icon: Mail, label: step.status === "done" ? "Resend email" : "Send email", primary: step.status !== "done",
+        title: step.status === "done" ? "Resend the shortlist email?" : "Send the shortlist email?",
+        ask: `${whoMail} is emailed their matched homes with a button to choose one. Email consent is checked first.`,
+        run: (id) => sendJourneyEmail(id, "shortlist"), done: "Shortlist email sent.",
+      }];
+    case "selection":
+      if (step.status !== "done") return [];
+      return [{
+        key: "selection", icon: Mail, label: "Resend email", primary: false,
+        title: "Resend the chosen-home email?", ask: `${whoMail} is emailed the home they chose and the visit time they asked for.`,
+        run: (id) => sendJourneyEmail(id, "selection"), done: "Chosen-home email sent.",
+      }];
+    case "call":
+      if (!open || step.status === "active") return [];
+      return [{
+        key: "call", icon: Phone, label: step.status === "done" ? "Ring again" : "Ring now", primary: by.selection?.status !== "done",
+        title: "Ring the lead now?",
+        ask: `The AI agent phones ${who} to ask which of the emailed homes they want and when they would like to visit. It uses the same consent, Do-Not-Call and calling-hours checks as every call.`,
+        run: (id) => ringAboutShortlist(id), done: "Calling now. The step updates when they answer.",
+      }];
+    case "quotation":
+    case "final":
+      if (step.status === "waiting" && step.quotation_id) {
+        return [{
+          key: step.key, icon: FileCheck2, label: "Review & send", primary: true,
+          title: `Confirm and send the ${step.key === "final" ? "final" : "estimate"} quotation?`,
+          ask: `The quotation PDF goes to ${who} by email${step.total ? ` (total ${formatCurrency(step.total)})` : ""}.`,
+          run: () => confirmQuotation(step.quotation_id), done: "Quotation sent.",
+        }];
+      }
+      if (step.key === "quotation" && step.status === "pending" && by.selection?.status === "done") {
+        return [{
+          key: "draft", icon: Receipt, label: "Draft now", primary: false,
+          title: "Draft the estimate now?", ask: "The agent drafts the estimate and holds it for you to confirm. Nothing is sent to the lead yet.",
+          run: (id) => runNextAction(id), done: "Estimate drafted. Review it to send.",
+        }];
+      }
+      return [];
+    case "visit":
+      if (step.status === "pending" && by.quotation?.status === "done") {
+        return [{
+          key: "visit", icon: MapPin, label: "Send time options", primary: true,
+          title: "Send visit times?", ask: `${who} is sent three visit times to choose from.`,
+          run: (id) => offerTimes(id), done: "Visit times sent.",
+        }];
+      }
+      if (step.status === "active") {
+        return [{
+          key: "visit", icon: MapPin, label: "Resend time options", primary: false,
+          title: "Send fresh visit times?", ask: `${who} gets a new set of three times; the earlier set is replaced.`,
+          run: (id) => offerTimes(id), done: "Visit times sent.",
+        }];
+      }
+      return [];
+    default:
+      return [];
+  }
+}
+
+export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey, onChanged }) {
   const [journey, setJourney] = useState(null);
   const [failed, setFailed] = useState(false);
-  const [ringing, setRinging] = useState(false);
-  const [note, setNote] = useState(null); // { ok, text }
-  const [confirming, setConfirming] = useState(false); // asking before the phone rings
+  const [pending, setPending] = useState(null); // the action waiting for a yes
+  const [busy, setBusy] = useState(null);
+  const { notify } = useToast();
 
+  const load = () => getJourney(leadId).then((j) => { setJourney(j); setFailed(false); }).catch(() => setFailed(true));
   useEffect(() => {
     let cancelled = false;
     getJourney(leadId)
@@ -34,85 +109,80 @@ export default function JourneyTracker({ leadId, refreshKey, onChanged }) {
     return () => { cancelled = true; };
   }, [leadId, refreshKey]);
 
-  async function ring() {
-    setConfirming(false);
-    setRinging(true);
-    setNote(null);
+  async function run(action) {
+    setPending(null);
+    setBusy(action.key);
     try {
-      await ringAboutShortlist(leadId);
-      setNote({ ok: true, text: "Calling the lead now to ask which home they want. It will show here as soon as they answer." });
-      const j = await getJourney(leadId);
-      setJourney(j);
-      onChanged?.();
+      await action.run(leadId);
+      notify(action.done, { tone: "success" });
     } catch (err) {
-      setNote({ ok: false, text: err.response?.data?.error?.message ?? "Couldn't place the call." });
+      const data = err.response?.data;
+      notify(data?.error?.message ?? data?.detail?.error?.message ?? "That didn't work.", { tone: "error" });
     } finally {
-      setRinging(false);
+      setBusy(null);
+      load();
+      onChanged?.();
     }
   }
 
-  if (failed && !journey) {
-    return <p className="text-sm text-neutral" role="status">The buying journey couldn't be loaded.</p>;
-  }
-  if (!journey) return <div className="h-24 rounded-xl bg-gray-50 animate-pulse" aria-hidden="true" />;
-
-  const byKey = Object.fromEntries(journey.steps.map((s) => [s.key, s]));
-  const canRing =
-    journey.stage === "Qualified" && journey.has_deal && byKey.selection?.status !== "done" &&
-    ["pending", "failed", "skipped"].includes(byKey.call?.status) && byKey.shortlist?.status !== "pending";
+  if (failed && !journey) return <p className="text-sm text-neutral" role="status">The pipeline couldn't be loaded.</p>;
+  if (!journey) return <div className="h-40 rounded-xl bg-gray-50 animate-pulse" aria-hidden="true" />;
 
   return (
     <div>
-      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6" aria-label="Buying journey">
+      <ol className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6" aria-label="Pipeline">
         {journey.steps.map((step, i) => {
           const st = STATUS[step.status] ?? STATUS.pending;
           const Icon = STEP_ICON[step.key];
           const current = journey.current === step.key;
+          const actions = actionsFor(step, journey, leadName, leadEmail);
           return (
             <li
               key={step.key}
-              className={`rounded-xl border p-3 ${current ? "border-primary/40 bg-primary/5" : "border-gray-200 bg-surface"}`}
+              className={`rounded-xl border p-3 flex flex-col ${current ? "border-primary/40 bg-primary/5" : "border-gray-200 bg-surface"}`}
               aria-current={current ? "step" : undefined}
             >
               <div className="flex items-center gap-2">
                 <span className={`w-7 h-7 shrink-0 rounded-full flex items-center justify-center ${st.ring}`}>
                   <st.Icon size={13} strokeWidth={2.5} className={step.status === "active" ? "animate-spin" : undefined} />
                 </span>
-                <span className="text-[11px] font-semibold text-gray-500">{i + 1}</span>
                 <span className="text-sm font-semibold text-gray-900 leading-tight flex items-center gap-1">
                   <Icon size={13} className="text-gray-400 shrink-0" />
-                  {step.label}
+                  {i + 1}. {step.label}
                 </span>
               </div>
               <p className={`mt-2 text-[11px] font-medium ${st.text}`}>{st.label}{step.at ? ` · ${formatRelativeTime(step.at)}` : ""}</p>
-              {step.detail && <p className="mt-1 text-xs text-gray-700 leading-snug">{step.detail}</p>}
+              {step.detail && <p className="mt-1 text-xs text-gray-700 leading-snug flex-1">{step.detail}</p>}
               {(step.key === "quotation" || step.key === "final") && step.total ? (
                 <p className="mt-1 text-xs font-medium text-gray-900">{formatCurrency(step.total)}</p>
               ) : null}
+              {actions.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {actions.map((a) => (
+                    <button
+                      key={a.key}
+                      type="button"
+                      onClick={() => setPending(a)}
+                      disabled={busy !== null}
+                      className={`${a.primary ? "btn-primary" : "btn-secondary"} btn-sm inline-flex items-center gap-1.5 disabled:opacity-60`}
+                    >
+                      {busy === a.key ? <Loader2 size={13} className="animate-spin" /> : <a.icon size={13} />}
+                      {a.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </li>
           );
         })}
       </ol>
-      {(canRing || note) && (
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          {canRing && (
-            <button type="button" onClick={() => setConfirming(true)} disabled={ringing} className="btn-primary btn-sm inline-flex items-center gap-2">
-              {ringing ? <Loader2 size={14} className="animate-spin" /> : <Phone size={14} />}
-              {ringing ? "Calling…" : "Ring them now to confirm their home"}
-            </button>
-          )}
-          {note && (
-            <p role="status" className={`text-xs ${note.ok ? "text-success" : "text-danger"}`}>{note.text}</p>
-          )}
-        </div>
-      )}
       <ConfirmDialog
-        open={confirming}
-        title="Ring the lead now?"
-        description="The AI agent phones the lead to ask which of the emailed homes they want. It uses the same consent, Do-Not-Call and calling-hours checks as every call."
-        confirmLabel="Ring now"
-        onConfirm={ring}
-        onCancel={() => setConfirming(false)}
+        open={!!pending}
+        title={pending?.title ?? ""}
+        description={pending?.ask ?? ""}
+        confirmLabel={pending?.label ?? "Confirm"}
+        onConfirm={() => run(pending)}
+        onCancel={() => setPending(null)}
       />
     </div>
   );

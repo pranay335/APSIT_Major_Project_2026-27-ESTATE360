@@ -48,8 +48,8 @@ def _thanks_body(name: str) -> str:
     )
 
 
-async def send_qualified_email(db: AsyncIOMotorDatabase, lead_id: str, *, matches: list | None = None) -> str:
-    """Returns what happened: sent_matches | sent_thanks | skipped:<why> | blocked | failed."""
+async def send_qualified_email(db: AsyncIOMotorDatabase, lead_id: str, *, matches: list | None = None, force: bool = False) -> str:
+    """Returns what happened: sent_matches | sent_thanks | skipped:<why> | blocked | failed. `force` is a person pressing Send/Resend."""
     lead = await get_lead(db, lead_id)
     if not lead:
         return "skipped:no_lead"
@@ -71,7 +71,7 @@ async def send_qualified_email(db: AsyncIOMotorDatabase, lead_id: str, *, matche
         "lead_id": lead["_id"], "status": {"$in": _DELIVERED},
         **{f"related.{key}": value for key, value in related.items()},
     })
-    if already:
+    if already and not force:
         return "skipped:already_sent"
 
     name = lead.get("name", "")

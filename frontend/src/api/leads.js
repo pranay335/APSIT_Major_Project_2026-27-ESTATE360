@@ -105,3 +105,9 @@ export async function runRecoveryFix(fix) {
   const { data } = await apiClient.request({ method: fix.method, url: fix.route, data: fix.body });
   return data;
 }
+
+// A person presses Send / Resend on the shortlist or chosen-home email ("shortlist" | "selection").
+export async function sendJourneyEmail(leadId, which) {
+  const { data } = await apiClient.post(`/leads/${leadId}/journey/emails/${which}`);
+  return data;
+}
