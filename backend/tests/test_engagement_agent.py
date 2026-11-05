@@ -37,11 +37,14 @@ def db(client):
 _n = [0]
 
 
-async def _lead(client, *, consent=("whatsapp",)):
+async def _lead(client, *, consent=("whatsapp",), email=None):
     _n[0] += 1
     camp = await client.post("/api/v1/campaigns", json={"type": "parent", "name": "P", "source_type": "digital", "start_date": "2026-01-01"})
     child = await client.post("/api/v1/campaigns", json={"type": "child", "parent_id": camp.json()["id"], "name": "C", "source_type": "digital", "start_date": "2026-01-01"})
-    lead_id = (await client.post("/api/v1/leads", json={"name": "Asha Rao", "phone": f"98740{_n[0]:05d}", "campaign_id": child.json()["id"], "channel": "webform"})).json()["id"]
+    body = {"name": "Asha Rao", "phone": f"98740{_n[0]:05d}", "campaign_id": child.json()["id"], "channel": "webform"}
+    if email:
+        body["email"] = email
+    lead_id = (await client.post("/api/v1/leads", json=body)).json()["id"]
     for ch in consent:
         await client.patch(f"/api/v1/leads/{lead_id}/consent", json={"channel": ch, "granted": True})
     return lead_id
@@ -101,7 +104,7 @@ async def test_a_quiet_new_lead_gets_one_details_request_with_a_link(client, db)
 
 async def test_answering_fully_qualifies_the_lead_creates_the_deal_and_matches_units(client, db):
     unit = await _unit(client)
-    lead_id = await _lead(client)
+    lead_id = await _lead(client, consent=("whatsapp", "email"), email="asha.qualified@example.com")
     await _tick(db, now=datetime.now(UTC) + timedelta(days=2))
     token = _token(await _outbox(client, lead_id))
     resp = await client.post(f"/api/v1/portal/{token}/submit", json={"answers": {
@@ -112,6 +115,8 @@ async def test_answering_fully_qualifies_the_lead_creates_the_deal_and_matches_u
     assert lead["customer_state"]["intent"] == "interested"
     deal = (await client.get("/api/v1/deals", params={"lead_id": lead_id})).json()[0]
     assert deal["units_of_interest"] == [unit]
+    mail = await db.outbox.find_one({"lead_id": ObjectId(lead_id), "channel": "email", "subject": {"$regex": "Matched Properties"}})
+    assert mail and mail["status"] == "simulated" and "Matched Properties" in mail["subject"]
     history = [e["to_stage"] for e in (await client.get(f"/api/v1/leads/{lead_id}/stage-history")).json()]
     assert history[-2:] == ["Contacted", "Qualified"]
     assert (await client.post(f"/api/v1/portal/{token}/submit", json={"answers": {"interest": "looking"}})).status_code == 410  # single use

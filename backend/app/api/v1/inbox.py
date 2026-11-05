@@ -37,10 +37,10 @@ def _err(status: int, code: str, message: str) -> HTTPException:
 
 
 @router.get("", response_model=list[EscalationOut])
-async def get_inbox(status: str = "open", db: AsyncIOMotorDatabase = Depends(get_db)):
+async def get_inbox(status: str = "open", lead_id: str | None = None, db: AsyncIOMotorDatabase = Depends(get_db)):
     if status not in ("open", "resolved", "dismissed", "all"):
         raise _err(400, "invalid_status", "status must be open, resolved, dismissed or all")
-    return await list_escalations(db, status)
+    return await list_escalations(db, status, lead_id=lead_id)
 
 
 @router.get("/count")

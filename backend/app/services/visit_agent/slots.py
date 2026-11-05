@@ -80,3 +80,14 @@ def pick_slots(slots: list[datetime], n: int = 3) -> list[datetime]:
 def label(dt: datetime) -> str:
     """e.g. 'Tue 14 Oct, 11:00 AM IST'."""
     return _aware(dt).astimezone(IST).strftime("%a %d %b, %I:%M %p IST")
+
+
+def nearest_free_slot(slots: list[datetime], wanted: datetime, *, tolerance: timedelta = timedelta(minutes=90)) -> tuple[datetime | None, bool]:
+    """The free slot closest to `wanted`, and whether it is close enough to count as what they asked for.
+
+    (None, False) when there are no free slots. Ties go to the earlier slot."""
+    if not slots:
+        return None, False
+    wanted = _aware(wanted)
+    best = min(slots, key=lambda s: (abs((_aware(s) - wanted).total_seconds()), _aware(s)))
+    return best, abs(_aware(best) - wanted) <= tolerance

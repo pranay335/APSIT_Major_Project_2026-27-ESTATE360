@@ -58,6 +58,7 @@ class QuotationOut(BaseModel):
     human_approval_required: bool
     approved: bool
     version: int
+    kind: str | None = None  # "estimate" (before the visit) or "final" (after it)
     status: QuotationStatus
     sent_at: datetime | None = None
     buyer_response: str | None = None

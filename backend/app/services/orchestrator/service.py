@@ -16,13 +16,14 @@ Rules the orchestrator enforces:
     opening a governed qualification conversation); sending quotations,
     booking and scheduling stay with people, per the human-in-the-loop rules.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
 from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.qualified_email import SELECTION_WAIT_DAYS, shortlist_emailed_at
 from app.services.agent_runtime.service import attach_matched_units
 from app.services.conversation.service import (
     ConversationActiveError,
@@ -117,11 +118,21 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
             return Action.NO_ACTION, "No available inventory fits the preferences yet — wait for new inventory or revisit the preferences."
         if ctx.get("visit", {}).get("pending_invitation"):
             return Action.NO_ACTION, "Site-visit time options have been sent — waiting for the lead to pick one."
+        q = ctx.get("quotation", {})
+        if q.get("pending_confirmation"):
+            return Action.CONFIRM_QUOTATION, "A quotation for the home the lead chose is ready — a person confirms it, then it is sent."
+        if q.get("home_chosen") and not q.get("quoted"):
+            return Action.SEND_QUOTATION, "The lead chose a home from the shortlist — quote it before offering a visit."
         pc = ctx.get("property_call")
         if pc and pc["status"] == "calling":
             return Action.NO_ACTION, (
                 f"The AI is ringing the lead about their matched properties (call {pc['attempts']} of {pc['max_attempts']}) — "
-                "they pick a home and a visit time on the call. If it can't reach them, the slot link is sent instead."
+                "it confirms which home they want (the quotation and then the visit follow from that choice)."
+            )
+        if ctx.get("journey", {}).get("waiting_for_choice"):
+            return Action.NO_ACTION, (
+                "The shortlist has been emailed — waiting for the lead to choose a home (the email link, or the "
+                "confirmation call). The quotation follows once they do."
             )
         return Action.SCHEDULE_SITE_VISIT, "Qualified with a shortlist ready — offer the lead site-visit time slots."
 
@@ -136,7 +147,11 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
     if stage == LeadStage.SITE_VISIT_COMPLETED:
         q = ctx.get("quotation", {})
         if q.get("pending_confirmation"):
-            return Action.CONFIRM_QUOTATION, "A quotation PDF is ready — a person confirms it, then it is sent to the lead automatically."
+            return Action.CONFIRM_QUOTATION, "The final quotation is ready — a person confirms it, then it is sent to the lead."
+        if q.get("quoted") and q.get("has_final"):
+            return Action.AWAIT_BUYER_APPROVAL, "The final quotation is with the lead — follow up and record their approval."
+        if q.get("quoted"):
+            return Action.SEND_QUOTATION, "The visit is done and the lead holds only the negotiable quotation — send them the final quotation."
         if q.get("positive"):
             return Action.SEND_QUOTATION, "The visit went well — prepare the quotation for the flat the lead liked."
         return Action.SEND_QUOTATION, "Visit completed — raise a quotation for the unit they liked."
@@ -146,6 +161,11 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
             return Action.CONFIRM_QUOTATION, "An updated quotation is ready — a person confirms it, then it is sent to the lead."
         if ctx["pending_manager_approval"]:
             return Action.ESCALATE_TO_MANAGER, "A quotation's discount is waiting for a manager's approval before it can go out."
+        v = ctx.get("visit", {})
+        if v.get("pending_invitation"):
+            return Action.NO_ACTION, "Site-visit time options have been sent — waiting for the lead to pick one."
+        if not v.get("started"):
+            return Action.SCHEDULE_SITE_VISIT, "The quotation is with the lead — offer them site-visit time slots."
         return Action.AWAIT_BUYER_APPROVAL, "Quotation is with the buyer — follow up and record their approval when it comes."
 
     if stage == LeadStage.QUOTATION_APPROVED:
@@ -169,7 +189,7 @@ def _dry_run_governance(action: Action, lead_doc: dict, now: datetime, ctx: dict
         if not deliverable_channels(lead_doc):
             return [GovernanceCheck(rule="consent_check", passed=False, reason="No consent on WhatsApp or email (or no address) to send the booking form to")]
         return []
-    if action == Action.SEND_QUOTATION and ctx is not None and ctx.get("quotation", {}).get("positive"):
+    if action == Action.SEND_QUOTATION and ctx is not None and (ctx.get("quotation", {}).get("positive") or ctx.get("quotation", {}).get("home_chosen")):
         if not deliverable_channels(lead_doc):
             return [GovernanceCheck(rule="consent_check", passed=False, reason="No consent on WhatsApp or email (or no address) to send a quotation to")]
         return []
@@ -218,12 +238,21 @@ async def _gather_context(db: AsyncIOMotorDatabase, lead_doc: dict, now: datetim
         "has_preference": has_preference,
         "match_count": match_count,
         "pending_manager_approval": pending,
+        "journey": await _journey_context(db, lead_doc, deal, stage, now),
         "visit": await _visit_context(db, lead_doc),
         "quotation": await _quotation_context(db, lead_doc, deal),
         "booking": await _booking_context(db, deal),
         "property_call": await _property_call_state(db, lead_doc),
         "engagement": {"form_pending": bool(await db.engagement_requests.find_one({"lead_id": lead_doc["_id"], "status": "pending"}))},
     }
+
+
+async def _journey_context(db: AsyncIOMotorDatabase, lead_doc: dict, deal: dict | None, stage: LeadStage, now: datetime) -> dict:
+    """Is the lead still within the time they get to choose a home from the emailed shortlist?"""
+    if stage != LeadStage.QUALIFIED or not deal or deal.get("confirmed_unit_id"):
+        return {"waiting_for_choice": False}
+    emailed = await shortlist_emailed_at(db, lead_doc["_id"])
+    return {"waiting_for_choice": bool(emailed and now < emailed + timedelta(days=SELECTION_WAIT_DAYS))}
 
 
 async def _property_call_state(db: AsyncIOMotorDatabase, lead_doc: dict) -> dict | None:
@@ -247,10 +276,16 @@ async def _booking_context(db: AsyncIOMotorDatabase, deal: dict | None) -> dict:
 
 async def _quotation_context(db: AsyncIOMotorDatabase, lead_doc: dict, deal: dict | None) -> dict:
     pending = bool(deal and await db.quotations.find_one({"deal_id": deal["_id"], "awaiting_confirmation": True}))
+    quotes = [q async for q in db.quotations.find({"deal_id": deal["_id"]})] if deal else []
     return {
         "pending_confirmation": pending,
         "positive": lead_doc.get("customer_state", {}).get("visit_outcome") == "positive",
         "paused": bool(deal and deal.get("quotation_paused")),
+        # Quotation-first journey: a home was chosen from the shortlist email, and what has been quoted so far.
+        "home_chosen": bool(deal and deal.get("confirmed_unit_id")),
+        "quoted": any(q["status"] in ("Sent", "Accepted") for q in quotes),
+        # The FINAL quotation (after the visit) is out. Before that an estimate may be with the lead already.
+        "has_final": any(q.get("kind") == "final" and q["status"] in ("Sent", "Accepted") for q in quotes),
     }
 
 
@@ -260,6 +295,7 @@ async def _visit_context(db: AsyncIOMotorDatabase, lead_doc: dict) -> dict:
     return {
         "pending_invitation": inv is not None,
         "head_reviewed": bool(visit and visit.get("site_head_review") and not visit.get("evaluation")),
+        "started": inv is not None or visit is not None or bool(await db.visit_invitations.find_one({"lead_id": lead_doc["_id"]})),
     }
 
 
@@ -277,8 +313,8 @@ async def decide_next_action(
     q_ctx = ctx.get("quotation", {})
     if action == Action.CREATE_BOOKING and ctx.get("booking", {}).get("paused"):
         auto = False
-    if action == Action.SEND_QUOTATION and (not q_ctx.get("positive") or q_ctx.get("paused")):
-        auto = False  # only a positive visit is turned into a quotation automatically
+    if action == Action.SEND_QUOTATION and (not (q_ctx.get("positive") or q_ctx.get("home_chosen")) or q_ctx.get("paused")):
+        auto = False  # only a positive visit, or a home the lead chose, is turned into a quotation automatically
     checks = _dry_run_governance(action, lead_doc, now, ctx)
     failed = [c for c in checks if not c.passed]
     return NextAction(
@@ -370,6 +406,8 @@ async def _execute(
 
     if d.action == Action.SCHEDULE_SITE_VISIT:
         status = await run_visit_agent(db, llm, lead_id, now=now)
+        if status == "booked_preferred":
+            return res(RunStatus.EXECUTED, "Site visit booked at the time the lead asked for — the confirmation email is on its way.")
         if status in ("invited", "reinvited"):
             return res(RunStatus.EXECUTED, "Site-visit time options sent to the lead — they pick one from the link.")
         return res(RunStatus.NOTHING_TO_DO, f"Nothing was sent ({status.removeprefix('skipped:').replace('_', ' ')}).")

@@ -43,9 +43,23 @@ def _no_real_side_effects(monkeypatch):
     ):
         monkeypatch.setattr(settings, name, "")
     monkeypatch.setattr(settings, "estate360_force_email_channel", False)
+    monkeypatch.setattr(settings, "estate360_voice_warmup", False)  # no start-up LLM request from a test
+    monkeypatch.setattr(settings, "estate360_property_call_delay_seconds", 0)  # a call-end follow-up must not sleep in a test
+    monkeypatch.setattr(settings, "estate360_quotation_auto_send_after_call", False)  # a developer's .env turns these on; tests opt in
+    monkeypatch.setattr(settings, "estate360_visit_after_quotation_seconds", 0)
+    monkeypatch.setattr(settings, "estate360_final_quotation_auto_send", False)
     # Calling hours are a TRAI rule; tests assume the standard window, not a testing override.
     monkeypatch.setattr(settings, "estate360_governance_calling_hour_start", 9)
     monkeypatch.setattr(settings, "estate360_governance_calling_hour_end", 21)
+
+
+@pytest.fixture(autouse=True)
+def _no_vector_db_sync(monkeypatch):
+    """Creating a project or unit mirrors it into Qdrant (embedding the text with fastembed first). That is
+    seconds of model loading and a network call per record, and no test here is about the vector store."""
+    from app.services.knowledge import service as knowledge_service
+
+    monkeypatch.setattr(knowledge_service, "upsert_knowledge_points", lambda points: len(points))
 
 
 @pytest.fixture(autouse=True)

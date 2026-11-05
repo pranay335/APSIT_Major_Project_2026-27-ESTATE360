@@ -24,10 +24,13 @@ ALLOWED_STAGE_TRANSITIONS: dict[LeadStage, set[LeadStage]] = {
     S.NEW: {S.CONTACT_ATTEMPTED, S.CONTACTED, S.NURTURING, S.LOST},
     S.CONTACT_ATTEMPTED: {S.CONTACTED, S.NURTURING, S.LOST},
     S.CONTACTED: {S.QUALIFIED, S.NURTURING, S.LOST},
-    S.QUALIFIED: {S.SITE_VISIT_SCHEDULED, S.NURTURING, S.LOST},
+    # Qualified -> Quotation Sent: the lead chose a home and was quoted before any visit (quotation-first journey).
+    S.QUALIFIED: {S.SITE_VISIT_SCHEDULED, S.QUOTATION_SENT, S.NURTURING, S.LOST},
     S.SITE_VISIT_SCHEDULED: {S.SITE_VISIT_COMPLETED, S.NURTURING, S.LOST},
-    S.SITE_VISIT_COMPLETED: {S.QUOTATION_SENT, S.NURTURING, S.LOST},
-    S.QUOTATION_SENT: {S.QUOTATION_APPROVED, S.NURTURING, S.LOST},
+    # A visit after a quotation resumes the quotation (Quotation Sent) or its approval (Quotation Approved).
+    S.SITE_VISIT_COMPLETED: {S.QUOTATION_SENT, S.QUOTATION_APPROVED, S.NURTURING, S.LOST},
+    # Quotation Sent -> Site Visit Scheduled: the meeting is booked after the quotation went out.
+    S.QUOTATION_SENT: {S.QUOTATION_APPROVED, S.SITE_VISIT_SCHEDULED, S.NURTURING, S.LOST},
     # A revised quotation goes back out, which withdraws the earlier approval.
     S.QUOTATION_APPROVED: {S.BOOKED, S.QUOTATION_SENT, S.NURTURING, S.LOST},
     S.BOOKED: {S.WON, S.LOST},

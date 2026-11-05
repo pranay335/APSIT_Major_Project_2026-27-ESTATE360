@@ -240,3 +240,5 @@ backend/tmp/
 backend/ngrok.exe
 backend/call.py
 backend/.ngrok.exe.old
+
+scripts/logs/

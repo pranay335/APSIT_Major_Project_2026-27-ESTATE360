@@ -53,10 +53,9 @@ from app.services.voice.memory import ConversationMemoryService
 from app.services.voice.prompts import DISCLOSURE_STATEMENT
 from app.services.voice.state import (
     ConversationState,
-    apply_state_patch,
+    advance_question_target,
     detect_requirement_change,
-    extract_slots_from_text,
-    get_next_question_target,
+    ingest_user_utterance,
 )
 
 
@@ -118,11 +117,8 @@ class CLISession:
             self.current_gen_id = gen_id
 
         text = user_utterance.strip()
-        self.state.last_user_utterance = text
-
         # 1. Deterministic slot extraction (authoritative)
-        patch = extract_slots_from_text(text)
-        apply_state_patch(self.state, patch)
+        ingest_user_utterance(self.state, text)
 
         # 2. Check for requirement change / re-search
         if detect_requirement_change(text, self.state):
@@ -131,12 +127,7 @@ class CLISession:
                 self.runtime.orchestrator._last_handoff = None
 
         # 3. Determine next question target & ledger
-        next_target = get_next_question_target(self.state)
-        self.state.current_question = next_target
-        if next_target:
-            self.state.question_ledger.record_question_asked(
-                next_target, self.state.turn_count
-            )
+        next_target = advance_question_target(self.state)
 
         # 4. ContextManager builds structured context
         conv_context = self.context_manager.build_context(

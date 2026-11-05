@@ -55,6 +55,13 @@ class DealOut(BaseModel):
     lead_id: str
     units_of_interest: list[str] = Field(default_factory=list)
     confirmed_unit_id: str | None = None  # the property this deal is about (chosen by a person or the lead)
+    confirmed_unit_source: str | None = None  # how it was chosen: "email" link, "call", or "manual"
+    confirmed_unit_at: datetime | None = None
+    # The visit time the lead asked for (on the confirmation call). The visit is booked at it once the estimate
+    # quotation is out, if that time is still free.
+    preferred_visit_at: datetime | None = None
+    preferred_visit_text: str | None = None
+    preferred_visit_source: str | None = None
     deal_value: float | None = None
     stage: LeadStage
     win_probability: int | None = None

@@ -8,7 +8,6 @@ from bson import ObjectId
 from pydantic import BaseModel
 
 from app.db.mongo import get_db
-from app.services.llm.client import LLMClient, get_llm
 from app.services.deal.schemas import DealOut, DealStageUpdate, DealValueUpdate
 from app.services.deal.service import (
     DealNotFoundError,
@@ -84,12 +83,11 @@ class ConfirmUnitIn(BaseModel):
 
 
 @router.post("/{deal_id}/confirm-unit")
-async def post_confirm_unit(
-    deal_id: str, payload: ConfirmUnitIn, db: AsyncIOMotorDatabase = Depends(get_db), llm: LLMClient | None = Depends(get_llm)
-):
-    """A person confirms the property, and the site visit starts by itself: the lead is sent time options
-    (when the deal is Qualified, no visit is booked and none is already on offer)."""
-    from app.services.visit_agent.service import VisitAgentError, get_pending_invitation, offer_slots_now
+async def post_confirm_unit(deal_id: str, payload: ConfirmUnitIn, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """A person confirms the property: the same as the lead choosing it from the email. It is saved, and the lead
+    gets the "you chose your home" email. The quotation comes next and the visit after it (the lead is not sent
+    visit times yet)."""
+    from app.services.agent_runtime.selection_email import send_selection_email
 
     deal = await db.deals.find_one({"_id": ObjectId(deal_id)}) if ObjectId.is_valid(deal_id) else None
     if not deal:
@@ -102,19 +100,14 @@ async def post_confirm_unit(
     except UnitSelectionError as e:
         raise HTTPException(status_code=409, detail={"error": {"code": "cannot_select", "message": str(e)}})
 
-    visit = "not_needed"
-    if deal["stage"] == "Qualified":
-        if await db.site_visits.find_one({"deal_id": deal["_id"]}):
-            visit = "already_booked"
-        elif await get_pending_invitation(db, deal["lead_id"]):
-            visit = "already_offered"
-        else:
-            try:
-                await offer_slots_now(db, llm, str(deal["lead_id"]))
-                visit = "offered"
-            except VisitAgentError as e:
-                visit = f"not_offered: {e}"
-    return {"deal": out["deal"].model_dump(mode="json"), "quotation_stale": out["quotation_stale"], "visit": visit}
+    try:  # best-effort, once per home: a mail problem must not undo the confirmation
+        emailed = await send_selection_email(db, str(deal["lead_id"]), deal_id, str(unit_id))
+    except Exception as e:
+        emailed = f"failed: {e}"
+    return {
+        "deal": out["deal"].model_dump(mode="json"), "quotation_stale": out["quotation_stale"],
+        "selection_email": emailed, "next": "quotation",
+    }
 
 
 @router.patch("/{deal_id}/value", response_model=DealOut)

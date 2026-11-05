@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import time
+from typing import Any
 
 from datetime import datetime, timezone
 from xml.sax.saxutils import quoteattr
@@ -40,7 +41,7 @@ from app.services.voice.outbound import CallPlacementError, place_ai_call
 from app.services.property_call import service as property_call
 from app.services.voice.observability import log_voice_event, operational_metrics
 from app.services.voice.persistence import get_voice_persistence
-from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, build_system_prompt
+from app.services.voice.prompts import DISCLOSURE_STATEMENT, REPROMPT_TEXT, TROUBLE_TEXT, build_system_prompt
 from app.services.voice.security import (
     reconstruct_public_webhook_url,
     validate_lead_id,
@@ -50,13 +51,14 @@ from app.services.voice.security import (
     webhook_rate_limiter,
 )
 from app.services.lead.schemas import LeadStage
+from app.services.voice.vocabulary import stt_keywords_query
 from app.services.voice.state import (
+    KNOWN_LOCATIONS,
     ConversationState,
-    apply_state_patch,
+    advance_question_target,
     build_state_context_prompt,
-    extract_slots_from_text,
     get_missing_slots,
-    get_next_question_target,
+    ingest_user_utterance,
 )
 
 router = APIRouter()
@@ -64,6 +66,7 @@ router = APIRouter()
 # ─── Config ───────────────────────────────────────────────────────────────────
 DEEPGRAM_API_KEY = settings.estate360_deepgram_api_key
 SEND_CHUNK_SIZE = 4000
+TURN_LLM_TIMEOUT_SECONDS = 12.0  # a phone caller will not wait longer than this for the first words
 SILENCE_1SEC = b"\x7f" * 8000
 
 DG_STT_URL = (
@@ -77,6 +80,8 @@ DG_STT_URL = (
     f"&model={settings.estate360_deepgram_model}"
     f"&language={settings.estate360_deepgram_language}"
 )
+if settings.estate360_deepgram_keywords_enabled:
+    DG_STT_URL += stt_keywords_query(KNOWN_LOCATIONS)
 
 DG_TTS_URL = (
     "https://api.deepgram.com/v1/speak"
@@ -215,11 +220,13 @@ async def call_lead_again(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_d
         raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
 
 
-@router.post("/leads/{lead_id}/site-visit-call")
-async def trigger_site_visit_call(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
-    """Trigger the 2nd Site Visit Scheduling outbound call immediately."""
+@router.post("/leads/{lead_id}/confirmation-call")
+@router.post("/leads/{lead_id}/site-visit-call")  # the old name, kept for existing callers
+async def trigger_confirmation_call(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """The lead page's "Call about the matched homes": ring now to confirm which emailed home the lead wants.
+    Same record and guards as the automatic call (the conversation needs the record to start)."""
     try:
-        return await place_ai_call(db, lead_id, actor="SiteVisitManual", purpose="property_call")
+        return await property_call.ring_now(db, lead_id, actor="Manual")
     except CallPlacementError as e:
         raise HTTPException(status_code=e.status, detail={"error": {"code": e.code, "message": str(e)}})
 
@@ -416,6 +423,24 @@ async def twilio_call_status(request: Request):
     return Response(status_code=204)
 
 
+_tts_http: tuple[asyncio.AbstractEventLoop, httpx.AsyncClient] | None = None
+
+
+def _tts_client() -> httpx.AsyncClient:
+    """One keep-alive HTTPS client for every sentence of every call.
+
+    Building a client per sentence cost ~4.2s on Windows (it rebuilds the TLS certificate store each time);
+    a reused connection answers in ~0.35s. A client belongs to the event loop that made it, so a different
+    loop (tests, a reload) gets its own."""
+    global _tts_http
+    loop = asyncio.get_running_loop()
+    if _tts_http is None or _tts_http[0] is not loop or getattr(_tts_http[1], "is_closed", False):
+        _tts_http = (loop, httpx.AsyncClient(
+            timeout=8.0, limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=60.0),
+        ))
+    return _tts_http[1]
+
+
 async def tts(text: str) -> bytes:
     """Convert text to mulaw 8kHz audio via Deepgram Aura TTS with timeout and safe single retry."""
     if not text or not text.strip():
@@ -428,13 +453,12 @@ async def tts(text: str) -> bytes:
 
     for attempt in range(2):
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.post(DG_TTS_URL, headers=headers, json=payload)
-                if resp.status_code == 200:
-                    return resp.content
-                print(f"[TTS Error {resp.status_code}] {resp.text[:200]}")
-                if attempt == 1:
-                    operational_metrics.record_tts_error()
+            resp = await _tts_client().post(DG_TTS_URL, headers=headers, json=payload)
+            if resp.status_code == 200:
+                return resp.content
+            print(f"[TTS Error {resp.status_code}] {resp.text[:200]}")
+            if attempt == 1:
+                operational_metrics.record_tts_error()
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -524,7 +548,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
     async def deliver_disclosure(gen_id: int):
         """Generates and plays the mandatory initial disclosure statement."""
-        if (
+        if property_holder[0]:
+            disclosure = property_holder[0].disclosure()
+        elif (
             session_state.conversation_state.stage == LeadStage.QUALIFIED
             or session_state.conversation_state.goal == "site_visit"
         ):
@@ -607,14 +633,14 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         """Pipelined turn execution: AgentRuntime -> Sentence Chunker -> Parallel TTS -> Ordered Playback."""
         playback_queue: asyncio.Queue = asyncio.Queue()
         playback_worker_task: asyncio.Task | None = None
+        turn_error: str | None = None
+        timed_out = False
 
         try:
             # Phase 3: Application-managed conversation state & slot tracking
-            session_state.conversation_state.last_user_utterance = transcript
             # (A property call is a scripted pick-and-book: prices or numbers the lead mentions must not overwrite
             # their stored budget and preferences, so nothing is mined from it.)
-            patch = extract_slots_from_text(transcript) if property_holder[0] is None else {}
-            apply_state_patch(session_state.conversation_state, patch)
+            ingest_user_utterance(session_state.conversation_state, transcript, extract=property_holder[0] is None)
 
             # Phase 14: Check for requirement changes during active conversation
             from app.services.voice.state import detect_requirement_change
@@ -622,45 +648,38 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                 session_state.conversation_state.invalidate_for_requirement_change()
                 operational_metrics.record_requirement_change()
 
-            # Determine next target & record in ledger if slot is targeted
-            next_target = get_next_question_target(session_state.conversation_state)
-            session_state.conversation_state.current_question = next_target
-            if next_target:
-                session_state.conversation_state.question_ledger.record_question_asked(
-                    next_target, session_state.conversation_state.turn_count
-                )
+            # Determine next target & record in ledger if slot is targeted (once per turn, however many
+            # layers ask - the agent below calls the same function and gets the same answer)
+            next_target = advance_question_target(session_state.conversation_state)
 
-            # Collateral Dispatch (Instant Brochure via Brevo Email)
+            # "Send me the details": the caller wants it by email. That goes through the governed shortlist email
+            # (consent, RERA footer, outbox record, once per deal) and only to a lead we know. It used to send a
+            # hard-coded demo brochure straight to the lead's address - or to a hard-coded Gmail when the caller was
+            # unknown - with no consent check and no trace.
             t_low = transcript.lower()
-            if any(k in t_low for k in ("brochure", "send me details", "mail me", "email me", "send pdf", "share on mail", "share on email")):
-                target_email = None
-                if session_state.lead_id:
+            if (
+                property_holder[0] is None and session_state.lead_id
+                and any(k in t_low for k in ("brochure", "send me details", "mail me", "email me", "send pdf", "share on mail", "share on email"))
+            ):
+                async def _email_the_details(lead_id: str):
                     try:
-                        from bson import ObjectId
                         from app.db.mongo import get_db as _db
-                        ldoc = await _db().leads.find_one({"_id": ObjectId(session_state.lead_id)})
-                        if ldoc and ldoc.get("email"):
-                            target_email = ldoc.get("email")
-                    except Exception:
-                        pass
-                if not target_email:
-                    target_email = getattr(settings, "estate360_smtp_from", "") or "estate360.connect@gmail.com"
+                        from app.services.agent_runtime.qualified_email import send_qualified_email
 
-                from app.services.channels.collateral import send_brochure_collateral
-                session_state.track_background_task(
-                    asyncio.create_task(
-                        send_brochure_collateral(
-                            to_email=target_email,
-                            lead_name="Valued Customer",
-                            project_name="Estate360 Grandeur Thane",
-                        )
-                    )
-                )
+                        result = await send_qualified_email(_db(), lead_id)
+                        log_voice_event("details_email_requested", {"lead_id": lead_id, "result": result})
+                    except Exception as e:
+                        print(f"[Details email] could not send: {e}")
+
+                session_state.track_background_task(asyncio.create_task(_email_the_details(session_state.lead_id)))
 
             # Phase 4: Context Manager builds structured, bounded conversation context
-            conv_context = context_manager.build_context(
+            # (Off the event loop: it can search the knowledge base, and a stalled event loop stops the
+            # call's audio in both directions.)
+            conv_context = await asyncio.to_thread(
+                context_manager.build_context,
                 state=session_state.conversation_state,
-                recent_messages=messages,
+                recent_messages=list(messages),
                 current_user_utterance=transcript,
             )
 
@@ -793,7 +812,7 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
             # Stream tokens incrementally from AgentRuntime (with timeout protection)
             try:
-                async with asyncio.timeout(20.0):
+                async with asyncio.timeout(TURN_LLM_TIMEOUT_SECONDS):
                     async for event in (property_holder[0] or agent_runtime).run(runtime_req):
                         if not session_state.is_generation_current(gen_id):
                             break
@@ -834,6 +853,21 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                             )))
                             continue
 
+                        if event.type == AgentRuntimeEventType.ERROR:
+                            # The runtime reports its own failures as events. They used to be dropped here, which
+                            # left the caller in silence with nothing in the logs.
+                            turn_error = event.error_message or "unknown error"
+                            operational_metrics.record_llm_error()
+                            log_voice_event("agent_error", {
+                                "session_id": session_state.stream_sid,
+                                "call_sid": session_state.call_sid,
+                                "turn_id": session_state.conversation_state.turn_count,
+                                "error_type": (event.metadata or {}).get("error_type"),
+                                "error": turn_error[:300],
+                            })
+                            print(f"[Agent error] {(event.metadata or {}).get('error_type', '')}: {turn_error[:300]}")
+                            continue
+
                         if event.type != AgentRuntimeEventType.TEXT_DELTA:
                             continue
 
@@ -865,6 +899,8 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                             await playback_queue.put((seq_counter, chunk, tts_task))
                             seq_counter += 1
             except TimeoutError:
+                timed_out = True
+                print(f"[LLM timeout] no complete reply within {TURN_LLM_TIMEOUT_SECONDS:g}s")
                 log_voice_event("llm_timeout", {
                     "session_id": session_state.stream_sid,
                     "call_sid": session_state.call_sid,
@@ -942,6 +978,18 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                                     )
                                 )
                             )
+                else:
+                    # Nothing was said for this turn: the agent failed, timed out or returned no words.
+                    # Never leave the caller in silence - say so and invite them to repeat.
+                    log_voice_event("turn_no_reply", {
+                        "session_id": session_state.stream_sid,
+                        "call_sid": session_state.call_sid,
+                        "turn_id": session_state.conversation_state.turn_count,
+                        "error": (turn_error or "")[:300] or None,
+                        "timed_out": timed_out,
+                    })
+                    print(f"[No reply] error={turn_error!r} timed_out={timed_out} - speaking the fallback line")
+                    await speak_canned(TROUBLE_TEXT, gen_id, None)
 
         except asyncio.CancelledError:
             session_state.assistant_is_speaking = False
@@ -950,7 +998,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         except Exception as e:
             session_state.assistant_is_speaking = False
             operational_metrics.record_llm_error()
-            print(f"[LLM/TTS streaming error] {e}")
+            print(f"[LLM/TTS streaming error] {type(e).__name__}: {e}")
+            if session_state.is_generation_current(gen_id):
+                await speak_canned(TROUBLE_TEXT, gen_id, None)
         finally:
             for task in list(session_state.active_tts_tasks):
                 if not task.done():
@@ -1049,8 +1099,19 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
 
                     session_state.track_background_task(asyncio.create_task(init_session_memory()))
 
-                    # Site visit scheduling is handled by the conversational LLM voice agent with SITE_VISIT_TASK
-                    if custom.get("purpose") in (property_call.PURPOSE, "site_visit"):
+                    # A call we placed to confirm which emailed home the lead wants gets its own deterministic
+                    # conversation (property_call/session.py). Without one - nothing to present, or a manual call -
+                    # it falls back to the general voice agent in site-visit mode.
+                    if custom.get("purpose") == property_call.PURPOSE and session_state.lead_id:
+                        try:
+                            from app.db.mongo import get_db as _db
+                            property_holder[0] = await property_call.build_session(_db(), session_state.lead_id)
+                        except Exception as e:
+                            print(f"[PropertyCall] Could not prepare the call: {e}")
+                        log_voice_event("property_call_started" if property_holder[0] else "property_call_unavailable", {
+                            "session_id": session_state.stream_sid, "lead_id": session_state.lead_id,
+                        })
+                    if property_holder[0] is None and custom.get("purpose") in (property_call.PURPOSE, "site_visit"):
                         session_state.conversation_state.goal = "site_visit"
                         log_voice_event("site_visit_call_started", {
                             "session_id": session_state.stream_sid, "lead_id": session_state.lead_id,
@@ -1103,8 +1164,9 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
         except asyncio.CancelledError:
             pass
 
-    async def speak_canned(text: str, gen_id: int, heard: str):
-        """Speaks a fixed line (no LLM) and records it; used to ask the caller to repeat."""
+    async def speak_canned(text: str, gen_id: int, heard: str | None):
+        """Speaks a fixed line (no LLM) and records it; used to ask the caller to repeat. `heard` is what
+        the caller said that was unclear, or None when the line is our own fallback (nothing to record of theirs)."""
         try:
             session_state.assistant_is_speaking = True
             tts_task = asyncio.create_task(tts(text))
@@ -1127,7 +1189,8 @@ async def media_stream(ws: WebSocket, lead_id: str | None = None):
                 session_state.assistant_is_speaking = False
 
             now = datetime.now(timezone.utc).isoformat()
-            for role, line in (("user", f"[unclear] {heard}"), ("assistant", text)):
+            lines = ([("user", f"[unclear] {heard}")] if heard is not None else []) + [("assistant", text)]
+            for role, line in lines:
                 session_state.transcript.append({"role": role, "text": line, "timestamp": now})
                 if session_state.stream_sid:
                     session_state.track_background_task(

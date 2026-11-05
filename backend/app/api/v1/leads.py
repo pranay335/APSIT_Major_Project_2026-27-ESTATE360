@@ -5,23 +5,34 @@ from fastapi import APIRouter, Depends, HTTPException
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.db.mongo import get_db
+from app.services.agent_runtime.matching import find_matching_units
+from app.services.agent_runtime.qualified_email import send_qualified_email
 from app.services.agent_runtime.service import attach_matched_units, run_qualification_agent
-from app.services.deal.service import DealStageBlockedByGovernanceError, InvalidDealStageTransitionError
+from app.services.deal.service import (
+    DealStageBlockedByGovernanceError,
+    InvalidDealStageTransitionError,
+    get_or_create_deal,
+)
 from app.services.lead.lifecycle import list_stage_events
 from app.services.lead.schemas import (
     ConsentUpdate,
+    ContactUpdate,
     LeadCreate,
     LeadOut,
     PreferencesUpdate,
     PreLeadCreate,
     PreLeadOut,
     ScoreBreakdown,
+    LeadStage,
     StageChange,
     StageEventOut,
 )
 from app.services.lead.stage_actions import InvalidStageTransitionError, change_lead_stage
+from app.services.lead.attention import attention_for
 from app.services.lead.service import (
+    ContactConflictError,
     InvalidCampaignError,
+    InvalidContactError,
     LeadNotFoundError,
     add_manual_pre_lead,
     create_lead,
@@ -32,6 +43,7 @@ from app.services.lead.service import (
     pre_lead_to_out,
     to_out,
     update_consent,
+    update_contact,
     update_preferences,
 )
 
@@ -67,14 +79,33 @@ async def post_lead(payload: LeadCreate, db: AsyncIOMotorDatabase = Depends(get_
     return lead
 
 
+_ATTENTION_FILTERS = ("needs_me", "stuck", "no_email", "call_failed", "no_home")
+
+
 @router.get("", response_model=list[LeadOut])
 async def get_leads(
     stage: str | None = None,
     campaign_id: str | None = None,
+    filter: str | None = None,
+    sort: str | None = None,
+    limit: int = 50,
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    docs = await list_leads(db, stage=stage, campaign_id=campaign_id)
-    return [to_out(d) for d in docs]
+    """The lead list. `filter` is one of needs_me | stuck | no_email | call_failed | no_home (what the list's preset
+    chips ask); `sort=attention` puts the leads that need a person first. Each lead carries an `attention` summary,
+    computed for the whole page in three queries."""
+    docs = await list_leads(db, stage=stage, campaign_id=campaign_id, limit=max(1, min(limit, 500)))
+    attention = await attention_for(db, docs)
+    if filter in _ATTENTION_FILTERS:
+        docs = [d for d in docs if attention[str(d["_id"])][filter]]
+    if sort == "attention":
+        docs.sort(key=lambda d: -attention[str(d["_id"])]["priority"])  # stable: newest first among equals
+    outs = []
+    for d in docs:
+        out = to_out(d)
+        out.attention = attention[str(d["_id"])]
+        outs.append(out)
+    return outs
 
 
 @router.get("/{lead_id}", response_model=LeadOut)
@@ -84,6 +115,32 @@ async def get_lead_by_id(lead_id: str, db: AsyncIOMotorDatabase = Depends(get_db
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": "Lead not found"}})
     doc["pre_lead_count"] = await db.pre_leads.count_documents({"lead_id": doc["_id"]})
     return to_out(doc)
+
+
+@router.patch("/{lead_id}/contact")
+async def patch_contact(lead_id: str, payload: ContactUpdate, db: AsyncIOMotorDatabase = Depends(get_db)):
+    """Correct a lead's name, email or phone. A wrong email or phone silently blocks every message and call, and
+    nothing else could fix it. A phone/email already on another lead is refused (409).
+
+    Fixing an email also heals the pipeline: if the lead is Qualified and their shortlist was never delivered, it is
+    sent now through the normal governed path (already-delivered shortlists are skipped, so this can never double-send)."""
+    try:
+        lead, changes = await update_contact(db, lead_id, name=payload.name, email=payload.email, phone=payload.phone, actor=payload.actor)
+    except LeadNotFoundError as e:
+        raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
+    except InvalidContactError as e:
+        raise HTTPException(status_code=422, detail={"error": {"code": "invalid_contact", "message": str(e)}})
+    except ContactConflictError as e:
+        raise HTTPException(status_code=409, detail={"error": {"code": "contact_conflict", "message": str(e)}})
+
+    shortlist = None
+    if "email" in changes and lead.customer_state.stage == LeadStage.QUALIFIED:
+        try:
+            shortlist = await send_qualified_email(db, lead_id)
+        except Exception:
+            logger.warning("Shortlist retry after a contact fix failed for lead %s", lead_id, exc_info=True)
+            shortlist = "failed"
+    return {"lead": lead.model_dump(mode="json"), "changed": sorted(changes), "shortlist_email": shortlist}
 
 
 @router.patch("/{lead_id}/consent", response_model=LeadOut)
@@ -111,7 +168,13 @@ async def post_lead_stage(lead_id: str, payload: StageChange, db: AsyncIOMotorDa
     """Manual lifecycle move (e.g. to Nurturing or Lost). A lead with an open
     Deal moves through the Deal so the two never disagree."""
     try:
-        return to_out(await change_lead_stage(db, lead_id, payload.stage, actor=payload.actor))
+        updated = await change_lead_stage(db, lead_id, payload.stage, actor=payload.actor)
+        if payload.stage == LeadStage.QUALIFIED:
+            fresh = await get_lead(db, lead_id)
+            matches = await find_matching_units(db, fresh)
+            await get_or_create_deal(db, lead_id, unit_ids=[m.unit_id for m in matches])
+            await send_qualified_email(db, lead_id, matches=matches)
+        return to_out(updated)
     except LeadNotFoundError as e:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
     except (InvalidStageTransitionError, InvalidDealStageTransitionError) as e:

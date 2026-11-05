@@ -73,7 +73,19 @@ def test_each_step_of_the_happy_path_is_a_legal_move():
 
 def test_stages_cannot_be_skipped_to_the_end():
     assert not can_transition(LeadStage.NEW, LeadStage.BOOKED)
-    assert not can_transition(LeadStage.QUALIFIED, LeadStage.QUOTATION_SENT)
+    assert not can_transition(LeadStage.QUALIFIED, LeadStage.QUOTATION_APPROVED)
+    assert not can_transition(LeadStage.QUALIFIED, LeadStage.BOOKED)
+
+
+def test_a_home_can_be_quoted_before_the_visit_and_the_visit_booked_after():
+    """Quotation-first journey: Qualified -> Quotation Sent -> Site Visit Scheduled -> Completed -> Approved."""
+    for current, target in [
+        (LeadStage.QUALIFIED, LeadStage.QUOTATION_SENT),
+        (LeadStage.QUOTATION_SENT, LeadStage.SITE_VISIT_SCHEDULED),
+        (LeadStage.SITE_VISIT_SCHEDULED, LeadStage.SITE_VISIT_COMPLETED),
+        (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_APPROVED),
+    ]:
+        assert can_transition(current, target), f"{current.value} -> {target.value}"
 
 
 def test_every_open_stage_can_end_as_lost():

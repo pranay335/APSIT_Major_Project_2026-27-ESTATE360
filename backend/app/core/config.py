@@ -144,13 +144,24 @@ class Settings(BaseSettings):
     estate360_scheduler_interval_seconds: int = 60
     estate360_scheduler_max_actions_per_tick: int = 25
 
-    # Property call: once a Qualified lead has matched properties, the scheduler rings them, presents up to
-    # this many options, lets them pick one and books the site visit by voice. OFF by default because it dials
-    # real phone numbers; it also needs the voice/Twilio settings below. With a live pilot on, only
-    # allow-listed numbers are ever dialled. If calling isn't possible the slot link is sent instead.
+    # Property call: once a Qualified lead has been emailed their shortlist, the voice agent rings them, presents up
+    # to this many options and confirms WHICH home they want (it does not book a visit: the quotation and then the
+    # visit follow from the choice). A lead who already chose in the email is not rung. OFF by default because it
+    # dials real phone numbers; it also needs the voice/Twilio settings below. With a live pilot on, only
+    # allow-listed numbers are ever dialled. If calling isn't possible the email link stays the way to choose.
     estate360_property_call_enabled: bool = False
     estate360_property_call_offers: int = 3
-    # PDF emailed to the lead (when they have an email address and agreed to email) just before the first call.
+    # After a qualification call ends and the shortlist is emailed, wait this long before ringing about it (the call
+    # that just ended must clear Twilio's call cooldown, and the lead should have the email in hand).
+    estate360_property_call_delay_seconds: int = 60
+    # After the confirmation call ends: send the negotiable quotation without waiting for a person (a quotation that
+    # needs a manager's discount approval is still held), then book the visit this many seconds after it went out.
+    estate360_quotation_auto_send_after_call: bool = False
+    estate360_visit_after_quotation_seconds: int = 0
+    # After a positive site visit: email the final quotation without waiting for a person (same discount-approval hold).
+    estate360_final_quotation_auto_send: bool = False
+    # Legacy setting, retained for existing environments. Shortlist emails now select project PDFs by RERA
+    # registration from app/assets/brochures; this generic attachment is no longer used.
     estate360_property_call_brochure_path: str = "app/assets/Estate360_Grandeur_Thane_Brochure.pdf"
 
     # Voice AI
@@ -168,7 +179,13 @@ class Settings(BaseSettings):
     estate360_voice_turn_merge_window_seconds: float = 0.8
     # Below this average Deepgram confidence the agent asks the caller to repeat instead of guessing.
     estate360_voice_min_stt_confidence: float = 0.55
+    # Run one throwaway agent turn when the server starts, so the first real caller does not wait ~10s for
+    # lazy imports and the first connection to the language model. Costs one tiny LLM request per start.
+    estate360_voice_warmup: bool = True
     estate360_deepgram_language: str = "en-IN"
+    # Ask Deepgram to favour place names, project names and units (crore, lakh, BHK) so "Thane" is not heard as
+    # "Tani". Uses the Nova-2 `keywords` parameter; switch off if a model change makes Deepgram reject it.
+    estate360_deepgram_keywords_enabled: bool = True
     estate360_deepgram_model: str = Field(
         default="nova-2",
         validation_alias=AliasChoices(

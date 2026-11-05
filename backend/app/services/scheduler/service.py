@@ -20,6 +20,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.services.agent_runtime.qualified_email import SELECTION_WAIT_DAYS, shortlist_emailed_at
 from app.services.followup.service import run_autonomous as run_follow_up
 from app.services.lead.schemas import LeadStage
 from app.services.llm.client import LLMClient
@@ -28,7 +29,7 @@ from app.services.orchestrator.service import decide_next_action, run_next_actio
 from app.services.booking_agent.service import run_autonomous as run_booking_agent
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.engagement_agent.service import run_autonomous as run_engagement_agent
-from app.services.quotation_agent.service import run_autonomous as run_quotation_agent
+from app.services.quotation_agent.service import release as release_quotation, run_autonomous as run_quotation_agent
 from app.services.visit_agent.service import run_autonomous as run_visit_agent
 from app.services.property_call.service import Step as PropertyCallStep, run_autonomous as run_property_call
 
@@ -88,7 +89,7 @@ async def _handle_property_call(db, lead: dict, now: datetime) -> PropertyCallSt
 async def _handle_visit(db, llm, lead: dict, now: datetime) -> str | None:
     status = await run_visit_agent(db, llm, str(lead["_id"]), now=now)
     head = status.split(":")[0]
-    return f"visit_{head}" if head in ("invited", "reinvited", "reminded", "feedback_reminded", "evaluated", "escalated") else None
+    return f"visit_{head}" if head in ("invited", "reinvited", "booked_preferred", "reminded", "feedback_reminded", "evaluated", "escalated") else None
 
 
 async def _handle_quotation(db, llm, lead: dict, now: datetime) -> str | None:
@@ -101,6 +102,43 @@ async def _handle_booking(db, llm, lead: dict, now: datetime) -> str | None:
     status = await run_booking_agent(db, llm, str(lead["_id"]), now=now)
     head = status.split(":")[0]
     return f"booking_{head}" if head in ("form_sent", "form_resent", "reminded", "escalated") else None
+
+
+
+
+CALL_LIVE_WINDOW = timedelta(minutes=30)  # a call record still open this long after it was placed is treated as over
+
+
+async def _quote_first_step(db, llm, lead: dict, now: datetime) -> tuple[str | None, bool]:
+    """The quotation-first journey for a Qualified lead: (action taken, hold).
+
+    Shortlist email -> the lead chooses a home -> quotation -> visit. Once a home is chosen the quotation agent
+    quotes it. `hold` is true while that journey is waiting on someone (the lead's choice, or a person confirming
+    the quotation), so the visit link must not jump the queue."""
+    deal = await db.deals.find_one({"lead_id": lead["_id"], "stage": LeadStage.QUALIFIED.value})
+    if not deal:
+        return None, False
+    if deal.get("confirmed_unit_id"):
+        # The confirmation call is still going (the lead may be saying their visit time): wait. The selected-home email
+        # goes out when the call ends, and the estimate must never get there first.
+        live_call = await db.property_calls.find_one({"lead_id": lead["_id"], "status": "calling", "ended_at": None})
+        if live_call and live_call.get("last_call_at"):
+            started = live_call["last_call_at"] if live_call["last_call_at"].tzinfo else live_call["last_call_at"].replace(tzinfo=timezone.utc)
+            if now < started + CALL_LIVE_WINDOW:
+                return None, True
+        acted = await _handle_quotation(db, llm, lead, now)
+        waiting = await db.quotations.find_one({"deal_id": deal["_id"], "awaiting_confirmation": True})
+        if (waiting and settings.estate360_quotation_auto_send_after_call and deal.get("confirmed_unit_source") == "call"
+                and not waiting.get("human_approval_required")):
+            # They chose on the call and the call is over: the negotiable quotation goes out now, no one needs to press.
+            try:
+                await release_quotation(db, str(waiting["_id"]), "Auto (after the call)", now=now)
+                return "quotation_auto_sent", False
+            except Exception:
+                log.exception("Automatic send of quotation %s failed", waiting["_id"])
+        return acted, bool(waiting)
+    when = await shortlist_emailed_at(db, lead["_id"])
+    return None, bool(when and now < when + timedelta(days=SELECTION_WAIT_DAYS))
 
 
 STALL_DAYS = 7
@@ -169,15 +207,21 @@ async def _process_lead(db, llm, lead: dict, now: datetime) -> str | None:
         matched = await _handle_match(db, llm, lead, now)
         if matched:
             return matched
+        quoted, hold_for_journey = await _quote_first_step(db, llm, lead, now)
+        if quoted:
+            return quoted
         call = await _handle_property_call(db, lead, now)
         if call.action:
             return call.action
-        if call.hold:
+        if call.hold or hold_for_journey:
             return None
         return await _handle_visit(db, llm, lead, now) or await _handle_engagement(db, llm, lead, now)
     if stage == LeadStage.SITE_VISIT_SCHEDULED:
         return await _handle_visit(db, llm, lead, now)
-    if stage in (LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
+    if stage == LeadStage.QUOTATION_SENT:
+        # The quotation is out: offer the visit first (once), then keep the quotation moving.
+        return await _handle_visit(db, llm, lead, now) or await _handle_quotation(db, llm, lead, now)
+    if stage == LeadStage.SITE_VISIT_COMPLETED:
         return await _handle_quotation(db, llm, lead, now)
     if stage in (LeadStage.QUOTATION_APPROVED, LeadStage.BOOKED):
         return await _handle_booking(db, llm, lead, now)

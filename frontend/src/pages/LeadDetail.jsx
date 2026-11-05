@@ -34,9 +34,10 @@ import {
   Pencil,
   Wallet,
   Home,
+  Route as RouteIcon,
 } from "lucide-react";
 import { Eraser, Trash2 } from "lucide-react";
-import { callLeadAgain, changeLeadStage, eraseLead, getLead, getPreLeads, getScoreBreakdown, updateConsent, updatePreferences, deleteLead } from "../api/leads";
+import { callLeadAgain, changeLeadStage, eraseLead, getLead, getPreLeads, getScoreBreakdown, getStageHistory, updateConsent, updatePreferences, deleteLead } from "../api/leads";
 import { getAuditLog } from "../api/governance";
 import { getCampaign } from "../api/campaigns";
 import { getCallRecords, getMatches, qualifyLeadManually, runQualificationAgent } from "../api/agentRuntime";
@@ -54,6 +55,9 @@ import OutboxPanel from "../components/lead/OutboxPanel";
 import SiteVisitPanel from "../components/lead/SiteVisitPanel";
 import PropertyCallNote from "../components/lead/PropertyCallNote";
 import SelectedPropertyPanel from "../components/lead/SelectedPropertyPanel";
+import JourneyTracker from "../components/lead/JourneyTracker";
+import FixItPanel from "../components/lead/FixItPanel";
+import EditContactDialog from "../components/lead/EditContactDialog";
 import PdfPreview from "../components/ui/PdfPreview";
 import BookingAgentPanel from "../components/lead/BookingAgentPanel";
 import DecisionBadge from "../components/DecisionBadge";
@@ -89,6 +93,11 @@ const CALL_OUTCOME_LABELS = {
   in_progress: "Call in progress",
   blocked_by_governance: "Blocked by Governance",
   escalated_by_governance: "Escalated by Governance",
+  completed: "Call completed",
+  caller_disconnected: "Caller hung up",
+  agent_error: "Agent error",
+  transfer_requested: "Asked for a person",
+  failed: "Call failed",
 };
 
 // Property Matching's fit score: configuration 2 + budget 2 + location 1
@@ -146,10 +155,15 @@ export default function LeadDetail() {
   }
 
   // Asked with the app's own dialog (not window.confirm, which embedded browsers can block without a word).
-  const [pendingDanger, setPendingDanger] = useState(null); // "erase" | "delete"
+  const [pendingDanger, setPendingDanger] = useState(null); // "erase" | "delete" | "qualify" | "book" | "call"
+  const [contactOpen, setContactOpen] = useState(false); // the "fix contact details" dialog
   const [dangerBusy, setDangerBusy] = useState(false);
 
   async function runDanger() {
+    if (pendingDanger === "call") {
+      setPendingDanger(null);
+      return handleCallAgain();
+    }
     if (pendingDanger === "qualify" || pendingDanger === "book") {
       const kind = pendingDanger;
       setPendingDanger(null);
@@ -185,6 +199,7 @@ export default function LeadDetail() {
   const [campaignNames, setCampaignNames] = useState({});
   const [error, setError] = useState(null);
   const [callRecords, setCallRecords] = useState([]);
+  const [stageHistory, setStageHistory] = useState([]); // the stages this lead has been through, for the stepper
   const [consentUpdating, setConsentUpdating] = useState(null);
   const [agentRunning, setAgentRunning] = useState(false);
   const [aiReloadKey, setAiReloadKey] = useState(0);
@@ -626,6 +641,28 @@ export default function LeadDetail() {
     };
   }, [leadId]);
 
+  // Live: calls end, emails go out and visits get booked on the server without anyone pressing anything here, so the
+  // stage bar, the deal and the pipeline below follow along. Only while the tab is in view; only changed data re-renders.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      getLead(leadId)
+        .then((fresh) => setLead((prev) => (prev && prev.updated_at === fresh.updated_at && prev.customer_state?.stage === fresh.customer_state?.stage ? prev : fresh)))
+        .catch(() => {});
+      listDeals({ leadId })
+        .then((deals) => {
+          const next = deals[0] ?? null;
+          setDeal((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+        })
+        .catch(() => {});
+    }, LIVE_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [leadId]);
+
+  useEffect(() => {
+    getStageHistory(leadId).then(setStageHistory).catch(() => {});
+  }, [leadId, lead?.customer_state?.stage]);
+
   useEffect(() => {
     if (!lead || !hash) return;
     document.getElementById(hash.slice(1))?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -640,6 +677,13 @@ export default function LeadDetail() {
 
 
   const [pendingTransition, setPendingTransition] = useState(null);
+  const [tab, setTab] = useState(() => (TABS.some((t) => t.key === window.location.hash.slice(1)) ? window.location.hash.slice(1) : "pipeline"));
+  // Jump to a section (a "Fix it" button or the score ring): open the tab it lives on, then scroll to it.
+  function goTo(selector) {
+    const wanted = ANCHOR_TAB[selector.replace("#", "")];
+    if (wanted) setTab(wanted);
+    setTimeout(() => document.querySelector(selector)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  }
 
   if (error) {
     return (
@@ -685,11 +729,16 @@ export default function LeadDetail() {
                 <span className="flex items-center gap-1.5 tabular-nums">
                   <Phone size={13} /> {lead.phone}
                 </span>
-                {lead.email && (
+                {lead.email ? (
                   <span className="flex items-center gap-1.5 truncate">
                     <Mail size={13} /> {lead.email}
                   </span>
+                ) : (
+                  <span className="pill-warning" title="Nothing can be emailed to this lead until an address is added">No email</span>
                 )}
+                <button type="button" onClick={() => setContactOpen(true)} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+                  <Pencil size={12} /> Fix contact
+                </button>
                 <span className="flex items-center gap-1.5">
                   <CalendarDays size={13} /> Created {formatRelativeTime(lead.created_at)}
                 </span>
@@ -699,8 +748,8 @@ export default function LeadDetail() {
               )}
             </div>
           </div>
-          <div className="flex items-center gap-4 lg:gap-6 shrink-0">
-            <button onClick={handleCallAgain} disabled={calling} className="btn-primary gap-1.5 py-1.5 px-3 disabled:opacity-60">
+          <div className="flex flex-wrap items-center gap-4 lg:gap-6 shrink-0">
+            <button onClick={() => setPendingDanger("call")} disabled={calling} aria-label="Call again" className="btn-primary gap-1.5 py-1.5 px-3 disabled:opacity-60">
               <Phone size={14} /> <span className="hidden sm:inline">{calling ? "Calling…" : "Call again"}</span>
             </button>
             <div className="relative">
@@ -728,7 +777,7 @@ export default function LeadDetail() {
             <div className="w-px h-12 bg-gray-200 hidden sm:block" />
             {scoresUnlocked(stage) ? (
               <>
-                <a href="#score-breakdown" className="flex items-center gap-3" title="See how this score is built">
+                <a href="#score-breakdown" onClick={(e) => { e.preventDefault(); goTo("#score-breakdown"); }} className="flex items-center gap-3" title="See how this score is built">
                   <StatusRing value={(lead.lead_score ?? 0) / 100} size={72} stroke={7} label={lead.lead_score ?? 0} />
                   <div>
                     <p className="text-xs text-neutral">Lead score</p>
@@ -749,7 +798,7 @@ export default function LeadDetail() {
             )}
           </div>
         </div>
-        <StageStepper stage={stage} />
+        <StageStepper stage={stage} history={stageHistory} />
         <StageActions
           stage={stage}
           resumeTo={deal?.stage === "Nurturing" ? "Qualified" : "Contacted"}
@@ -760,77 +809,46 @@ export default function LeadDetail() {
         />
       </motion.section>
 
-      <div className="grid lg:grid-cols-3 gap-5 items-start">
-        <div className="lg:col-span-2 space-y-5">
-          <Panel id="score-breakdown" icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
-            <ScoreBreakdownPanel leadId={leadId} refreshKey={`${stage}-${lead.lead_score}-${lead.win_probability}`} />
-          </Panel>
+      <FixItPanel
+        leadId={leadId}
+        refreshKey={`${stage}|${deal?.stage}|${deal?.confirmed_unit_id}|${lead.updated_at}|${followUpKey}|${aiReloadKey}`}
+        onOpenContact={() => setContactOpen(true)}
+        onAnchor={goTo}
+        onChanged={async () => {
+          setLead(await getLead(leadId));
+          reloadDeal();
+          reloadAuditLog();
+          setFollowUpKey((k) => k + 1);
+          setAiReloadKey((k) => k + 1);
+        }}
+      />
 
-          <Panel id="preferences" icon={UserRound} title="Preferences" subtitle="What the lead wants — filled in by the AI conversation, or by hand here">
-            {!prefsEditing && (
-              <>
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-                  <PrefTile icon={Wallet} label="Budget" value={formatBudgetRange(lead.customer_state.budget_min, lead.customer_state.budget_max)} />
-                  <PrefTile icon={Home} label="Configuration" value={lead.customer_state.configuration_preference} />
-                  <PrefTile icon={MapPin} label="Location" value={lead.customer_state.location_preference} />
-                </div>
-                <div className="mt-3 flex items-center justify-between gap-3">
-                  <p className="text-[11px] text-neutral">Updated automatically when an AI conversation captures them.</p>
-                  <button type="button" onClick={() => setPrefsEditing(true)} className="btn-secondary btn-sm shrink-0">
-                    <Pencil size={13} /> Edit
-                  </button>
-                </div>
-              </>
-            )}
-            {prefsEditing && <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
-              <input
-                type="number"
-                min="0"
-                placeholder="Budget min (₹)"
-                aria-label="Budget minimum"
-                className="field !h-9"
-                value={prefsForm.budgetMin}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMin: e.target.value }))}
-              />
-              <input
-                type="number"
-                min="0"
-                placeholder="Budget max (₹)"
-                aria-label="Budget maximum"
-                className="field !h-9"
-                value={prefsForm.budgetMax}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMax: e.target.value }))}
-              />
-              <select
-                aria-label="Configuration"
-                className="field !h-9"
-                value={prefsForm.configuration}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, configuration: e.target.value }))}
-              >
-                <option value="">Configuration</option>
-                {CONFIGURATIONS.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <input
-                placeholder="Preferred location"
-                aria-label="Preferred location"
-                className="field !h-9"
-                value={prefsForm.location}
-                onChange={(e) => setPrefsForm((f) => ({ ...f, location: e.target.value }))}
-              />
-              <div className="col-span-2 md:col-span-4 flex items-center justify-end gap-2">
-                <button type="button" onClick={() => setPrefsEditing(false)} className="btn-ghost btn-sm shrink-0">Cancel</button>
-                <button type="submit" disabled={prefsSaving} className="btn-primary btn-sm shrink-0">
-                  {prefsSaving ? "Saving…" : "Save preferences"}
-                </button>
-              </div>
-            </form>}
-            {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
-          </Panel>
+      <Panel id="journey" icon={RouteIcon} title="Pipeline" subtitle="Where this lead is, and the button for each step. Every send and call asks first.">
+        <JourneyTracker
+          leadId={leadId}
+          leadName={lead.name}
+          leadEmail={lead.email}
+          refreshKey={`${stage}|${deal?.stage}|${deal?.confirmed_unit_id}|${lead.updated_at}|${followUpKey}|${aiReloadKey}`}
+          onChanged={() => {
+            getLead(leadId).then(setLead).catch(() => {});
+            reloadDeal();
+            setFollowUpKey((k) => k + 1);
+          }}
+        />
+      </Panel>
 
+
+      <div role="tablist" aria-label="Lead sections" className="flex flex-wrap gap-1 border-b border-gray-200 mb-5">
+        {TABS.map((t) => (
+          <button key={t.key} role="tab" type="button" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
+            className={`px-4 py-2.5 text-sm font-medium -mb-px border-b-2 transition-colors ${tab === t.key ? "border-primary text-primary" : "border-transparent text-neutral hover:text-gray-900"}`}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "pipeline" && (
+        <div className="space-y-5">
           <Panel id="matches" icon={Building2} title="Matched properties" subtitle="Real inventory ranked by how well it fits the preferences">
             {matches.length === 0 ? (
               <div className="mt-4 rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-neutral">
@@ -839,14 +857,18 @@ export default function LeadDetail() {
             ) : (
               <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
                 {matches.map((m, i) => (
-                  <MatchCard key={m.unit_id} m={m} index={i} />
+                  <MatchCard key={m.unit_id} m={m} index={i} chosen={deal?.confirmed_unit_id === m.unit_id} />
                 ))}
               </div>
             )}
           </Panel>
 
           {deal && (
-            <Panel id="selected-property" icon={Home} title="Selected property" subtitle="The unit this lead is going forward with — the site visit, quotation and booking all use it">
+            <Panel
+              id="selected-property" icon={Home}
+              title={deal.confirmed_unit_id ? "Selected property" : "Waiting for the confirmation call to select the property"}
+              subtitle={deal.confirmed_unit_id ? "The unit this lead is going forward with — the site visit, quotation and booking all use it" : "The agent calls, asks which of the matched homes they want and when to visit. Use Ring now in the pipeline above, or choose for them below."}
+            >
               <SelectedPropertyPanel
                 deal={deal}
                 refreshKey={`${deal.stage}|${deal.confirmed_unit_id}|${deal.units_of_interest.join(",")}`}
@@ -860,253 +882,463 @@ export default function LeadDetail() {
             </Panel>
           )}
 
-          <Panel id="ai-conversation" icon={MessageCircle} title="AI conversation & communication timeline" subtitle="Aarav qualifies the lead in a live chat — preferences are extracted and the stage moves on the outcome. Governance runs first.">
-            <AIConversationPanel
-              leadId={leadId}
-              eligible={QUALIFIABLE_STAGES.has(stage)}
-              ineligibleReason={`Not eligible — stage is ${humanizeStage(stage)}.`}
-              onFinished={handleConversationFinished}
-              reloadKey={aiReloadKey}
-            />
-          </Panel>
-
-          <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen from this lead's stage and facts; Governance checked first">
-            <NextActionPanel
-              leadId={leadId}
-              refreshKey={`${stage}|${deal?.stage}|${deal?.units_of_interest?.length ?? 0}|${matches.length}|${lead.consent?.call?.granted}|${aiReloadKey}|${followUpKey}`}
-              onRan={handleNextActionRan}
-            />
-          </Panel>
-
-          <Panel id="follow-up" icon={Send} title="Follow-ups" subtitle="Re-engaging Nurturing leads on a cadence, on agreed channels">
-            <FollowUpPanel
-              leadId={leadId}
-              refreshKey={followUpKey}
-              onChanged={async () => {
-                setLead(await getLead(leadId));
-                reloadAuditLog();
-                reloadDeal();
-                setFollowUpKey((k) => k + 1);
-              }}
-            />
-          </Panel>
-
-          {deal && (
-            <Panel id="site-visit" icon={MapPin} title="Site visit" subtitle="Offers the lead time slots, then records how the visit went">
-              <PropertyCallNote leadId={leadId} refreshKey={`${stage}|${deal.stage}|${lead.updated_at}`} />
-              <SiteVisitPanel
+          <div className="grid lg:grid-cols-2 gap-5 items-start">
+            <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen from this lead's stage and facts; Governance checked first">
+              <NextActionPanel
                 leadId={leadId}
-                dealId={deal.id}
-                dealStage={deal.stage}
-                dealUnitIds={deal.units_of_interest ?? []}
-                refreshKey={`${stage}|${deal.stage}|${followUpKey}|${aiReloadKey}|${lead.updated_at}`}
-                onChanged={async () => {
-                  setLead(await getLead(leadId));
-                  reloadDeal();
-                  reloadAuditLog();
-                  setFollowUpKey((k) => k + 1);
-                }}
+                refreshKey={`${stage}|${deal?.stage}|${deal?.units_of_interest?.length ?? 0}|${matches.length}|${lead.consent?.call?.granted}|${aiReloadKey}|${followUpKey}`}
+                onRan={handleNextActionRan}
               />
             </Panel>
-          )}
 
-          {deal && (
-            <Panel id="booking-agent" icon={BadgeIndianRupee} title="Booking" subtitle="Booking form after quotation approval; you confirm, reminders follow">
-              <BookingAgentPanel
-                leadId={leadId}
-                stage={stage}
-                refreshKey={`${stage}|${deal.stage}|${followUpKey}|${lead.updated_at}`}
-                onChanged={async () => {
-                  setLead(await getLead(leadId));
-                  reloadDeal();
-                  reloadAuditLog();
-                  setFollowUpKey((k) => k + 1);
-                }}
-              />
-            </Panel>
-          )}
-
-          <Panel id="outbox" icon={Mail} title="Messages sent" subtitle="Everything sent, or blocked from sending, to this lead">
-            <OutboxPanel leadId={leadId} refreshKey={`${followUpKey}-${aiReloadKey}-${lead.updated_at}`} />
-          </Panel>
-
-          {deal && (
-            <Panel id="deal" icon={Handshake} title="Deal" subtitle="Created automatically when this lead reached Qualified">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                <div className="flex items-center gap-2">
-                  <StatusBadge stage={deal.stage} />
-                  {deal.units_of_interest.length > 0 && (
-                    <span className="text-xs text-neutral">
-                      {deal.units_of_interest.length} unit{deal.units_of_interest.length === 1 ? "" : "s"} of interest (from Property Matching)
-                    </span>
-                  )}
-                </div>
-                <form onSubmit={handleSaveDealValue} className="flex items-center gap-2">
-                  <div className="relative">
-                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">₹</span>
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="Deal value"
-                      aria-label="Deal value in rupees"
-                      className="field !h-9 pl-7 w-44 tabular-nums"
-                      value={dealValueInput}
-                      onChange={(e) => setDealValueInput(e.target.value)}
-                    />
+            <Panel id="preferences" icon={UserRound} title="Preferences" subtitle="What the lead wants — filled in by the AI conversation, or by hand here">
+              {!prefsEditing && (
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+                    <PrefTile icon={Wallet} label="Budget" value={formatBudgetRange(lead.customer_state.budget_min, lead.customer_state.budget_max)} />
+                    <PrefTile icon={Home} label="Configuration" value={lead.customer_state.configuration_preference} />
+                    <PrefTile icon={MapPin} label="Location" value={lead.customer_state.location_preference} />
                   </div>
-                  <button type="submit" disabled={dealSaving} className="btn-secondary btn-sm h-9">
-                    <Save size={13} /> Save
+                  <div className="mt-3 flex items-center justify-between gap-3">
+                    <p className="text-[11px] text-neutral">Updated automatically when an AI conversation captures them.</p>
+                    <button type="button" onClick={() => setPrefsEditing(true)} className="btn-secondary btn-sm shrink-0">
+                      <Pencil size={13} /> Edit
+                    </button>
+                  </div>
+                </>
+              )}
+              {prefsEditing && <form onSubmit={handleSavePreferences} className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-2">
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Budget min (₹)"
+                  aria-label="Budget minimum"
+                  className="field !h-9"
+                  value={prefsForm.budgetMin}
+                  onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMin: e.target.value }))}
+                />
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Budget max (₹)"
+                  aria-label="Budget maximum"
+                  className="field !h-9"
+                  value={prefsForm.budgetMax}
+                  onChange={(e) => setPrefsForm((f) => ({ ...f, budgetMax: e.target.value }))}
+                />
+                <select
+                  aria-label="Configuration"
+                  className="field !h-9"
+                  value={prefsForm.configuration}
+                  onChange={(e) => setPrefsForm((f) => ({ ...f, configuration: e.target.value }))}
+                >
+                  <option value="">Configuration</option>
+                  {CONFIGURATIONS.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  placeholder="Preferred location"
+                  aria-label="Preferred location"
+                  className="field !h-9"
+                  value={prefsForm.location}
+                  onChange={(e) => setPrefsForm((f) => ({ ...f, location: e.target.value }))}
+                />
+                <div className="col-span-2 md:col-span-4 flex items-center justify-end gap-2">
+                  <button type="button" onClick={() => setPrefsEditing(false)} className="btn-ghost btn-sm shrink-0">Cancel</button>
+                  <button type="submit" disabled={prefsSaving} className="btn-primary btn-sm shrink-0">
+                    {prefsSaving ? "Saving…" : "Save preferences"}
                   </button>
-                </form>
+                </div>
+              </form>}
+              {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
+            </Panel>
+          </div>
+        </div>
+      )}
+      {tab === "conversation" && (
+        <div className="space-y-5">
+            <Panel id="ai-conversation" icon={MessageCircle} title="AI conversation & communication timeline" subtitle="Aarav qualifies the lead in a live chat — preferences are extracted and the stage moves on the outcome. Governance runs first.">
+              <AIConversationPanel
+                leadId={leadId}
+                eligible={QUALIFIABLE_STAGES.has(stage)}
+                ineligibleReason={`Not eligible — stage is ${humanizeStage(stage)}.`}
+                onFinished={handleConversationFinished}
+                reloadKey={aiReloadKey}
+              />
+            </Panel>
+
+            <Panel id="follow-up" icon={Send} title="Follow-ups" subtitle="Re-engaging Nurturing leads on a cadence, on agreed channels">
+              <FollowUpPanel
+                leadId={leadId}
+                refreshKey={followUpKey}
+                onChanged={async () => {
+                  setLead(await getLead(leadId));
+                  reloadAuditLog();
+                  reloadDeal();
+                  setFollowUpKey((k) => k + 1);
+                }}
+              />
+            </Panel>
+
+            <Panel icon={Bot} title="Qualification Agent" subtitle="Governance (DNC, calling hours, consent) is checked before every run">
+              <div className="flex flex-wrap items-center gap-3 mb-4">
+                <button onClick={handleRunQualificationAgent} disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)} className="btn-primary btn-shine">
+                  {agentRunning ? (
+                    <>
+                      <span className="w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin" /> Running…
+                    </>
+                  ) : (
+                    <>
+                      <Play size={14} /> Run Qualification Agent
+                    </>
+                  )}
+                </button>
+                <button
+                  onClick={handleQualifyManually}
+                  disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)}
+                  title="You have spoken to this lead and confirm they are qualified. No call is placed."
+                  className="btn-secondary"
+                >
+                  <Check size={14} /> Qualify manually
+                </button>
+                {!QUALIFIABLE_STAGES.has(stage) && <span className="text-xs text-neutral">Not eligible — stage is {humanizeStage(stage)}.</span>}
               </div>
-              {(deal.deal_value ?? 0) > 1_00_00_000 && (
-                <p className="text-xs text-neutral mb-4 flex items-start gap-1.5">
-                  <ShieldCheck size={13} className="text-primary shrink-0 mt-px" />
-                  This deal is over ₹1 Cr, so sending a quotation waits for manager review (FR-GOV-008).
-                </p>
+              {agentError && <div className="mb-3"><InlineError>{agentError}</InlineError></div>}
+              {qualifyNote && (
+                <p role="status" className={`mb-3 text-xs ${qualifyNote.includes("but") ? "text-warning" : "text-success"}`}>{qualifyNote}</p>
               )}
 
-              {dealError && <div className="mb-3"><InlineError>{dealError}</InlineError></div>}
-
-              {deal.stage === "Qualified" && (
-                <p className="mb-3 text-xs text-neutral">
-                  Site visits are booked, rescheduled and marked in the <a href="#site-visit" className="text-primary hover:underline">Site visit</a> panel above.
-                </p>
+              {callRecords.length === 0 ? (
+                <p className="text-sm text-neutral">No qualification calls run yet.</p>
+              ) : (
+                <ul className="divide-y divide-gray-100 -mx-1">
+                  {callRecords.map((rec) => (
+                    <li key={rec.id} className="px-1 py-3 text-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="flex items-center gap-2 text-gray-900">
+                          <Sparkles size={14} className="text-info" />
+                          {CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}
+                          {rec.duration_seconds ? <span className="text-xs text-neutral">{Math.max(1, Math.round(rec.duration_seconds))}s</span> : null}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <DecisionBadge decision={rec.governance_decision} />
+                          <span className="text-xs text-neutral">{new Date(rec.created_at).toLocaleString()}</span>
+                        </div>
+                      </div>
+                      {rec.transcript?.length > 0 && (
+                        <details className="mt-2 rounded-lg border border-gray-200">
+                          <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-primary">Transcript ({rec.transcript.length} turns)</summary>
+                          <ul className="space-y-1.5 px-3 pb-3 pt-1 text-xs">
+                            {rec.transcript.map((t, i) => (
+                              <li key={i} className="flex gap-2">
+                                <span className={`shrink-0 font-semibold ${t.role === "assistant" ? "text-primary" : "text-gray-700"}`}>
+                                  {t.role === "assistant" ? "Agent" : "Lead"}
+                                </span>
+                                <span className="text-gray-800">{t.text}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               )}
+            </Panel>
+        </div>
+      )}
+      {tab === "visit" && (
+        <div className="space-y-5">
+          {!deal && (
+            <div className="card p-6 text-sm text-neutral">The visit, quotation and booking appear here once the lead is Qualified and a deal is created.</div>
+          )}
+            {deal && (
+              <Panel id="site-visit" icon={MapPin} title="Site visit" subtitle="Offers the lead time slots, then records how the visit went">
+                <PropertyCallNote leadId={leadId} refreshKey={`${stage}|${deal.stage}|${lead.updated_at}`} />
+                <SiteVisitPanel
+                  leadId={leadId}
+                  dealId={deal.id}
+                  dealStage={deal.stage}
+                  dealUnitIds={deal.units_of_interest ?? []}
+                  refreshKey={`${stage}|${deal.stage}|${followUpKey}|${aiReloadKey}|${lead.updated_at}`}
+                  onChanged={async () => {
+                    setLead(await getLead(leadId));
+                    reloadDeal();
+                    reloadAuditLog();
+                    setFollowUpKey((k) => k + 1);
+                  }}
+                />
+              </Panel>
+            )}
 
-              {QUOTABLE_STAGES.has(deal.stage) && (
-                <SubSection title="Quotations" icon={FileText}>
-                  {["SiteVisitCompleted", "QuotationSent"].includes(deal.stage) && !quotations.some((q) => q.awaiting_confirmation) && (
-                    <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4">
-                      <p className="text-sm font-medium text-gray-900">
-                        {deal.stage === "SiteVisitCompleted" ? "The visit is done — send the lead their quotation" : "Send a revised quotation"}
-                      </p>
-                      <p className="mt-1 text-xs text-neutral">
-                        Priced from the unit's list price, with GST and charges added and a PDF attached. It goes to the lead by email and WhatsApp, with a link to approve or ask for changes.
-                        {deal.stage === "SiteVisitCompleted" && " The agent only does this by itself after a positive site-head review — this works after any visit."}
-                      </p>
-                      <div className="mt-3 flex flex-col sm:flex-row gap-2">
-                        <select aria-label="Unit to quote" className="field !h-9 sm:flex-1 min-w-0" value={prepUnitId} onChange={(e) => setPrepUnitId(e.target.value)}>
-                          <option value="">
-                            {deal.units_of_interest.length ? `Shortlisted: ${unitLabels[deal.units_of_interest[0]] ?? "first unit"}` : "Choose a unit…"}
-                          </option>
-                          {Object.entries(unitLabels).map(([id, label]) => (
-                            <option key={id} value={id}>{label}</option>
+            {deal && (
+              <Panel id="booking-agent" icon={BadgeIndianRupee} title="Booking" subtitle="Booking form after quotation approval; you confirm, reminders follow">
+                <BookingAgentPanel
+                  leadId={leadId}
+                  stage={stage}
+                  refreshKey={`${stage}|${deal.stage}|${followUpKey}|${lead.updated_at}`}
+                  onChanged={async () => {
+                    setLead(await getLead(leadId));
+                    reloadDeal();
+                    reloadAuditLog();
+                    setFollowUpKey((k) => k + 1);
+                  }}
+                />
+              </Panel>
+            )}
+
+            {deal && (
+              <Panel id="deal" icon={Handshake} title="Deal" subtitle="Created automatically when this lead reached Qualified">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                  <div className="flex items-center gap-2">
+                    <StatusBadge stage={deal.stage} />
+                    {deal.units_of_interest.length > 0 && (
+                      <span className="text-xs text-neutral">
+                        {deal.units_of_interest.length} unit{deal.units_of_interest.length === 1 ? "" : "s"} of interest (from Property Matching)
+                      </span>
+                    )}
+                  </div>
+                  <form onSubmit={handleSaveDealValue} className="flex items-center gap-2">
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-400">₹</span>
+                      <input
+                        type="number"
+                        min="0"
+                        placeholder="Deal value"
+                        aria-label="Deal value in rupees"
+                        className="field !h-9 pl-7 w-44 tabular-nums"
+                        value={dealValueInput}
+                        onChange={(e) => setDealValueInput(e.target.value)}
+                      />
+                    </div>
+                    <button type="submit" disabled={dealSaving} className="btn-secondary btn-sm h-9">
+                      <Save size={13} /> Save
+                    </button>
+                  </form>
+                </div>
+                {(deal.deal_value ?? 0) > 1_00_00_000 && (
+                  <p className="text-xs text-neutral mb-4 flex items-start gap-1.5">
+                    <ShieldCheck size={13} className="text-primary shrink-0 mt-px" />
+                    This deal is over ₹1 Cr, so sending a quotation waits for manager review (FR-GOV-008).
+                  </p>
+                )}
+
+                {dealError && <div className="mb-3"><InlineError>{dealError}</InlineError></div>}
+
+                {deal.stage === "Qualified" && (
+                  <p className="mb-3 text-xs text-neutral">
+                    Site visits are booked, rescheduled and marked in the <a href="#site-visit" className="text-primary hover:underline">Site visit</a> panel above.
+                  </p>
+                )}
+
+                {QUOTABLE_STAGES.has(deal.stage) && (
+                  <SubSection title="Quotations" icon={FileText}>
+                    {(["SiteVisitCompleted", "QuotationSent"].includes(deal.stage) || (deal.stage === "Qualified" && !!deal.confirmed_unit_id && quotations.length === 0)) &&
+                      !quotations.some((q) => q.awaiting_confirmation) && (
+                      <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4">
+                        <p className="text-sm font-medium text-gray-900">
+                          {deal.stage === "Qualified"
+                            ? "The lead chose a home — send them their quotation"
+                            : deal.stage === "SiteVisitCompleted" ? "The visit is done — send the lead their quotation" : "Send a revised quotation"}
+                        </p>
+                        <p className="mt-1 text-xs text-neutral">
+                          Priced from the unit's list price, with GST and charges added and a PDF attached. It goes to the lead by email and WhatsApp, with a link to approve or ask for changes.
+                          {deal.stage === "Qualified" && " The agent drafts this by itself once the lead chooses a home; a person confirms it in the Inbox before it is sent."}
+                          {deal.stage === "SiteVisitCompleted" && " The agent only does this by itself after a positive site-head review — this works after any visit."}
+                        </p>
+                        <div className="mt-3 flex flex-col sm:flex-row gap-2">
+                          <select aria-label="Unit to quote" className="field !h-9 sm:flex-1 min-w-0" value={prepUnitId} onChange={(e) => setPrepUnitId(e.target.value)}>
+                            <option value="">
+                              {deal.units_of_interest.length ? `Shortlisted: ${unitLabels[deal.units_of_interest[0]] ?? "first unit"}` : "Choose a unit…"}
+                            </option>
+                            {Object.entries(unitLabels).map(([id, label]) => (
+                              <option key={id} value={id}>{label}</option>
+                            ))}
+                          </select>
+                          <input
+                            type="number" min="0" max="100" step="0.5" placeholder="Discount %" aria-label="Discount percent for the quotation"
+                            className="field !h-9 sm:!w-32" value={prepDiscount} onChange={(e) => setPrepDiscount(e.target.value)}
+                          />
+                        </div>
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button onClick={() => handlePrepareQuotation(true)} disabled={quoteSaving} className="btn-primary btn-sm">
+                            <Send size={13} /> {quoteSaving ? "Working…" : "Create & send to lead"}
+                          </button>
+                          <button onClick={() => handlePrepareQuotation(false)} disabled={quoteSaving} className="btn-secondary btn-sm">
+                            Save as draft to review first
+                          </button>
+                        </div>
+                        {quoteNote && <p role="status" className="mt-2 text-xs text-success">{quoteNote}</p>}
+                      </div>
+                    )}
+                    {deal.units_of_interest.length === 0 ? (
+                      <p className="text-xs text-neutral">No unit of interest on this Deal yet — set Preferences below so Property Matching can attach one.</p>
+                    ) : (
+                      <form onSubmit={handleCreateQuotation} className="flex flex-col sm:flex-row gap-2 mb-3">
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="Base price (₹)"
+                          aria-label="Base price"
+                          className="field !h-9 sm:!w-40"
+                          value={quoteForm.basePrice}
+                          onChange={(e) => setQuoteForm((f) => ({ ...f, basePrice: e.target.value }))}
+                          required
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          placeholder="Discount %"
+                          aria-label="Discount percent"
+                          className="field !h-9 sm:!w-32"
+                          value={quoteForm.discountPct}
+                          onChange={(e) => setQuoteForm((f) => ({ ...f, discountPct: e.target.value }))}
+                        />
+                        <button type="submit" disabled={quoteSaving} className="btn-primary btn-sm h-9">
+                          {quoteSaving ? "Creating…" : "Create quotation"}
+                        </button>
+                      </form>
+                    )}
+                    {quoteError && <div className="mb-2"><InlineError>{quoteError}</InlineError></div>}
+
+                    {quotations.length > 0 && (
+                      <ul className="space-y-2">
+                        {quotations.map((q) => (
+                          <li key={q.id} className="rounded-xl border border-gray-200 bg-surface px-3.5 py-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex items-center gap-2 text-sm">
+                                <FileText size={14} className="text-primary" />
+                                <span className="font-medium text-gray-900">v{q.version}</span>
+                                <span className="tabular-nums text-gray-700">{formatCurrency(q.total_amount)}</span>
+                                {q.discount_pct > 0 && <span className="text-xs text-neutral">({q.discount_pct}% off)</span>}
+                              </span>
+                              <span className="flex items-center gap-2">
+                                <button onClick={() => setPdfPreview(q)} className="btn-secondary btn-sm"><FileText size={13} /> Preview PDF</button>
+                                {q.awaiting_confirmation ? <span className="pill-warning">Awaiting your confirmation</span> : <span className="pill-neutral">{q.status}</span>}
+                              </span>
+                            </div>
+                            {q.change_note && <p className="mt-1.5 text-xs text-neutral">Lead asked for: {q.change_note}</p>}
+                            {q.delivered_at && <p className="mt-1.5 text-xs text-neutral">Sent to the lead {formatRelativeTime(q.delivered_at)}.</p>}
+                            {q.awaiting_confirmation && (
+                              <div className="mt-2.5">
+                                <p className="text-xs text-neutral mb-2">Check the PDF, then confirm — it is forwarded to the lead on WhatsApp and email automatically.</p>
+                                <div className="flex flex-wrap gap-2">
+                                  <button onClick={() => handleDecideDraft(q.id, true)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                    <Send size={13} /> {q.human_approval_required && !q.approved ? "Approve discount & send" : "Confirm & send"}
+                                  </button>
+                                  <button onClick={() => handleDecideDraft(q.id, false)} disabled={quoteSaving} className="btn-ghost btn-sm text-danger">
+                                    <X size={13} /> Cancel — I'll handle it
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                            {!q.awaiting_confirmation && ((q.human_approval_required && !q.approved) || q.status === "Sent" || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
+                              <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                                {q.status === "Sent" && (
+                                  <button onClick={() => handleAcceptQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                    <Check size={13} /> Mark approved by buyer
+                                  </button>
+                                )}
+                                {q.human_approval_required && !q.approved && (
+                                  <button onClick={() => handleApproveQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
+                                    <ShieldCheck size={13} /> Approve discount
+                                  </button>
+                                )}
+                                {q.status === "Draft" && (!q.human_approval_required || q.approved) && (
+                                  <button onClick={() => handleDispatchQuotation(q.id)} disabled={quoteSaving} className="btn-secondary btn-sm">
+                                    <Send size={13} /> Dispatch
+                                  </button>
+                                )}
+                                {q.human_approval_required && !q.approved && (
+                                  <span className="text-xs text-warning">Awaiting manager approval (FR-GOV-007)</span>
+                                )}
+                              </div>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </SubSection>
+                )}
+
+                {BOOKABLE_STAGES.has(deal.stage) && !booking && (
+                  <SubSection title="Booking" icon={BadgeIndianRupee}>
+                    {deal.units_of_interest.length === 0 ? (
+                      <p className="text-xs text-neutral">No unit of interest on this Deal yet.</p>
+                    ) : (
+                      <form onSubmit={handleCreateBooking} className="grid sm:grid-cols-2 gap-2">
+                        <select
+                          aria-label="Payment plan"
+                          className="field !h-9"
+                          value={bookingForm.paymentPlanType}
+                          onChange={(e) => setBookingForm((f) => ({ ...f, paymentPlanType: e.target.value }))}
+                        >
+                          {PAYMENT_PLAN_TYPES.map((t) => (
+                            <option key={t} value={t}>
+                              {t}
+                            </option>
                           ))}
                         </select>
                         <input
-                          type="number" min="0" max="100" step="0.5" placeholder="Discount %" aria-label="Discount percent for the quotation"
-                          className="field !h-9 sm:!w-32" value={prepDiscount} onChange={(e) => setPrepDiscount(e.target.value)}
+                          type="number"
+                          min="0"
+                          placeholder="Booking amount paid (₹)"
+                          aria-label="Booking amount paid"
+                          className="field !h-9"
+                          value={bookingForm.bookingAmountPaid}
+                          onChange={(e) => setBookingForm((f) => ({ ...f, bookingAmountPaid: e.target.value }))}
+                          required
                         />
-                      </div>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button onClick={() => handlePrepareQuotation(true)} disabled={quoteSaving} className="btn-primary btn-sm">
-                          <Send size={13} /> {quoteSaving ? "Working…" : "Create & send to lead"}
-                        </button>
-                        <button onClick={() => handlePrepareQuotation(false)} disabled={quoteSaving} className="btn-secondary btn-sm">
-                          Save as draft to review first
-                        </button>
-                      </div>
-                      {quoteNote && <p role="status" className="mt-2 text-xs text-success">{quoteNote}</p>}
-                    </div>
-                  )}
-                  {deal.units_of_interest.length === 0 ? (
-                    <p className="text-xs text-neutral">No unit of interest on this Deal yet — set Preferences below so Property Matching can attach one.</p>
-                  ) : (
-                    <form onSubmit={handleCreateQuotation} className="flex flex-col sm:flex-row gap-2 mb-3">
-                      <input
-                        type="number"
-                        min="0"
-                        placeholder="Base price (₹)"
-                        aria-label="Base price"
-                        className="field !h-9 sm:!w-40"
-                        value={quoteForm.basePrice}
-                        onChange={(e) => setQuoteForm((f) => ({ ...f, basePrice: e.target.value }))}
+                        <input
+                          type="date"
+                          aria-label="Balance installment due date"
+                          className="field !h-9"
+                          value={bookingForm.installmentDueDate}
+                          onChange={(e) => setBookingForm((f) => ({ ...f, installmentDueDate: e.target.value }))}
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="Balance installment (₹, optional)"
+                          aria-label="Balance installment amount"
+                          className="field !h-9"
+                          value={bookingForm.installmentAmount}
+                          onChange={(e) => setBookingForm((f) => ({ ...f, installmentAmount: e.target.value }))}
+                        />
+                        <div className="sm:col-span-2">
+                          <button type="submit" disabled={bookingSaving} className="btn-primary btn-sm h-9">
+                            {bookingSaving ? "Creating…" : "Create booking"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </SubSection>
+                )}
+
+                {manualBookable && (
+                  <SubSection title="Book manually" icon={BadgeIndianRupee}>
+                    <p className="text-xs text-neutral mb-3">
+                      For a deal closed outside the system. The lead moves straight to Booked, skipping the site visit and quotation steps; the unit is taken off the market.
+                    </p>
+                    <form onSubmit={handleBookManually} className="grid sm:grid-cols-2 gap-2">
+                      <select
+                        aria-label="Unit to book"
+                        className="field !h-9 sm:col-span-2"
+                        value={manualUnitId}
+                        onChange={(e) => setManualUnitId(e.target.value)}
                         required
-                      />
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        placeholder="Discount %"
-                        aria-label="Discount percent"
-                        className="field !h-9 sm:!w-32"
-                        value={quoteForm.discountPct}
-                        onChange={(e) => setQuoteForm((f) => ({ ...f, discountPct: e.target.value }))}
-                      />
-                      <button type="submit" disabled={quoteSaving} className="btn-primary btn-sm h-9">
-                        {quoteSaving ? "Creating…" : "Create quotation"}
-                      </button>
-                    </form>
-                  )}
-                  {quoteError && <div className="mb-2"><InlineError>{quoteError}</InlineError></div>}
-
-                  {quotations.length > 0 && (
-                    <ul className="space-y-2">
-                      {quotations.map((q) => (
-                        <li key={q.id} className="rounded-xl border border-gray-200 bg-surface px-3.5 py-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-2 text-sm">
-                              <FileText size={14} className="text-primary" />
-                              <span className="font-medium text-gray-900">v{q.version}</span>
-                              <span className="tabular-nums text-gray-700">{formatCurrency(q.total_amount)}</span>
-                              {q.discount_pct > 0 && <span className="text-xs text-neutral">({q.discount_pct}% off)</span>}
-                            </span>
-                            <span className="flex items-center gap-2">
-                              <button onClick={() => setPdfPreview(q)} className="btn-secondary btn-sm"><FileText size={13} /> Preview PDF</button>
-                              {q.awaiting_confirmation ? <span className="pill-warning">Awaiting your confirmation</span> : <span className="pill-neutral">{q.status}</span>}
-                            </span>
-                          </div>
-                          {q.change_note && <p className="mt-1.5 text-xs text-neutral">Lead asked for: {q.change_note}</p>}
-                          {q.delivered_at && <p className="mt-1.5 text-xs text-neutral">Sent to the lead {formatRelativeTime(q.delivered_at)}.</p>}
-                          {q.awaiting_confirmation && (
-                            <div className="mt-2.5">
-                              <p className="text-xs text-neutral mb-2">Check the PDF, then confirm — it is forwarded to the lead on WhatsApp and email automatically.</p>
-                              <div className="flex flex-wrap gap-2">
-                                <button onClick={() => handleDecideDraft(q.id, true)} disabled={quoteSaving} className="btn-primary btn-sm">
-                                  <Send size={13} /> {q.human_approval_required && !q.approved ? "Approve discount & send" : "Confirm & send"}
-                                </button>
-                                <button onClick={() => handleDecideDraft(q.id, false)} disabled={quoteSaving} className="btn-ghost btn-sm text-danger">
-                                  <X size={13} /> Cancel — I'll handle it
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                          {!q.awaiting_confirmation && ((q.human_approval_required && !q.approved) || q.status === "Sent" || (q.status === "Draft" && (!q.human_approval_required || q.approved))) && (
-                            <div className="flex flex-wrap items-center gap-2 mt-2.5">
-                              {q.status === "Sent" && (
-                                <button onClick={() => handleAcceptQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
-                                  <Check size={13} /> Mark approved by buyer
-                                </button>
-                              )}
-                              {q.human_approval_required && !q.approved && (
-                                <button onClick={() => handleApproveQuotation(q.id)} disabled={quoteSaving} className="btn-primary btn-sm">
-                                  <ShieldCheck size={13} /> Approve discount
-                                </button>
-                              )}
-                              {q.status === "Draft" && (!q.human_approval_required || q.approved) && (
-                                <button onClick={() => handleDispatchQuotation(q.id)} disabled={quoteSaving} className="btn-secondary btn-sm">
-                                  <Send size={13} /> Dispatch
-                                </button>
-                              )}
-                              {q.human_approval_required && !q.approved && (
-                                <span className="text-xs text-warning">Awaiting manager approval (FR-GOV-007)</span>
-                              )}
-                            </div>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </SubSection>
-              )}
-
-              {BOOKABLE_STAGES.has(deal.stage) && !booking && (
-                <SubSection title="Booking" icon={BadgeIndianRupee}>
-                  {deal.units_of_interest.length === 0 ? (
-                    <p className="text-xs text-neutral">No unit of interest on this Deal yet.</p>
-                  ) : (
-                    <form onSubmit={handleCreateBooking} className="grid sm:grid-cols-2 gap-2">
+                      >
+                        <option value="">{manualUnits.length ? "Choose a unit…" : "No available units"}</option>
+                        {manualUnits.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.project_name} · {u.tower ? `Tower ${u.tower} · ` : ""}Unit {u.unit_number} · {u.configuration} · {formatCurrency(u.base_price)}
+                          </option>
+                        ))}
+                      </select>
                       <select
                         aria-label="Payment plan"
                         className="field !h-9"
@@ -1114,9 +1346,7 @@ export default function LeadDetail() {
                         onChange={(e) => setBookingForm((f) => ({ ...f, paymentPlanType: e.target.value }))}
                       >
                         {PAYMENT_PLAN_TYPES.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
+                          <option key={t} value={t}>{t}</option>
                         ))}
                       </select>
                       <input
@@ -1146,328 +1376,182 @@ export default function LeadDetail() {
                         onChange={(e) => setBookingForm((f) => ({ ...f, installmentAmount: e.target.value }))}
                       />
                       <div className="sm:col-span-2">
-                        <button type="submit" disabled={bookingSaving} className="btn-primary btn-sm h-9">
-                          {bookingSaving ? "Creating…" : "Create booking"}
+                        <button type="submit" disabled={bookingSaving || !manualUnitId} className="btn-primary btn-sm h-9">
+                          {bookingSaving ? "Booking…" : "Book manually"}
                         </button>
                       </div>
                     </form>
-                  )}
-                </SubSection>
-              )}
-
-              {manualBookable && (
-                <SubSection title="Book manually" icon={BadgeIndianRupee}>
-                  <p className="text-xs text-neutral mb-3">
-                    For a deal closed outside the system. The lead moves straight to Booked, skipping the site visit and quotation steps; the unit is taken off the market.
-                  </p>
-                  <form onSubmit={handleBookManually} className="grid sm:grid-cols-2 gap-2">
-                    <select
-                      aria-label="Unit to book"
-                      className="field !h-9 sm:col-span-2"
-                      value={manualUnitId}
-                      onChange={(e) => setManualUnitId(e.target.value)}
-                      required
-                    >
-                      <option value="">{manualUnits.length ? "Choose a unit…" : "No available units"}</option>
-                      {manualUnits.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.project_name} · {u.tower ? `Tower ${u.tower} · ` : ""}Unit {u.unit_number} · {u.configuration} · {formatCurrency(u.base_price)}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="Payment plan"
-                      className="field !h-9"
-                      value={bookingForm.paymentPlanType}
-                      onChange={(e) => setBookingForm((f) => ({ ...f, paymentPlanType: e.target.value }))}
-                    >
-                      {PAYMENT_PLAN_TYPES.map((t) => (
-                        <option key={t} value={t}>{t}</option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="Booking amount paid (₹)"
-                      aria-label="Booking amount paid"
-                      className="field !h-9"
-                      value={bookingForm.bookingAmountPaid}
-                      onChange={(e) => setBookingForm((f) => ({ ...f, bookingAmountPaid: e.target.value }))}
-                      required
-                    />
-                    <input
-                      type="date"
-                      aria-label="Balance installment due date"
-                      className="field !h-9"
-                      value={bookingForm.installmentDueDate}
-                      onChange={(e) => setBookingForm((f) => ({ ...f, installmentDueDate: e.target.value }))}
-                    />
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder="Balance installment (₹, optional)"
-                      aria-label="Balance installment amount"
-                      className="field !h-9"
-                      value={bookingForm.installmentAmount}
-                      onChange={(e) => setBookingForm((f) => ({ ...f, installmentAmount: e.target.value }))}
-                    />
-                    <div className="sm:col-span-2">
-                      <button type="submit" disabled={bookingSaving || !manualUnitId} className="btn-primary btn-sm h-9">
-                        {bookingSaving ? "Booking…" : "Book manually"}
-                      </button>
-                    </div>
-                  </form>
-                  {bookingError && <div className="mt-2"><InlineError>{bookingError}</InlineError></div>}
-                </SubSection>
-              )}
-
-              {booking && (
-                <SubSection title={`Booking ·${booking.payment_plan_type} · ${formatCurrency(booking.booking_amount_paid)} paid`} icon={Receipt}>
-                  <div className="mb-3">
-                    {booking.dispatch_confirmed_by ? (
-                      <span className="pill-success">
-                        <Check size={12} /> Dispatch confirmed by {booking.dispatch_confirmed_by}
-                      </span>
-                    ) : (
-                      <button onClick={handleConfirmDispatch} disabled={bookingSaving} className="btn-secondary btn-sm">
-                        <ShieldCheck size={13} /> Confirm dispatch (FR-PAY-007)
-                      </button>
-                    )}
-                  </div>
-                  {paymentSchedule.length > 0 && (
-                    <div className="table-wrap rounded-xl border border-gray-200">
-                      <table className="table-e">
-                        <thead>
-                          <tr>
-                            <th>#</th>
-                            <th>Amount</th>
-                            <th>Due</th>
-                            <th>Status</th>
-                            <th className="sr-only">Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {paymentSchedule.map((inst) => (
-                            <tr key={inst.id}>
-                              <td className="tabular-nums">{inst.installment_number}</td>
-                              <td className="tabular-nums font-medium">{formatCurrency(inst.amount_due)}</td>
-                              <td className="text-neutral whitespace-nowrap">
-                                {inst.due_date}
-                                {inst.trigger_event && <span className="block text-[11px]">{inst.trigger_event}</span>}
-                              </td>
-                              <td>
-                                <span className="flex items-center gap-1.5">
-                                  <span className={inst.status === "Paid" ? "pill-success" : "pill-neutral"}>{inst.status}</span>
-                                  {inst.is_overdue && <span className="pill-danger">Overdue</span>}
-                                </span>
-                              </td>
-                              <td className="text-right">
-                                {inst.status !== "Paid" && (
-                                  <button onClick={() => handleRecordPayment(inst.id)} disabled={bookingSaving} className="btn-ghost btn-sm whitespace-nowrap">
-                                    Record payment
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </SubSection>
-              )}
-
-              {bookingError && <div className="mb-3"><InlineError>{bookingError}</InlineError></div>}
-            </Panel>
-          )}
-
-          <Panel icon={Bot} title="Qualification Agent" subtitle="Governance (DNC, calling hours, consent) is checked before every run">
-            <div className="flex flex-wrap items-center gap-3 mb-4">
-              <button onClick={handleRunQualificationAgent} disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)} className="btn-primary btn-shine">
-                {agentRunning ? (
-                  <>
-                    <span className="w-3.5 h-3.5 rounded-full border-2 border-white/40 border-t-white animate-spin" /> Running…
-                  </>
-                ) : (
-                  <>
-                    <Play size={14} /> Run Qualification Agent
-                  </>
+                    {bookingError && <div className="mt-2"><InlineError>{bookingError}</InlineError></div>}
+                  </SubSection>
                 )}
-              </button>
-              <button
-                onClick={handleQualifyManually}
-                disabled={agentRunning || !QUALIFIABLE_STAGES.has(stage)}
-                title="You have spoken to this lead and confirm they are qualified. No call is placed."
-                className="btn-secondary"
-              >
-                <Check size={14} /> Qualify manually
-              </button>
-              {!QUALIFIABLE_STAGES.has(stage) && <span className="text-xs text-neutral">Not eligible — stage is {humanizeStage(stage)}.</span>}
-            </div>
-            {agentError && <div className="mb-3"><InlineError>{agentError}</InlineError></div>}
-            {qualifyNote && (
-              <p role="status" className={`mb-3 text-xs ${qualifyNote.includes("but") ? "text-warning" : "text-success"}`}>{qualifyNote}</p>
-            )}
 
-            {callRecords.length === 0 ? (
-              <p className="text-sm text-neutral">No qualification calls run yet.</p>
-            ) : (
-              <ul className="divide-y divide-gray-100 -mx-1">
-                {callRecords.map((rec) => (
-                  <li key={rec.id} className="px-1 py-3 text-sm flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-gray-900">
-                      <Sparkles size={14} className="text-info" />
-                      {CALL_OUTCOME_LABELS[rec.outcome] ?? rec.outcome}
-                    </span>
-                    <div className="flex items-center gap-3">
-                      <DecisionBadge decision={rec.governance_decision} />
-                      <span className="text-xs text-neutral">{new Date(rec.created_at).toLocaleString()}</span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </Panel>
-
-          <Panel id="contact-history" icon={History} title={`Contact history (${preLeads.length})`} subtitle="Every tagged touchpoint (Pre-Lead) for this lead">
-            {preLeads.length === 0 && <p className="text-sm text-neutral">No touchpoints logged yet.</p>}
-            <ol className="relative space-y-5 before:absolute before:left-[17px] before:top-2 before:bottom-2 before:w-px before:bg-gray-200">
-              {preLeads.map((pl) => {
-                const channelStyle = CHANNEL_ICON[pl.channel] ?? { icon: UserRound, cls: "bg-gray-100 text-gray-500" };
-                const ChannelIcon = channelStyle.icon;
-                return (
-                  <li key={pl.id} className="relative flex items-start gap-3">
-                    <span className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center shrink-0 ring-4 ring-surface ${channelStyle.cls}`}>
-                      <ChannelIcon size={15} />
-                    </span>
-                    <div className="flex-1 min-w-0 pt-0.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="capitalize font-medium text-gray-900">{pl.channel.replace("_", " ")}</span>
-                        <span className={DISPOSITION_STYLES[pl.disposition] ?? "pill-neutral"}>{DISPOSITION_LABELS[pl.disposition] ?? pl.disposition}</span>
-                      </div>
-                      <p className="text-sm mt-0.5">
-                        {campaignNames[pl.campaign_id] ? (
-                          <Link to={`/campaigns/${pl.campaign_id}`} className="text-primary hover:underline">
-                            {campaignNames[pl.campaign_id]}
-                          </Link>
-                        ) : (
-                          <span className="text-neutral">—</span>
-                        )}
-                      </p>
-                      {pl.raw_inquiry && <p className="text-sm text-gray-600 mt-1.5 rounded-lg bg-gray-50 border border-gray-100 px-3 py-2">“{pl.raw_inquiry}”</p>}
-                      <p className="text-xs text-neutral mt-1.5">{new Date(pl.contacted_at).toLocaleString()}</p>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          </Panel>
-        </div>
-
-        <aside className="space-y-5 lg:sticky lg:top-24">
-          <Panel icon={ShieldCheck} title="Consent" subtitle="Granular, per channel — checked before any outreach">
-            <ul className="space-y-1">
-              {[
-                ["call", "Calls", Phone],
-                ["whatsapp", "WhatsApp", MessageCircle],
-                ["email", "Email", Mail],
-              ].map(([channel, label, Icon]) => (
-                <li key={channel} className="flex items-center justify-between py-2">
-                  <span className="flex items-center gap-2.5 text-sm text-gray-700">
-                    <Icon size={15} className="text-gray-400" /> {label}
-                  </span>
-                  <ConsentSwitch
-                    label={label}
-                    granted={lead.consent[channel].granted}
-                    isDefault={lead.consent[channel].method === "default_demo"}
-                    updating={consentUpdating === channel}
-                    onToggle={() => handleToggleConsent(channel, lead.consent[channel].granted)}
-                  />
-                </li>
-              ))}
-            </ul>
-          </Panel>
-
-          <Panel icon={Target} title="Attribution">
-            <dl className="text-sm divide-y divide-gray-100">
-              <div className="flex justify-between items-center gap-3 py-2.5">
-                <dt className="text-neutral">First touch</dt>
-                <dd className="text-right truncate">
-                  {originalCampaign ? (
-                    <Link to={`/campaigns/${originalCampaign.id}`} className="text-primary font-medium hover:underline">
-                      {originalCampaign.name}
-                    </Link>
-                  ) : (
-                    "—"
-                  )}
-                </dd>
-              </div>
-              <div className="flex justify-between items-center gap-3 py-2.5">
-                <dt className="text-neutral">Latest touch</dt>
-                <dd className="text-right truncate">
-                  {latestCampaign ? (
-                    <Link to={`/campaigns/${latestCampaign.id}`} className="text-primary font-medium hover:underline">
-                      {latestCampaign.name}
-                    </Link>
-                  ) : (
-                    <span className="text-neutral">Same as first touch</span>
-                  )}
-                </dd>
-              </div>
-              <div className="flex justify-between items-center py-2.5">
-                <dt className="text-neutral">Touchpoints</dt>
-                <dd className="font-semibold text-gray-900 tabular-nums">{lead.pre_lead_count}</dd>
-              </div>
-            </dl>
-          </Panel>
-
-          <Panel icon={ShieldCheck} title={`Governance events (${auditLog.length})`}>
-            {auditLog.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-6 text-center">
-                <span className="w-10 h-10 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center mb-3">
-                  <Inbox size={18} />
-                </span>
-                <p className="text-sm text-gray-700">No governed actions logged yet.</p>
-                <p className="text-xs text-neutral mt-1">Events appear once an action on this lead is evaluated.</p>
-              </div>
-            ) : (
-              <ul className="space-y-3">
-                {auditLog.map((entry) => (
-                  <li key={entry.id} className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm text-gray-900 truncate">{ACTION_LABELS[entry.action_type] ?? entry.action_type.replace(/_/g, " ")}</p>
-                      {entry.decision !== "Allowed" && entry.rules_checked?.find((r) => !r.result) && (
-                        <p className="text-[11px] text-danger">{entry.rules_checked.find((r) => !r.result).reason}</p>
+                {booking && (
+                  <SubSection title={`Booking ·${booking.payment_plan_type} · ${formatCurrency(booking.booking_amount_paid)} paid`} icon={Receipt}>
+                    <div className="mb-3">
+                      {booking.dispatch_confirmed_by ? (
+                        <span className="pill-success">
+                          <Check size={12} /> Dispatch confirmed by {booking.dispatch_confirmed_by}
+                        </span>
+                      ) : (
+                        <button onClick={handleConfirmDispatch} disabled={bookingSaving} className="btn-secondary btn-sm">
+                          <ShieldCheck size={13} /> Confirm dispatch (FR-PAY-007)
+                        </button>
                       )}
-                      <p className="text-[11px] text-neutral">{new Date(entry.timestamp).toLocaleString()}</p>
                     </div>
-                    <DecisionBadge decision={entry.decision} />
+                    {paymentSchedule.length > 0 && (
+                      <div className="table-wrap rounded-xl border border-gray-200">
+                        <table className="table-e">
+                          <thead>
+                            <tr>
+                              <th>#</th>
+                              <th>Amount</th>
+                              <th>Due</th>
+                              <th>Status</th>
+                              <th className="sr-only">Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {paymentSchedule.map((inst) => (
+                              <tr key={inst.id}>
+                                <td className="tabular-nums">{inst.installment_number}</td>
+                                <td className="tabular-nums font-medium">{formatCurrency(inst.amount_due)}</td>
+                                <td className="text-neutral whitespace-nowrap">
+                                  {inst.due_date}
+                                  {inst.trigger_event && <span className="block text-[11px]">{inst.trigger_event}</span>}
+                                </td>
+                                <td>
+                                  <span className="flex items-center gap-1.5">
+                                    <span className={inst.status === "Paid" ? "pill-success" : "pill-neutral"}>{inst.status}</span>
+                                    {inst.is_overdue && <span className="pill-danger">Overdue</span>}
+                                  </span>
+                                </td>
+                                <td className="text-right">
+                                  {inst.status !== "Paid" && (
+                                    <button onClick={() => handleRecordPayment(inst.id)} disabled={bookingSaving} className="btn-ghost btn-sm whitespace-nowrap">
+                                      Record payment
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </SubSection>
+                )}
+
+                {bookingError && <div className="mb-3"><InlineError>{bookingError}</InlineError></div>}
+              </Panel>
+            )}
+        </div>
+      )}
+      {tab === "messages" && (
+        <div className="space-y-5">
+            <Panel id="outbox" icon={Mail} title="Messages sent" subtitle="Everything sent, or blocked from sending, to this lead">
+              <OutboxPanel leadId={leadId} refreshKey={`${followUpKey}-${aiReloadKey}-${lead.updated_at}`} />
+            </Panel>
+        </div>
+      )}
+      {tab === "details" && (
+        <div className="grid lg:grid-cols-2 gap-5 items-start">
+          <div className="space-y-5">
+            <Panel id="consent" icon={ShieldCheck} title="Consent" subtitle="Granular, per channel — checked before any outreach">
+              <ul className="space-y-1">
+                {[
+                  ["call", "Calls", Phone],
+                  ["whatsapp", "WhatsApp", MessageCircle],
+                  ["email", "Email", Mail],
+                ].map(([channel, label, Icon]) => (
+                  <li key={channel} className="flex items-center justify-between py-2">
+                    <span className="flex items-center gap-2.5 text-sm text-gray-700">
+                      <Icon size={15} className="text-gray-400" /> {label}
+                    </span>
+                    <ConsentSwitch
+                      label={label}
+                      granted={lead.consent[channel].granted}
+                      isDefault={lead.consent[channel].method === "default_demo"}
+                      updating={consentUpdating === channel}
+                      onToggle={() => handleToggleConsent(channel, lead.consent[channel].granted)}
+                    />
                   </li>
                 ))}
               </ul>
-            )}
-          </Panel>
-        </aside>
-      </div>
+            </Panel>
+
+            <Panel id="score-breakdown" collapsible icon={Target} title="Why this score" subtitle="Every point in the Lead Score and Win Probability, with the reason">
+              <ScoreBreakdownPanel leadId={leadId} refreshKey={`${stage}-${lead.lead_score}-${lead.win_probability}`} />
+            </Panel>
+          </div>
+          <div className="space-y-5">
+            <Panel collapsible icon={ShieldCheck} title={`Governance events (${auditLog.length})`}>
+              {auditLog.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-6 text-center">
+                  <span className="w-10 h-10 rounded-xl bg-gray-100 text-gray-400 flex items-center justify-center mb-3">
+                    <Inbox size={18} />
+                  </span>
+                  <p className="text-sm text-gray-700">No governed actions logged yet.</p>
+                  <p className="text-xs text-neutral mt-1">Events appear once an action on this lead is evaluated.</p>
+                </div>
+              ) : (
+                <ul className="space-y-3">
+                  {auditLog.map((entry) => (
+                    <li key={entry.id} className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm text-gray-900 truncate">{ACTION_LABELS[entry.action_type] ?? entry.action_type.replace(/_/g, " ")}</p>
+                        {entry.decision !== "Allowed" && entry.rules_checked?.find((r) => !r.result) && (
+                          <p className="text-[11px] text-danger">{entry.rules_checked.find((r) => !r.result).reason}</p>
+                        )}
+                        <p className="text-[11px] text-neutral">{new Date(entry.timestamp).toLocaleString()}</p>
+                      </div>
+                      <DecisionBadge decision={entry.decision} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Panel>
+          </div>
+        </div>
+      )}
 
       <PdfPreview open={!!pdfPreview} url={pdfPreview ? quotationPdfUrl(pdfPreview.id) : ""} title={pdfPreview ? `Quotation ${pdfPreview.quotation_no} · v${pdfPreview.version}` : "Quotation"} onClose={() => setPdfPreview(null)} />
+
+      <EditContactDialog
+        open={contactOpen}
+        lead={lead}
+        onClose={() => setContactOpen(false)}
+        onSaved={async (result) => {
+          setLead(await getLead(leadId));
+          reloadDeal();
+          reloadAuditLog();
+          setFollowUpKey((k) => k + 1);
+          setAiReloadKey((k) => k + 1);
+          setCallNote({
+            ok: true,
+            text: result.shortlist_email === "sent_matches"
+              ? "Contact details saved. Their shortlist had never gone out, so it was emailed now."
+              : "Contact details saved.",
+          });
+        }}
+      />
 
       <ConfirmDialog
         open={!!pendingDanger}
         tone="danger"
         icon={AlertTriangle}
-        title={{ erase: "Erase this lead's personal data?", delete: "Delete this lead?", qualify: "Mark this lead as Qualified?", book: "Book this unit now?" }[pendingDanger] ?? ""}
+        title={{ erase: "Erase this lead's personal data?", delete: "Delete this lead?", qualify: "Mark this lead as Qualified?", book: "Book this unit now?", call: `Call ${lead.name} now?` }[pendingDanger] ?? ""}
         description={{
           erase: `${lead.name}'s name, phone, email, conversations, call transcripts and messages are anonymised and every consent is withdrawn. Deals, quotations and bookings are kept without anything that identifies them. This cannot be undone.`,
           delete: "The lead is permanently removed with its deals, conversations, calls, site visits, quotations, bookings and messages. This cannot be undone.",
           qualify: `Use this after you have spoken to ${lead.name} yourself. No call is placed; the deal is created and matching properties are attached.`,
+          call: `The AI agent phones ${lead.phone} now to carry on qualifying them. It uses the same consent, Do-Not-Call and calling-hours checks as every call.`,
           book: (() => {
             const u = manualUnits.find((x) => x.id === manualUnitId);
             return `Book ${u ? `${u.project_name} unit ${u.unit_number}` : "this unit"} for ${lead.name}? The lead moves straight to Booked, skipping the remaining steps, and the unit is taken off the market.`;
           })(),
         }[pendingDanger] ?? ""}
-        confirmLabel={{ erase: "Erase data", delete: "Delete lead", qualify: "Mark as Qualified", book: "Book unit" }[pendingDanger] ?? "Confirm"}
-        {...(pendingDanger === "qualify" || pendingDanger === "book" ? { tone: "primary" } : {})}
+        confirmLabel={{ erase: "Erase data", delete: "Delete lead", qualify: "Mark as Qualified", book: "Book unit", call: "Call now" }[pendingDanger] ?? "Confirm"}
+        {...(["qualify", "book", "call"].includes(pendingDanger) ? { tone: "primary" } : {})}
         busy={dangerBusy}
         onCancel={() => setPendingDanger(null)}
         onConfirm={runDanger}
@@ -1491,7 +1575,42 @@ export default function LeadDetail() {
   );
 }
 
-function Panel({ id, icon: Icon, title, subtitle, children }) {
+const LIVE_REFRESH_MS = 6000;
+
+const TABS = [
+  { key: "pipeline", label: "Pipeline" },
+  { key: "conversation", label: "Conversation" },
+  { key: "visit", label: "Visit & deal" },
+  { key: "messages", label: "Messages" },
+  { key: "details", label: "Details" },
+];
+// Which tab each linkable section lives on (the "Fix it" buttons point at these).
+const ANCHOR_TAB = {
+  "next-action": "pipeline", preferences: "pipeline", matches: "pipeline", "selected-property": "pipeline",
+  "ai-conversation": "conversation", "follow-up": "conversation",
+  "site-visit": "visit", "booking-agent": "visit", deal: "visit",
+  outbox: "messages", consent: "details", "score-breakdown": "details",
+};
+
+function Panel({ id, icon: Icon, title, subtitle, children, collapsible = false }) {
+  if (collapsible) {
+    // Low-value panels start closed so the ones that need a person stay in view; the header still says what is inside.
+    return (
+      <details id={id} className="card p-5 scroll-mt-24 group">
+        <summary className="flex items-start gap-3 cursor-pointer list-none [&::-webkit-details-marker]:hidden">
+          <span className="w-8 h-8 rounded-lg bg-gray-100 text-gray-600 flex items-center justify-center shrink-0">
+            <Icon size={16} strokeWidth={1.9} />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold text-gray-900 leading-8">{title}</h2>
+            {subtitle && <p className="text-xs text-neutral -mt-1">{subtitle}</p>}
+          </div>
+          <ChevronRight size={16} className="ml-auto mt-2 shrink-0 text-gray-400 transition-transform group-open:rotate-90" aria-hidden="true" />
+        </summary>
+        <div className="mt-4">{children}</div>
+      </details>
+    );
+  }
   return (
     <section id={id} className="card p-5 scroll-mt-24">
       <header className="flex items-start gap-3 mb-4">
@@ -1597,10 +1716,17 @@ function StageActions({ stage, resumeTo, busy, error, onMove, onAskLost }) {
   );
 }
 
-function StageStepper({ stage }) {
+function StageStepper({ stage, history = [] }) {
   const lost = stage === "Lost";
   const nurturing = stage === "Nurturing";
   const idx = STAGE_PATH.indexOf(stage);
+  // A step is done when the lead has been through that stage, not when it sits left of the current one: a lead is
+  // quoted before or after its visit (both orders are legal), so position alone would draw one of them backwards.
+  // Without history (an old lead) fall back to position.
+  const reached = new Set(history.flatMap((e) => [e.from_stage, e.to_stage]));
+  // Furthest point the lead has got to. A stage behind it that the lead never went through (booked without a visit, say)
+  // is drawn as skipped, so the bar never shows a gap that looks like unfinished work.
+  const furthest = Math.max(idx, ...[...reached].map((s) => STAGE_PATH.indexOf(s)));
   return (
     <div className="relative border-t border-gray-100 bg-gray-50/50 px-5 sm:px-6 py-4 overflow-x-auto">
       {lost ? (
@@ -1614,27 +1740,30 @@ function StageStepper({ stage }) {
       ) : (
         <ol className="flex items-center min-w-[640px]" aria-label="Pipeline progress">
           {STAGE_PATH.map((s, i) => {
-            const done = i < idx;
             const current = i === idx;
+            const done = !current && (reached.size > 0 ? reached.has(s) : i < idx);
+            const skipped = !current && !done && i < furthest;
             return (
               <li key={s} className="flex items-center flex-1 last:flex-none">
                 <div className="flex flex-col items-center gap-1.5">
                   <span
                     className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold transition-colors ${
-                      done ? "bg-primary text-white" : current ? "bg-gradient-to-br from-primary to-info text-white ring-4 ring-primary/15" : "bg-surface border border-gray-300 text-gray-400"
+                      done ? "bg-primary text-white" : current ? "bg-gradient-to-br from-primary to-info text-white ring-4 ring-primary/15"
+                        : skipped ? "bg-surface border border-dashed border-gray-300 text-gray-400" : "bg-surface border border-gray-300 text-gray-400"
                     }`}
                     aria-current={current ? "step" : undefined}
+                    title={skipped ? `${humanizeStage(s)} was skipped` : undefined}
                   >
-                    {done ? <Check size={12} strokeWidth={3} /> : i + 1}
+                    {done ? <Check size={12} strokeWidth={3} /> : skipped ? <span aria-hidden="true">–</span> : i + 1}
                   </span>
-                  <span className={`text-[10px] whitespace-nowrap ${current ? "text-gray-900 font-semibold" : "text-neutral"}`}>{humanizeStage(s)}</span>
+                  <span className={`text-[10px] whitespace-nowrap ${current ? "text-gray-900 font-semibold" : skipped ? "text-gray-400 italic" : "text-neutral"}`}>{humanizeStage(s)}{skipped ? " (skipped)" : ""}</span>
                 </div>
                 {i < STAGE_PATH.length - 1 && (
                   <span className="flex-1 h-0.5 mx-1.5 -mt-5 rounded-full bg-gray-200 overflow-hidden">
                     <motion.span
                       className="block h-full bg-primary"
                       initial={{ width: 0 }}
-                      animate={{ width: done ? "100%" : "0%" }}
+                      animate={{ width: done || skipped ? "100%" : "0%" }}
                       transition={{ duration: 0.4, delay: 0.1 + i * 0.06 }}
                     />
                   </span>
@@ -1648,7 +1777,7 @@ function StageStepper({ stage }) {
   );
 }
 
-function MatchCard({ m, index }) {
+function MatchCard({ m, index, chosen = false }) {
   const pct = Math.round((Math.min(m.match_score, MAX_MATCH_SCORE) / MAX_MATCH_SCORE) * 100);
   const r = 18;
   const c = 2 * Math.PI * r;
@@ -1657,12 +1786,12 @@ function MatchCard({ m, index }) {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35, delay: index * 0.06, ease: EASE }}
-      className="group relative rounded-xl border border-gray-200 bg-surface p-4 hover:border-primary/40 hover:shadow-lift transition-all"
+      className={`group relative rounded-xl border p-4 hover:shadow-lift transition-all ${chosen ? "border-success bg-success/5 ring-1 ring-success/40" : "border-gray-200 bg-surface hover:border-primary/40"}`}
     >
       <div className="flex items-start justify-between gap-2">
-        <span className="pill-violet !text-[10px]">
+        {chosen ? (<span className="pill-success !text-[10px]"><Check size={10} /> Chosen by the lead</span>) : (<span className="pill-violet !text-[10px]">
           <Sparkles size={10} /> AI Match
-        </span>
+        </span>)}
         <div className="relative w-11 h-11" title={`Fit score ${m.match_score} of ${MAX_MATCH_SCORE}`}>
           <svg viewBox="0 0 44 44" className="w-11 h-11 -rotate-90">
             <circle cx="22" cy="22" r={r} fill="none" stroke="rgb(var(--gray-100))" strokeWidth="4" />

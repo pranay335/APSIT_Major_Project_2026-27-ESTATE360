@@ -50,8 +50,8 @@ async def test_deal_lifecycle_via_api(client):
     deal_id = deals[0]["id"]
     assert deals[0]["lead_id"] == lead_id
 
-    # An invalid jump (Qualified -> QuotationSent) is rejected.
-    bad = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "QuotationSent"})
+    # An invalid jump (Qualified -> QuotationApproved) is rejected.
+    bad = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "QuotationApproved"})
     assert bad.status_code == 400
 
     ok = await client.patch(f"/api/v1/deals/{deal_id}/stage", json={"stage": "SiteVisitScheduled"})

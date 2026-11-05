@@ -54,3 +54,9 @@ async def _followup_submit(db, link: dict, answers: dict) -> str:
 
 
 register_purpose(Purpose(key="followup_response", build_form=_followup_form, handle_submit=_followup_submit, ttl_days=30))
+
+
+# ---- matched-property selection ------------------------------------------
+# Imported here so the same portal registry is used by both API startup and
+# the email link flow. The public page renders this form without custom UI.
+from app.services.portal import property_selection as _property_selection  # noqa: E402,F401

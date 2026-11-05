@@ -202,6 +202,34 @@ class UnitSelectionError(ValueError):
     """The chosen unit can't be selected for this deal (taken, booked, or the deal is closed)."""
 
 
+async def set_preferred_visit(db: AsyncIOMotorDatabase, deal_id: str, at, text: str | None, *, source: str = "call") -> bool:
+    """Remember the visit time the lead asked for. It is only a preference: the visit is booked later, after the
+    estimate quotation, and only if that time is still a free slot. Returns False when the deal does not exist."""
+    from datetime import datetime, timezone
+
+    from bson import ObjectId
+
+    if not ObjectId.is_valid(deal_id or ""):
+        return False
+    result = await db.deals.update_one(
+        {"_id": ObjectId(deal_id)},
+        {"$set": {"preferred_visit_at": at, "preferred_visit_text": text, "preferred_visit_source": source,
+                  "updated_at": datetime.now(timezone.utc)}},
+    )
+    return result.matched_count == 1
+
+
+def selection_source(actor: str) -> str:
+    """How a home came to be chosen, from who recorded it: the lead tapped the email link, the voice agent took
+    their answer on a call, or a person set it by hand."""
+    a = (actor or "").lower()
+    if "email" in a or "buyer" in a:
+        return "email"
+    if "voice" in a or "call" in a:
+        return "call"
+    return "manual"
+
+
 async def select_unit(db: AsyncIOMotorDatabase, deal_id: str, unit_id: str, *, actor: str = "Manual") -> dict:
     """The property this deal is about: put it first on the shortlist and remember it as the confirmed unit, so the
     site visit, quotation and booking all use it. A unit already booked or sold can't be chosen. Returns the deal and
@@ -228,8 +256,23 @@ async def select_unit(db: AsyncIOMotorDatabase, deal_id: str, unit_id: str, *, a
     now = datetime.now(timezone.utc)
     ordered = [unit_id] + [u for u in shortlisted if u != unit_id]
     await db.deals.update_one(
-        {"_id": deal["_id"]}, {"$set": {"units_of_interest": ordered, "confirmed_unit_id": unit_id, "updated_at": now}}
+        {"_id": deal["_id"]},
+        {"$set": {
+            "units_of_interest": ordered, "confirmed_unit_id": unit_id, "updated_at": now,
+            # Provenance: the CRM shows how and when the home was chosen. Re-choosing the same home by another
+            # route (a call confirming the email choice) keeps the first record.
+            **({} if deal.get("confirmed_unit_id") == unit_id and deal.get("confirmed_unit_source") else {
+                "confirmed_unit_source": selection_source(actor), "confirmed_unit_at": now, "confirmed_unit_by": actor}),
+        }},
     )
+    source = selection_source(actor)
+    if source != "call":
+        # The lead (or a person) settled it another way, so a confirmation call still pending has nothing left to ask.
+        # (A choice made BY the call is left alone: the call's own end-of-call record settles it.)
+        await db.property_calls.update_many(
+            {"deal_id": deal["_id"], "status": "calling"},
+            {"$set": {"status": "done", "outcome": f"selected_by_{source}", "updated_at": now}},
+        )
     # What is still to happen should point at the new unit: the options not yet answered, and a visit not yet held.
     await db.visit_invitations.update_many({"deal_id": deal["_id"], "status": "pending"}, {"$set": {"unit_id": unit_id}})
     await db.site_visits.update_many(
@@ -247,6 +290,11 @@ def _to_out(doc: dict) -> DealOut:
         lead_id=str(doc["lead_id"]),
         units_of_interest=doc.get("units_of_interest", []),
         confirmed_unit_id=doc.get("confirmed_unit_id"),
+        confirmed_unit_source=doc.get("confirmed_unit_source"),
+        confirmed_unit_at=doc.get("confirmed_unit_at"),
+        preferred_visit_at=doc.get("preferred_visit_at"),
+        preferred_visit_text=doc.get("preferred_visit_text"),
+        preferred_visit_source=doc.get("preferred_visit_source"),
         deal_value=doc.get("deal_value"),
         stage=LeadStage(doc["stage"]),
         win_probability=doc.get("win_probability"),

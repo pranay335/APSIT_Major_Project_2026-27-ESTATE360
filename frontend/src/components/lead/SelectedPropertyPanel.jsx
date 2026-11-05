@@ -4,10 +4,13 @@ import { ArrowRightLeft, Building2, Check, ExternalLink, Layers, MapPin, Ruler }
 import { confirmUnit } from "../../api/deals";
 import { listUnits } from "../../api/properties";
 import { InlineError } from "../ui/States";
-import { formatCurrency } from "../../utils/format";
+import { formatCurrency, formatRelativeTime } from "../../utils/format";
 
 const STATUS_PILL = { Available: "pill-success", Reserved: "pill-warning", OnHold: "pill-warning", Booked: "pill-danger" };
 const LOCKED_STAGES = new Set(["Booked", "Won", "Lost"]);
+// How the home came to be chosen (deal.confirmed_unit_source): the lead tapped the email link, the AI took their answer
+// on the confirmation call, or a person set it.
+const CHOICE_SOURCE = { email: "the email link", call: "the confirmation call", manual: "a team member" };
 
 function Fact({ icon: Icon, label, value }) {
   return (
@@ -41,20 +44,21 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
   const locked = LOCKED_STAGES.has(deal.stage);
   const label = (u) => `${u.project_name} · ${u.tower ? `Tower ${u.tower} · ` : ""}${u.floor != null ? `Floor ${u.floor} · ` : ""}Unit ${u.unit_number} · ${u.configuration} · ${formatCurrency(u.base_price)}`;
 
-  // The person confirms the property; the site visit then starts by itself (time options go to the lead).
+  // The person confirms the property: saved like the lead's own choice from the email, the lead gets the "you chose
+  // your home" email, and the quotation comes next (the site visit is offered after it).
   async function confirm() {
     setBusy(true);
     setError(null);
     setNote(null);
     try {
       const out = await confirmUnit(deal.id);
-      const visit = out.visit ?? "";
+      const mail = out.selection_email ?? "";
       setNote(
-        visit === "offered" ? "Property confirmed — the lead has been sent time options for a site visit."
-        : visit === "already_offered" ? "Property confirmed. Time options are already with the lead."
-        : visit === "already_booked" ? "Property confirmed. A site visit is already booked."
-        : visit.startsWith("not_offered") ? `Property confirmed, but the visit options weren't sent — ${visit.replace("not_offered: ", "")}`
-        : "Property confirmed.",
+        mail === "sent" ? "Property confirmed — the lead has been emailed their choice. The quotation comes next, then the site visit."
+        : mail === "skipped:already_sent" ? "Property confirmed. The lead had already been emailed this choice."
+        : mail === "skipped:no_email" ? "Property confirmed. The lead has no email address, so nothing was emailed. The quotation comes next."
+        : mail === "blocked" ? "Property confirmed, but the email was blocked — see “Messages sent” (usually no email consent)."
+        : "Property confirmed. The quotation comes next, then the site visit.",
       );
       onChanged?.();
     } catch (err) {
@@ -70,12 +74,10 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
     setNote(null);
     try {
       const out = await confirmUnit(deal.id, choice);
-      const visit = out.visit ?? "";
       setNote(
-        (out.quotation_stale
+        out.quotation_stale
           ? "Property changed. The quotation already sent was for the previous unit — prepare a new one under Deal → Quotations."
-          : "Property changed. The site visit, quotation and booking will use it.")
-        + (visit === "offered" ? " The lead has been sent time options for a site visit." : ""),
+          : "Property changed. The quotation, site visit and booking will use it.",
       );
       setPicking(false);
       setChoice("");
@@ -102,7 +104,7 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
               <span className={STATUS_PILL[unit.availability_status] ?? "pill-neutral"} title="Live status from the inventory">
                 {unit.availability_status === "OnHold" ? "On hold" : unit.availability_status} in inventory
               </span>
-              <Link to="/inventory" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+              <Link to="/properties" className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
                 Open inventory <ExternalLink size={11} />
               </Link>
             </div>
@@ -116,11 +118,29 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
           <p className="mt-3 text-sm text-gray-700">
             List price <span className="font-semibold tabular-nums">{formatCurrency(unit.base_price)}</span>
             {unit.facing ? <> · facing {unit.facing}</> : null}
-            {deal.confirmed_unit_id ? <span className="ml-2 pill-success"><Check size={11} /> Confirmed</span> : <span className="ml-2 pill-neutral">Top match — not confirmed yet</span>}
+            {deal.confirmed_unit_id ? (
+              <>
+                <span className="ml-2 pill-success"><Check size={11} /> Confirmed</span>
+                {deal.confirmed_unit_source && (
+                  <span className="ml-2 text-xs text-neutral">
+                    chosen via {CHOICE_SOURCE[deal.confirmed_unit_source] ?? deal.confirmed_unit_source}
+                    {deal.confirmed_unit_at ? ` · ${formatRelativeTime(deal.confirmed_unit_at)}` : ""}
+                  </span>
+                )}
+              </>
+            ) : <span className="ml-2 pill-neutral">Top match — not confirmed yet</span>}
           </p>
+          {deal.preferred_visit_text && (
+            <p className="mt-1 text-sm text-gray-700">
+              Visit requested for <span className="font-semibold">{deal.preferred_visit_text}</span>
+              <span className="ml-2 text-xs text-neutral">
+                asked {deal.preferred_visit_source === "call" ? "on the call" : "by the lead"} · booked automatically once the negotiable quotation is out
+              </span>
+            </p>
+          )}
         </>
       ) : (
-        <p className="text-sm text-neutral">No property is selected for this lead yet. Choose one — the site visit, quotation and booking will use it.</p>
+        <p className="text-sm text-neutral">Not selected yet. The confirmation call will ask which of the matched homes they want; you can also choose for them.</p>
       )}
 
       <p className="mt-3 text-xs text-neutral">
@@ -133,14 +153,14 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
             <div className="flex flex-wrap items-center gap-2">
               {unit && !deal.confirmed_unit_id && (
                 <button onClick={confirm} disabled={busy} className="btn-primary">
-                  <Check size={15} /> {busy ? "Confirming…" : deal.stage === "Qualified" ? "Confirm & offer site visit" : "Confirm this property"}
+                  <Check size={15} /> {busy ? "Confirming…" : "Confirm this property"}
                 </button>
               )}
               <button onClick={() => { setPicking(true); setChoice(""); setNote(null); }} disabled={busy} className="btn-secondary">
                 <ArrowRightLeft size={15} /> {unit ? "Change property" : "Select a property"}
               </button>
               {unit && !deal.confirmed_unit_id && deal.stage === "Qualified" && (
-                <span className="text-xs text-neutral">Confirming sends the lead time options for a visit.</span>
+                <span className="text-xs text-neutral">Confirming emails the lead their choice. The quotation comes next, then the site visit.</span>
               )}
             </div>
           ) : (

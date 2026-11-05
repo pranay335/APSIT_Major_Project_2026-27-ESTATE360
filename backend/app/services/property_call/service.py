@@ -1,20 +1,21 @@
 """Property call — when to ring a lead, and what happened.
 
-After property matching a Qualified lead has a shortlist on their deal. Instead of (only) sending a slot link,
-the scheduler can ring them: the voice agent presents up to three of those homes, they pick one and a visit
-time, and it is booked on the spot (the conversation is in `session.py`).
+The journey is: shortlist email -> a call asking WHICH home the lead wants -> the choice is saved and shown ->
+quotation -> site visit. After property matching a Qualified lead has been emailed their shortlist; right after
+that the voice agent rings them, presents up to three of those homes and confirms their pick (the conversation
+is in `session.py`). A lead who already tapped a home in the email is not rung: the choice is made.
 
 Per lead a `property_calls` record tracks the attempts:
   calling   — we have rung (or will ring again); `attempts`, `last_call_at`, the outcome of the last call
-  done      — the call settled things (booked, "none of the times suit", asked for a person, not interested…)
-  fallback  — gave up calling (3 attempts 2 days apart, or calling is not possible); the slot link takes over
+  done      — the call settled things (a home was chosen, they asked for a person, not interested...)
+  fallback  — gave up calling (3 attempts, or calling is not possible); the email link and, after a wait, the
+              visit link take over
 
 The scheduler is told whether to `hold` (do nothing else for this lead this tick — we are waiting for the
 phone) or let the rest of the chain run.
 """
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable
 
@@ -22,9 +23,9 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
-from app.services.cadence import MAX_ATTEMPTS, RESEND_AFTER_DAYS
-from app.services.channels.schemas import Attachment, MessageChannel
-from app.services.channels.service import send_message
+from app.services.cadence import MAX_ATTEMPTS
+from app.services.agent_runtime.qualified_email import send_qualified_email
+from app.services.agent_runtime.schemas import MatchedUnit
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.governance.mock_registries import MOCK_DNC_REGISTRY
 from app.services.governance.rules import check_calling_hours, check_consent, check_dnc
@@ -39,9 +40,10 @@ log = logging.getLogger(__name__)
 
 PURPOSE = "property_call"
 COLLECTION = "property_calls"
+RETRY_AFTER = timedelta(hours=4)          # an unanswered confirmation call is tried again later the same day
 RESULT_WAIT = timedelta(minutes=30)       # how long we wait for the last call's outcome before giving up on it
 WAIT_FOR_PERSON = ("call_human_requested", "call_failed", "visit_not_scheduling", "visit_reviews_conflict", "visit_overdue")
-SETTLED = {"booked", "none_fit", "human_requested", "not_interested", "opt_out"}   # the call dealt with the lead
+SETTLED = {"selected", "human_requested", "not_interested", "opt_out"}   # the call dealt with the lead
 
 PlaceCall = Callable[..., Awaitable[dict]]
 
@@ -110,6 +112,14 @@ async def run_autonomous(
     req = await db.property_calls.find_one({"lead_id": lead["_id"], "deal_id": deal["_id"]})
     if req and req["status"] in ("done", "fallback"):
         return Step()
+    if deal.get("confirmed_unit_id"):
+        # The lead already chose a home (the email link): there is nothing left to ask them.
+        if req:
+            now_ = now
+            await db.property_calls.update_one(
+                {"_id": req["_id"]}, {"$set": {"status": "done", "outcome": "selected_by_email", "updated_at": now_}}
+            )
+        return Step()
     # Someone/something else is already dealing with this lead: a person was asked (they wanted a human, the call
     # broke down, or none of the times suited) or time options are out. Never start over around that.
     if await db.escalations.find_one({"lead_id": lead["_id"], "status": "open", "type": {"$in": list(WAIT_FOR_PERSON)}}):
@@ -132,10 +142,10 @@ async def run_autonomous(
         known = bool(req.get("outcome") or req.get("last_status")) or now >= last + RESULT_WAIT
         if attempts >= MAX_ATTEMPTS:
             if known:
-                await _set_status(db, req, "fallback", why=f"{attempts} calls without a booking", now=now)
+                await _set_status(db, req, "fallback", why=f"{attempts} calls without a choice", now=now)
                 return Step("property_call_fallback")
             return Step(hold=True)
-        if now < last + timedelta(days=RESEND_AFTER_DAYS):
+        if now < last + RETRY_AFTER:
             return Step(hold=True)
 
     # Record the attempt first: the voice agent checks for it when the call connects.
@@ -172,23 +182,74 @@ async def run_autonomous(
     return Step("property_call_placed", hold=True)
 
 
-async def _send_brochure(db: AsyncIOMotorDatabase, lead: dict, now: datetime) -> bool:
-    """Email the brochure PDF before the first call. Best effort: no email address / no consent / no file just
-    means the call goes ahead without it."""
-    path = Path(settings.estate360_property_call_brochure_path)
-    if not path.is_absolute():
-        path = Path(__file__).resolve().parents[3] / path
-    if not lead.get("email") or not path.is_file():
-        return False
-    first = (lead.get("name") or "there").split()[0]
+class ConfirmationCallError(outbound.CallPlacementError):
+    """A person asked for the confirmation call now, and it cannot happen (and why)."""
+
+    status, code = 409, "confirmation_call_not_possible"
+
+
+async def ring_now(
+    db: AsyncIOMotorDatabase, lead_id: str, *, actor: str = "Manual", now: datetime | None = None,
+    place_call: PlaceCall | None = None,
+) -> dict:
+    """A person rings the lead about their shortlist right now (the lead page's button).
+
+    The same record and the same guards as the automatic call - consent, DNC, hours, the pilot allow-list, Twilio set
+    up - so the call lands in the confirm-the-choice conversation (an unrecorded call would reach the general agent).
+    It does not wait for the retry gap and it does not use up the automatic attempts' limit."""
+    now = now or datetime.now(timezone.utc)
+    place_call = place_call or outbound.place_ai_call
+    lead = await get_lead(db, lead_id)
+    if not lead:
+        raise ConfirmationCallError("Lead not found.")
+    if lead["customer_state"]["stage"] != LeadStage.QUALIFIED.value:
+        raise ConfirmationCallError("The confirmation call is for a Qualified lead who has been sent a shortlist.")
+    deal = await _open_deal(db, lead["_id"])
+    if not deal or not deal.get("units_of_interest"):
+        raise ConfirmationCallError("There are no matched homes to ask about yet.")
+    if deal.get("confirmed_unit_id"):
+        raise ConfirmationCallError("The lead has already chosen a home, so there is nothing to confirm.")
+    if problem := _calling_problem(lead, now):
+        raise ConfirmationCallError(f"This lead can't be rung: {problem[1]}.")
+
+    req = await db.property_calls.find_one({"lead_id": lead["_id"], "deal_id": deal["_id"]})
+    fields = {"status": "calling", "last_call_at": now, "outcome": None, "last_status": None, "call_sid": None,
+              "reason": None, "updated_at": now}
+    if req:
+        await db.property_calls.update_one({"_id": req["_id"]}, {"$set": fields, "$inc": {"attempts": 1}})
+        req_id = req["_id"]
+    else:
+        req_id = (await db.property_calls.insert_one(
+            {"lead_id": lead["_id"], "deal_id": deal["_id"], "attempts": 1, "created_at": now, **fields}
+        )).inserted_id
     try:
-        await send_message(
-            db, str(lead["_id"]), MessageChannel.EMAIL, subject="Your Estate360 property brochure",
-            body=f"Hi {first}, here is the brochure for the homes we shortlisted for you. Our AI assistant will call you shortly to go through the options and help you book a site visit.",
-            attachments=[Attachment(filename=path.name, content_type="application/pdf", data=path.read_bytes())],
-            related={"type": "property_call_brochure"}, now=now,
-        )
-        return True
+        placed = await place_call(db, lead_id, actor=actor, purpose=PURPOSE, now=now)
+    except outbound.CallPlacementError:
+        await _undo_attempt(db, req_id, existed=bool(req))
+        raise
+    await db.property_calls.update_one({"_id": req_id}, {"$set": {"call_sid": placed.get("call_sid")}})
+    return placed
+
+
+async def _send_brochure(db: AsyncIOMotorDatabase, lead: dict, now: datetime) -> bool:
+    """Deliver the deal's actual shortlist through the same once-per-deal email path."""
+    try:
+        deal = await _open_deal(db, lead["_id"])
+        matches = []
+        for uid in (deal or {}).get("units_of_interest", []):
+            unit = await db.property_units.find_one({"_id": ObjectId(str(uid))})
+            project = await db.property_projects.find_one({"_id": unit["project_id"]}) if unit else None
+            if not project or unit.get("availability_status", "Available") != "Available":
+                continue
+            matches.append(MatchedUnit(
+                unit_id=str(unit["_id"]), project_name=project["name"], project_location=project["location"],
+                configuration=unit["configuration"], base_price=unit["base_price"], match_score=0,
+                match_reasons=["Shortlisted for your property enquiry"],
+            ))
+        if not matches:
+            return False
+        result = await send_qualified_email(db, str(lead["_id"]), matches=matches)
+        return result in ("sent_matches", "skipped:already_sent")
     except Exception as e:  # blocked (no email consent) or send failure — never stop the call for this
         log.warning("Brochure not sent to lead %s: %s", lead["_id"], e)
         return False
@@ -283,5 +344,6 @@ async def get_state(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     return {
         "status": doc["status"], "attempts": doc.get("attempts", 0), "max_attempts": MAX_ATTEMPTS,
         "outcome": doc.get("outcome"), "last_call_at": doc.get("last_call_at"), "reason": doc.get("reason"),
-        "last_status": doc.get("last_status"),
+        "last_status": doc.get("last_status"), "retry_after_hours": int(RETRY_AFTER.total_seconds() // 3600),
+        "selected_unit_id": (doc.get("last_summary") or {}).get("selected_unit_id"),
     }

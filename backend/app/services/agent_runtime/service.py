@@ -265,6 +265,8 @@ def _to_call_record(doc: dict) -> CallRecord:
     writer must never break the page that lists them."""
     special = {"id", "lead_id", "nba_action", "matched_units"}
     data = {k: doc[k] for k in CallRecord.model_fields if k in doc and k not in special}
+    if not data.get("outcome"):
+        data["outcome"] = "completed" if doc.get("ended_at") else "in_progress"   # a record still being written, or closed without one
     return CallRecord(
         id=str(doc["_id"]),
         lead_id=str(doc["lead_id"]) if doc.get("lead_id") else None,

@@ -48,6 +48,16 @@ async def lifespan(app: FastAPI):
     dispatcher = get_job_dispatcher()
     setup_default_job_handlers(dispatcher=dispatcher)
 
+    # Knowledge search is optional. Load its embedding model now, in the background, but only if the vector
+    # store is there - otherwise the first phone call would pay for it (measured: 34s).
+    try:
+        from app.services.knowledge import rag_service
+
+        if rag_service.qdrant_reachable():
+            rag_service.warm_up_embedding_model()
+    except Exception:
+        logger.exception("Knowledge search warm-up skipped")
+
     # Rewrite stage names stored before the lifecycle redesign. Idempotent; a
     # failure (e.g. database not reachable yet) must not stop the API starting.
     try:
@@ -57,6 +67,15 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.exception("Legacy lead-stage migration skipped")
 
+    # Pay the voice agent's cold-start cost now, in the background, rather than on the first caller's first turn.
+    from app.services.voice.warmup import warm_up_voice_agent
+
+    warmup_task = asyncio.create_task(warm_up_voice_agent())
+    warmup_task.add_done_callback(
+        lambda t: None if t.cancelled() else logger.info(
+            "[Startup] Voice agent warm-up %s", "done" if t.result() else "skipped (see warnings)")
+    )
+
     # Background autonomy loop; inert while the kill switch is off. Interval 0 disables it.
     loop_task = None
     interval = settings.estate360_scheduler_interval_seconds
@@ -65,6 +84,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        warmup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await warmup_task
         if loop_task:
             loop_task.cancel()
             with suppress(asyncio.CancelledError):

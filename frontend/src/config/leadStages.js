@@ -3,15 +3,17 @@
 // Mirrors backend/app/services/lead/lifecycle.py (the backend is the source of
 // truth and re-validates every move).
 
-// The happy path, in order.
+// The happy path, in order: the lead chooses a home from the emailed shortlist, is quoted for it, and is then
+// invited to visit. (The backend still allows the older order - visit first, quotation after - so the stepper marks
+// a step done from the stages the lead has actually been through, not from its position; see StageStepper.)
 export const STAGE_PATH = [
   "New",
   "ContactAttempted",
   "Contacted",
   "Qualified",
+  "QuotationSent",
   "SiteVisitScheduled",
   "SiteVisitCompleted",
-  "QuotationSent",
   "QuotationApproved",
   "Booked",
   "Won",
@@ -36,9 +38,10 @@ export const scoresUnlocked = (stage) => stage !== "New" && stage !== "ContactAt
 // Stages where running the Qualification Agent makes sense.
 export const QUALIFIABLE_STAGES = new Set(["New", "ContactAttempted", "Contacted", "Nurturing"]);
 
-// A quotation can be raised after a completed visit (and re-issued, as a new
-// version, while one is out); a booking needs the buyer's approval first.
-export const QUOTABLE_STAGES = new Set(["SiteVisitCompleted", "QuotationSent", "QuotationApproved"]);
+// A quotation is raised once the lead has chosen a home (Qualified), stays on the page while the visit is booked
+// and held, can be raised after a completed visit, and is re-issued as a new version while one is out; a booking
+// needs the buyer's approval first.
+export const QUOTABLE_STAGES = new Set(["Qualified", "SiteVisitScheduled", "SiteVisitCompleted", "QuotationSent", "QuotationApproved", "Booked"]);
 export const BOOKABLE_STAGES = new Set(["QuotationApproved"]);
 
 // Manual moves offered on the Lead page. Moves that only happen through a real

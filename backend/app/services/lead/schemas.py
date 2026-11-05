@@ -113,6 +113,14 @@ class LeadCreate(BaseModel):
     referral_type: str | None = None
 
 
+class ContactUpdate(BaseModel):
+    """Correct a lead's contact details (PATCH /leads/{id}/contact). Only the fields sent are changed."""
+    name: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    actor: str = "Manual"
+
+
 class LeadOut(BaseModel):
     id: str
     name: str
@@ -129,6 +137,8 @@ class LeadOut(BaseModel):
     scores_unlocked: bool = True
     deduplicated: bool = False
     pre_lead_count: int = 0
+    # Only on the list endpoint: what needs a person, without a query per lead (see lead/attention.py).
+    attention: dict | None = None
     created_at: datetime
     updated_at: datetime
 

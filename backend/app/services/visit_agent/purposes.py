@@ -46,6 +46,38 @@ async def _slot_submit(db, link: dict, answers: dict) -> str:
 register_purpose(Purpose(key="visit_slot_pick", build_form=_slot_form, handle_submit=_slot_submit, ttl_days=7))
 
 
+# ---- reschedule from the visit email -------------------------------------------------------------
+
+async def _reschedule_form(db, link: dict) -> PortalForm:
+    from datetime import datetime, timezone
+
+    doc = await db.site_visits.find_one({"_id": ObjectId(link["ref_id"])})
+    if not doc or doc.get("evaluation") or doc.get("attended") is not None:
+        raise ValueError("This visit can no longer be moved. Please call us.")
+    slots = (await visit.free_slots(db, datetime.now(timezone.utc), exclude_visit_id=doc["_id"]))[:8]
+    if not slots:
+        raise ValueError("There are no free times to move to right now. Please call us and we will arrange one.")
+    options = [FieldOption(value=visit._aware(s).isoformat(), label=label(s)) for s in slots]
+    return PortalForm(
+        purpose="visit_reschedule",
+        title="Reschedule your site visit",
+        description=f"Your visit is now on {label(visit._aware(doc['scheduled_at']))}. Pick the new time that suits you.",
+        lead_first_name=await _first_name(db, link),
+        fields=[FormField(name="slot", label="Available times", type="radio", options=options)],
+        submit_label="Move my visit",
+    )
+
+
+async def _reschedule_submit(db, link: dict, answers: dict) -> str:
+    try:
+        return await visit.reschedule_from_link(db, link["ref_id"], answers["slot"])
+    except visit.VisitAgentError as e:
+        raise ValueError(str(e)) from e
+
+
+register_purpose(Purpose(key="visit_reschedule", build_form=_reschedule_form, handle_submit=_reschedule_submit, ttl_days=30))
+
+
 # ---- feedback after the visit -----------------------------------------------------------
 
 async def _feedback_form(db, link: dict) -> PortalForm:

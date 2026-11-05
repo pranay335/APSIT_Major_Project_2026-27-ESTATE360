@@ -4,20 +4,22 @@ from datetime import datetime
 from html import escape
 
 from app.core.config import settings
+from app.services.channels.email_theme import button, render_email
 from app.services.quotation.pdf import rs
 
 
 def build_quotation_email(
     *, lead_name: str, quotation_no: str, version: int, valid_until: datetime, project: dict | None, unit: dict | None,
-    base_price: float, discount_pct: float, total: float, respond_url: str,
+    base_price: float, discount_pct: float, total: float, respond_url: str, kind: str | None = None,
 ) -> tuple[str, str, str]:
-    """(subject, plain text, html)."""
+    """(subject, plain text, html). `kind` is "estimate" (before the visit) or "final" (after it); older quotations have none."""
     first = (lead_name or "there").split()[0]
     company = settings.estate360_company_name
     agent = settings.estate360_agent_name
     phone, mail = settings.estate360_agent_phone.strip(), settings.estate360_agent_email.strip()
     revised = version > 1
-    subject = f"Your {'updated ' if revised else ''}quotation {quotation_no} — {(project or {}).get('name') or company}"
+    word = "negotiable " if kind == "estimate" else "final " if kind == "final" else ("updated " if revised else "")
+    subject = f"Your {word}quotation {quotation_no} — {(project or {}).get('name') or company}"
 
     home = ", ".join(x for x in ((project or {}).get("name"), (project or {}).get("location")) if x)
     u = unit or {}
@@ -40,7 +42,7 @@ def build_quotation_email(
     facts.append(("Total payable", rs(total)))
     facts.append(("Valid until", valid))
 
-    text_lines = [f"Hi {first},", "", f"Your {'updated ' if revised else ''}quotation from {company} is attached as a PDF.", ""]
+    text_lines = [f"Hi {first},", "", f"Your {word}quotation from {company} is attached as a PDF.", ""]
     text_lines += [f"{k + ':':<15}{v}" for k, v in facts]
     text_lines += ["", f"Review it, download it again, or tell us what you'd like changed: {respond_url}", "",
                    "Questions? Reach " + agent + (f" on {phone}" if phone else "") + (f" or {mail}" if mail else "") + ".", "",
@@ -55,26 +57,28 @@ def build_quotation_email(
                 f'<td style="padding:9px 0;font-size:{size};color:{color};font-weight:{weight};">{escape(value)}</td></tr>')
 
     rows = "".join(row(k, v, strong=(k == "Total payable")) for k, v in facts)
-    contact = escape(agent)
-    if phone:
-        contact += f' · <a href="tel:{escape("".join(c for c in phone if c.isdigit() or c == "+"))}" style="color:#4f46e5;text-decoration:none;">{escape(phone)}</a>'
-    if mail:
-        contact += f' · <a href="mailto:{escape(mail)}" style="color:#4f46e5;text-decoration:none;">{escape(mail)}</a>'
-    html = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(subject)}</title></head>
-<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<div style="display:none;max-height:0;overflow:hidden;">Total {escape(rs(total))} · valid until {escape(valid)} · PDF attached</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:24px 12px;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
-<tr><td style="background:#4f46e5;padding:22px 28px;color:#ffffff;font-size:18px;font-weight:700;">{escape(company)}</td></tr>
-<tr><td style="padding:28px;">
-<h1 style="margin:0 0 6px;font-size:22px;color:#111827;">Your {'updated ' if revised else ''}quotation is ready</h1>
-<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">Hi {escape(first)}, thank you for visiting{(' ' + escape((project or {}).get('name', ''))) if (project or {}).get('name') else ''}. The full quotation <strong>{escape(quotation_no)}</strong> is attached as a PDF — here are the headlines.</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{rows}</table>
-<p style="margin:24px 0 8px;"><a href="{escape(respond_url)}" style="display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:8px;">Review &amp; respond</a></p>
-<p style="margin:0;font-size:13px;color:#6b7280;">Approve it, or ask for changes — one tap, no login.</p>
-<p style="margin:22px 0 0;font-size:14px;line-height:1.55;color:#374151;">Questions? Reach {contact}.</p>
-<p style="margin:22px 0 0;font-size:14px;color:#374151;">Warm regards,<br><strong>{escape(agent)}</strong><br>{escape(company)}</p>
-<!--rera-->
-</td></tr></table></td></tr></table></body></html>"""
+    chosen = (project or {}).get("name", "")
+    if kind == "final":
+        lead_in = f"Hi {escape(first)}, thank you for visiting{(' ' + escape(chosen)) if chosen else ''}. Here is your final quotation. "
+    elif kind == "estimate" or not revised:
+        lead_in = f"Hi {escape(first)}, thank you for choosing{(' ' + escape(chosen)) if chosen else ' your home'}. "
+    else:
+        lead_in = f"Hi {escape(first)}, "
+    after = (
+        "This is your final quotation after the visit. Approve it and we will send you the booking details."
+        if kind == "final" else "After this, we will confirm your site visit."
+        if kind == "estimate" else "After this, we will help you pick a time for a site visit."
+    )
+    body_html = (
+        f'<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">{lead_in}The full quotation <strong>{escape(quotation_no)}</strong> is attached as a PDF - here are the headlines.</p>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{rows}</table>'
+        + button("Review & respond", respond_url)
+        + f'<p style="margin:0;font-size:13px;color:#6b7280;">Approve it, or ask for changes - one tap, no login. {escape(after)}</p>'
+    )
+    html = render_email(
+        step=5 if kind == "final" else 3, subject=subject,
+        kicker="Step 5 of 5 - Your final quotation" if kind == "final" else "Step 3 of 5 - Your negotiable quotation" if kind == "estimate" else "Step 3 of 5 - Your quotation",
+        heading=f"Your {word}quotation is ready", body_html=body_html,
+        preheader=f"Total {rs(total)} - valid until {valid} - PDF attached",
+    )
     return subject, text, html

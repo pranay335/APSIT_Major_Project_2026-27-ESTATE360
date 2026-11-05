@@ -103,18 +103,19 @@ async def test_a_visit_already_reviewed_keeps_its_unit_and_a_sent_quotation_is_f
     assert (await client.get(f"/api/v1/site-visits/{visit['id']}")).json()["unit_id"] == units[0]  # that visit happened at the old unit
 
 
-async def test_confirming_the_property_confirms_it_and_sends_the_lead_time_options(client):
+async def test_confirming_the_property_saves_it_like_the_email_choice_and_leaves_the_visit_for_after_the_quotation(client):
     lead_id, units = await _qualified(client, units=2)
     deal = await _deal(client, lead_id)
 
     r = await client.post(f"/api/v1/deals/{deal['id']}/confirm-unit", json={})
 
-    assert r.status_code == 200 and r.json()["visit"] == "offered"
+    assert r.status_code == 200 and r.json()["next"] == "quotation"
     assert r.json()["deal"]["confirmed_unit_id"] == deal["units_of_interest"][0]
+    assert r.json()["deal"]["confirmed_unit_source"] == "manual"      # recorded: a person confirmed it
     invites = (await client.get("/api/v1/site-visits/invitations", params={"lead_id": lead_id})).json()
-    assert [i["status"] for i in invites] == ["pending"]
+    assert invites == []                                              # no visit times yet: quotation comes first
     again = await client.post(f"/api/v1/deals/{deal['id']}/confirm-unit", json={})
-    assert again.json()["visit"] == "already_offered"  # no second set of options
+    assert again.status_code == 200 and again.json()["selection_email"] in ("skipped:already_sent", "skipped:no_email")  # not mailed twice
 
 
 async def test_confirming_after_a_visit_is_booked_does_not_start_another(client):
@@ -122,14 +123,14 @@ async def test_confirming_after_a_visit_is_booked_does_not_start_another(client)
     deal = await _deal(client, lead_id)
     await client.post("/api/v1/site-visits", json={"lead_id": lead_id, "deal_id": deal["id"], "unit_id": units[0], "scheduled_at": "2030-01-15T05:30:00+00:00"})
     r = await client.post(f"/api/v1/deals/{deal['id']}/confirm-unit", json={"unit_id": units[0]})
-    assert r.status_code == 200 and r.json()["visit"] == "not_needed"  # the deal is past Qualified
+    assert r.status_code == 200 and r.json()["next"] == "quotation"  # no second visit is started
 
 
 async def test_confirming_still_confirms_when_the_lead_cannot_be_messaged(client):
     lead_id, units = await _qualified(client, consent=("call",))
     deal = await _deal(client, lead_id)
     r = await client.post(f"/api/v1/deals/{deal['id']}/confirm-unit", json={})
-    assert r.status_code == 200 and r.json()["visit"].startswith("not_offered") and r.json()["deal"]["confirmed_unit_id"]
+    assert r.status_code == 200 and r.json()["selection_email"].startswith("skipped") and r.json()["deal"]["confirmed_unit_id"]
 
 
 async def test_there_is_nothing_to_confirm_without_a_property(client):

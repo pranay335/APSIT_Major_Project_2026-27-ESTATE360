@@ -186,6 +186,32 @@ async def create_invitation(
     return doc
 
 
+async def book_preferred_visit(db: AsyncIOMotorDatabase, lead_id: str, deal: dict, *, now: datetime | None = None) -> bool:
+    """The lead said, on the confirmation call, when they would like to visit. Book that time if that exact slot is
+    still free (the same governed booking and confirmation email as picking it from the link). False when there is no
+    preference, or the slot has gone or fell outside visit hours - the caller then offers times as usual."""
+    now = now or datetime.now(timezone.utc)
+    wanted = deal.get("preferred_visit_at")
+    if not wanted:
+        return False
+    wanted = _aware(wanted)
+    if wanted not in await free_slots(db, now):
+        return False
+    _, unit_id = await _project_and_unit(db, deal)
+    doc = {
+        "lead_id": ObjectId(lead_id), "deal_id": deal["_id"], "unit_id": unit_id, "slots": [wanted], "status": "pending",
+        "attempt": 1, "sends": 0, "last_sent_at": None, "reschedule_visit_id": None, "visit_id": None, "created_at": now,
+        "source": "preferred_visit",
+    }
+    doc["_id"] = (await db.visit_invitations.insert_one(doc)).inserted_id
+    try:
+        await book_from_invitation(db, str(doc["_id"]), wanted.isoformat(), now=now)
+    except VisitAgentError:
+        await db.visit_invitations.update_one({"_id": doc["_id"]}, {"$set": {"status": "closed"}})
+        return False
+    return True
+
+
 async def offer_slots_now(
     db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_id: str, *, reschedule_visit_id: str | None = None, now: datetime | None = None
 ) -> dict:
@@ -230,9 +256,23 @@ async def send_invitation(db: AsyncIOMotorDatabase, llm: LLMClient | None, inv: 
     subject, text = await _invite_text(llm, lead, project, channel, bool(inv.get("reschedule_visit_id")))
     link = await create_link(db, str(inv["lead_id"]), "visit_slot_pick", ref_id=str(inv["_id"]), ttl_days=INVITE_RESEND_DAYS + 5, now=now)
     body = finalize_message(channel, text) + f"\n\nChoose your time here: {link.url}"
+    html = None
+    if channel == MessageChannel.EMAIL:
+        from html import escape
+
+        from app.services.channels.email_theme import button, render_email
+
+        subject = subject or "Pick a time for your site visit"
+        html = render_email(
+            step=4, subject=subject, kicker="Step 4 of 5 - Site visit",
+            heading="Choose a time to see your home",
+            body_html=f'<p style="font-size:15px;line-height:1.7;color:#374151;white-space:pre-line;">{escape(finalize_message(channel, text))}</p>'
+                      + button("Choose your time", link.url),
+            preheader="Pick a site-visit time that suits you.",
+        )
     try:
         out = await send_message(
-            db, str(inv["lead_id"]), channel, subject=subject, body=body,
+            db, str(inv["lead_id"]), channel, subject=subject, body=body, html=html,
             template_id=T_INVITE if channel == MessageChannel.WHATSAPP else None,
             related={"type": "visit_invitation", "id": str(inv["_id"])}, now=now,
         )
@@ -278,6 +318,26 @@ async def book_from_invitation(db: AsyncIOMotorDatabase, invitation_id: str, cho
     await db.visit_invitations.update_one({"_id": inv["_id"]}, {"$set": {"status": "booked", "visit_id": visit.id, "booked_at": now}})
     await send_visit_confirmation(db, visit.id, rescheduled=bool(inv.get("reschedule_visit_id")), now=now)
     return f"Your visit is booked for {label(when)}. We'll send you a reminder."
+
+
+async def reschedule_from_link(db: AsyncIOMotorDatabase, visit_id: str, chosen_iso: str, *, now: datetime | None = None) -> str:
+    """The lead pressed Reschedule in their visit email and picked a new time: move the visit and confirm it again."""
+    now = now or datetime.now(timezone.utc)
+    visit = await db.site_visits.find_one({"_id": ObjectId(visit_id)}) if ObjectId.is_valid(visit_id or "") else None
+    if not visit or visit.get("evaluation") or visit.get("attended") is not None:
+        raise VisitAgentError("This visit can no longer be moved. Please call us.")
+    free = {_aware(s).isoformat(): _aware(s) for s in await free_slots(db, now, exclude_visit_id=visit["_id"])}
+    when = free.get(chosen_iso)
+    if when is None:
+        raise VisitAgentError("Sorry, that time is no longer free. Please open the link again to see the current times.")
+    try:
+        moved = await reschedule_site_visit(db, visit_id, when, proposed_by=AGENT)
+    except (SiteVisitBlockedByGovernanceError, InvalidDealStageTransitionError, LeadNotFoundError) as e:
+        raise VisitAgentError(str(e)) from e
+    await db.site_visits.update_one({"_id": ObjectId(moved.id)}, {"$set": {"reminders": {}}})
+    await db.visit_invitations.update_many({"lead_id": visit["lead_id"], "status": "pending"}, {"$set": {"status": "closed"}})
+    await send_visit_confirmation(db, moved.id, rescheduled=True, now=now)
+    return f"Your visit has been moved to {label(when)}. We have emailed you the new details."
 
 
 async def decline_invitation(db: AsyncIOMotorDatabase, invitation_id: str, *, now: datetime | None = None) -> str:
@@ -358,6 +418,64 @@ async def submit_site_head_review(
     await request_lead_feedback(db, visit_id, now=now)
     await try_evaluate(db, llm, visit_id, now=now)
     return _to_out(await _visit_doc(db, visit_id))
+
+
+CONCLUDE_AS = {"positive": "went_well", "negative": "didnt_go_well", "revisit": "may_revisit"}
+
+
+async def conclude_visit(db: AsyncIOMotorDatabase, llm: LLMClient | None, visit_id: str, outcome: str, *, now: datetime | None = None) -> SiteVisitOut:
+    """A person closes the visit by hand ("it happened, and it went well / badly / they want another look").
+
+    The same result the site head's review plus the lead's feedback would reach, in one step and without waiting for
+    or emailing the lead: the visit is marked attended, the deal moves to Site Visit Completed (or back for a revisit)
+    and, after a good visit, the final quotation follows."""
+    now = now or datetime.now(timezone.utc)
+    if outcome not in CONCLUDE_AS:
+        raise VisitAgentError("Say how the visit went: positive, negative or revisit.")
+    doc = await _visit_doc(db, visit_id)
+    if doc.get("evaluation"):
+        raise VisitAgentError("This visit has already been concluded.")
+    if doc.get("attended") is False:
+        raise VisitAgentError("This visit was marked as a no-show.")
+    if not doc.get("site_head_review"):
+        deal = await db.deals.find_one({"_id": doc["deal_id"]}) if doc.get("deal_id") else None
+        review = {
+            "outcome": CONCLUDE_AS[outcome], "liked_unit_id": (deal or {}).get("confirmed_unit_id"),
+            "notes": "Concluded by hand from the lead page.", "reviewer": "Manual", "at": now,
+        }
+        await db.site_visits.update_one({"_id": doc["_id"]}, {"$set": {"site_head_review": review, "attended": True, "updated_at": now}})
+    try:
+        await try_evaluate(db, llm, visit_id, now=now, wait_for_lead=False)
+    except (InvalidDealStageTransitionError, LeadNotFoundError) as e:
+        raise VisitAgentError(str(e)) from e
+    return _to_out(await _visit_doc(db, visit_id))
+
+
+async def conclude_for_lead(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_id: str, outcome: str, *, now: datetime | None = None) -> SiteVisitOut:
+    """The lead page's Conclude button. Closes the lead's open visit; when none was booked (the lead was met in person,
+    or picked no time) it records the visit as held now and closes that, so the pipeline has a visit to show."""
+    now = now or datetime.now(timezone.utc)
+    lead = await get_lead(db, lead_id)
+    if not lead:
+        raise VisitAgentError("Lead not found.")
+    open_visit = await db.site_visits.find_one({"lead_id": lead["_id"], "evaluation": {"$exists": False}}, sort=[("created_at", -1)])
+    if open_visit:
+        return await conclude_visit(db, llm, str(open_visit["_id"]), outcome, now=now)
+    deal = await _open_deal(db, lead["_id"])
+    if not deal:
+        raise VisitAgentError("This lead has no open deal, so there is no visit to conclude.")
+    await db.visit_invitations.update_many({"lead_id": lead["_id"], "status": "pending"}, {"$set": {"status": "closed"}})
+    unit = deal.get("confirmed_unit_id") or next(iter(deal.get("units_of_interest") or []), None)
+    created = await db.site_visits.insert_one({
+        "lead_id": lead["_id"], "deal_id": deal["_id"], "unit_id": ObjectId(str(unit)) if unit and ObjectId.is_valid(str(unit)) else None,
+        "scheduled_at": now, "assigned_agent_id": "Manual", "attended": None, "feedback": None, "follow_up_action_triggered": None,
+        "reminders": {}, "created_at": now, "updated_at": now,
+    })
+    try:  # Qualified / Quotation Sent -> Site Visit Scheduled, so the stage can then complete; later stages are left alone
+        await update_deal_stage(db, str(deal["_id"]), DealStageUpdate(stage=LeadStage.SITE_VISIT_SCHEDULED, actor="Manual"))
+    except InvalidDealStageTransitionError:
+        pass
+    return await conclude_visit(db, llm, str(created.inserted_id), outcome, now=now)
 
 
 async def request_lead_feedback(db: AsyncIOMotorDatabase, visit_id: str, *, now: datetime | None = None, reminder: bool = False) -> bool:
@@ -539,7 +657,7 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_i
     if not lead:
         return "skipped:no_lead"
     stage = LeadStage(lead["customer_state"]["stage"])
-    if stage not in (LeadStage.QUALIFIED, LeadStage.SITE_VISIT_SCHEDULED):
+    if stage not in (LeadStage.QUALIFIED, LeadStage.SITE_VISIT_SCHEDULED, LeadStage.QUOTATION_SENT):
         return "skipped:wrong_stage"
 
     # 1. an invitation in flight?
@@ -547,7 +665,17 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_i
     if inv:
         return await _drive_invitation(db, llm, inv, now)
 
-    if stage == LeadStage.QUALIFIED:
+    if stage == LeadStage.QUOTATION_SENT:
+        # Quotation-first journey: the quotation has reached the lead, now offer them a visit. Once any visit or
+        # invitation exists this lead is past that step, so the quotation agent keeps the deal moving instead.
+        quote = await db.quotations.find_one({"lead_id": lead["_id"], "status": "Sent", "delivered_at": {"$ne": None}})
+        if not quote or await db.site_visits.find_one({"lead_id": lead["_id"]}) or await db.visit_invitations.find_one({"lead_id": lead["_id"]}):
+            return "skipped:quotation_stage"
+        sent_at = quote.get("delivered_at") or quote.get("sent_at")
+        if sent_at and now < _aware(sent_at) + timedelta(seconds=settings.estate360_visit_after_quotation_seconds):
+            return "skipped:waiting_to_book"      # the visit follows the quotation by a short, set gap
+
+    if stage in (LeadStage.QUALIFIED, LeadStage.QUOTATION_SENT):
         deal = await _open_deal(db, lead["_id"])
         if not deal or not deal.get("units_of_interest"):
             return "skipped:no_units"  # property matching comes first
@@ -557,6 +685,8 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_i
         # times worked) — don't quietly start over until they decide.
         if await db.escalations.find_one({"lead_id": lead["_id"], "type": "visit_not_scheduling", "status": "open"}):
             return "skipped:awaiting_decision"
+        if stage == LeadStage.QUOTATION_SENT and deal.get("preferred_visit_at") and await book_preferred_visit(db, lead_id, deal, now=now):
+            return "booked_preferred"   # the estimate is out, so the visit goes in at the time they asked for
         inv = await create_invitation(db, lead_id, now=now)
         if not inv:
             return "skipped:no_slots"

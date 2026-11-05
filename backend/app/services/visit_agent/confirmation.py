@@ -12,6 +12,7 @@ from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
 from app.core.config import settings
+from app.services.channels.email_theme import render_email
 from app.services.channels.schemas import Attachment, MessageChannel
 from app.services.channels.service import ChannelBlockedError, ChannelSendError, send_message
 from app.services.lead.service import get_lead
@@ -65,7 +66,7 @@ def _contact_rows() -> list[tuple[str, str, str | None]]:
     return rows
 
 
-def build_email(*, lead_name: str, when: datetime, project: dict | None, rescheduled: bool) -> tuple[str, str, str]:
+def build_email(*, lead_name: str, when: datetime, project: dict | None, rescheduled: bool, reschedule_url: str | None = None) -> tuple[str, str, str]:
     """(subject, plain text, html). Pure — no database."""
     local = _aware(when).astimezone(IST)
     date_s = f"{local:%A}, {local.day} {local:%B %Y}"
@@ -85,9 +86,11 @@ def build_email(*, lead_name: str, when: datetime, project: dict | None, resched
         text_lines.append(f"Venue:    {where}")
     if link:
         text_lines.append(f"Map:      {link}")
+    if reschedule_url:
+        text_lines.append(f"Reschedule: {reschedule_url}")
     text_lines.append("")
     text_lines += [f"{label}: {text}" for label, text, _ in contacts]
-    text_lines += ["", "Please arrive 10 minutes early and carry a photo ID. If you need to change the time, just reply to this email or call us.",
+    text_lines += ["", "Please arrive 10 minutes early and carry a photo ID. If you need to change the time, press Reschedule or call us.",
                    "", f"Warm regards,\n{settings.estate360_agent_name}\n{company}"]
     text = "\n".join(text_lines)
 
@@ -102,25 +105,26 @@ def build_email(*, lead_name: str, when: datetime, project: dict | None, resched
         row(escape(label), f'<a href="{escape(href)}" style="color:#4f46e5;text-decoration:none;">{escape(txt)}</a>' if href else escape(txt))
         for label, txt, href in contacts
     )
-    button = (f'<p style="margin:24px 0 8px;"><a href="{escape(link)}" style="display:inline-block;background:#4f46e5;color:#ffffff;'
-              'text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:8px;">View on map</a></p>') if link else ""
-    html = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(subject)}</title></head>
-<body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<div style="display:none;max-height:0;overflow:hidden;">{escape(date_s)} at {escape(time_s)}{(' · ' + escape(place)) if place else ''}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;padding:24px 12px;"><tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;">
-<tr><td style="background:#4f46e5;padding:22px 28px;color:#ffffff;font-size:18px;font-weight:700;">{escape(company)}</td></tr>
-<tr><td style="padding:28px;">
-<h1 style="margin:0 0 6px;font-size:22px;color:#111827;">Your site visit {verb}</h1>
-<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">Hi {escape(first)}, we're looking forward to showing you{(' ' + escape(place)) if place else ' the property'}. Here are the details.</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{''.join(rows)}</table>
-{button}
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;border-top:1px solid #e5e7eb;">{contact_html}</table>
-<p style="margin:22px 0 0;font-size:14px;line-height:1.55;color:#374151;">Please arrive 10 minutes early and carry a photo ID. If you need to change the time, just reply to this email or call us.</p>
-<p style="margin:22px 0 0;font-size:14px;color:#374151;">Warm regards,<br><strong>{escape(settings.estate360_agent_name)}</strong><br>{escape(company)}</p>
-<!--rera-->
-</td></tr></table></td></tr></table></body></html>"""
+    buttons = []
+    if link:
+        buttons.append(f'<a href="{escape(link)}" style="display:inline-block;background:#4f46e5;color:#ffffff;'
+                       'text-decoration:none;font-weight:600;font-size:15px;padding:12px 22px;border-radius:8px;margin:0 8px 8px 0;">View on map</a>')
+    if reschedule_url:
+        buttons.append(f'<a href="{escape(reschedule_url)}" style="display:inline-block;background:#ffffff;color:#4f46e5;border:1px solid #4f46e5;'
+                       'text-decoration:none;font-weight:600;font-size:15px;padding:11px 21px;border-radius:8px;margin:0 8px 8px 0;">Reschedule</a>')
+    button = f'<p style="margin:24px 0 8px;">{"".join(buttons)}</p>' if buttons else ""
+    body_html = (
+        f'<p style="margin:0 0 20px;font-size:15px;line-height:1.55;color:#374151;">Hi {escape(first)}, we are looking forward to showing you{(" " + escape(place)) if place else " the property"}. Here are the details.</p>'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;">{"".join(rows)}</table>'
+        f'{button}'
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;border-top:1px solid #e5e7eb;">{contact_html}</table>'
+        '<p style="margin:22px 0 0;font-size:14px;line-height:1.55;color:#374151;">Please arrive 10 minutes early and carry a photo ID. If you need to change the time, press Reschedule or call us.</p>'
+    )
+    html = render_email(
+        step=4, subject=subject, kicker="Step 4 of 5 - Site visit",
+        heading=f"Your site visit {verb}", body_html=body_html,
+        preheader=f"{date_s} at {time_s}{(' - ' + place) if place else ''}",
+    )
     return subject, text, html
 
 
@@ -155,7 +159,15 @@ async def send_visit_confirmation(db: AsyncIOMotorDatabase, visit_id: str, *, re
             return "not_sent"
         project = await project_for_visit(db, visit)
         when = _aware(visit["scheduled_at"])
-        subject, text, html = build_email(lead_name=lead["name"], when=when, project=project, rescheduled=rescheduled)
+        reschedule_url = None
+        try:
+            from app.services.portal.service import create_link
+            from app.services.visit_agent import purposes as _visit_purposes  # noqa: F401  (registers the portal purposes)
+
+            reschedule_url = (await create_link(db, str(lead["_id"]), "visit_reschedule", ref_id=visit_id, now=now)).url
+        except Exception:
+            log.exception("reschedule link for visit %s could not be made", visit_id)
+        subject, text, html = build_email(lead_name=lead["name"], when=when, project=project, rescheduled=rescheduled, reschedule_url=reschedule_url)
         related = {"type": "site_visit", "id": visit_id}
         project_ids = [str(project["_id"])] if project else None
         try:

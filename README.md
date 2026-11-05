@@ -270,20 +270,26 @@ Phase B of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/visit_agent
 
 The manual *Book a site visit* / *Mark attended* controls in the Deal panel still work as a human override (marking attended by hand skips the review flow).
 
-### Property call (optional): ring the lead, present the matched homes, book the visit by voice
+### The buying journey: shortlist -> call -> chosen home -> negotiable quotation -> visit -> final quotation
 
-`app/services/property_call/`. **Off by default** (`ESTATE360_PROPERTY_CALL_ENABLED=true` turns it on) because it dials real phone numbers; it also needs the Twilio / voice settings, a public URL, and **Autonomy on**. With it on, the scheduler rings a Qualified lead *instead of* sending the slot link:
+Once a lead is Qualified and homes are matched, the journey runs in this order, with an email at each step (all share one look and a 5-step tracker, `app/services/channels/email_theme.py`):
 
-| Step | What happens | Who |
+| Step | What happens | Email |
 |---|---|---|
-| **1. Ring** | After property matching, the scheduler places a governed call (Do-Not-Call, calling hours, call consent; with a live pilot only allow-listed numbers). | Automatic |
-| **2. Present** | The voice agent gives the AI + recording disclosure, then reads out up to **3** of the deal's matched homes (project, size, price from the database). | Agent |
-| **3. Pick a home** | The lead says "the second one", a unit number, a project or a size. The pick is saved as the deal's **selected property**. | Lead → agent |
-| **4. Pick a time** | The agent offers the next **3 free visit times** (the same slots the link would offer); the lead picks one and confirms. | Lead → agent |
-| **5. Book** | The visit is booked through the normal governed booking (lead → Site Visit Scheduled) and the usual confirmation message is sent. | Automatic |
-| **Retry / fall back** | No answer, busy, "call me later", or a call that ends early counts as an attempt. It rings again after 2 days, up to **3 attempts**, then the **slot link** goes out as before. | Automatic |
+| **1. Shortlist** | The lead is emailed the matched homes: a branded HTML shortlist, a secure **Select this property** button per home, and one redesigned PDF per matched project (`backend/app/assets/brochures/`, mapped by RERA number in `app/services/agent_runtime/property_email.py`). Consent and RERA checks run in the channel layer; the same shortlist is not sent twice. | Property list |
+| **2. Call** | Right after the shortlist the voice agent rings the lead (or a person presses **Ring them now** on the lead page). It reads out up to **3** homes and asks **which one they want**, reads the pick back, saves it, then asks **when they would like to visit** ("Saturday at eleven", "kal shaam"). A day alone gets "what time?"; a time that is taken gets the nearest free one offered. | - |
+| **3. Selected home** | When the call ends the lead gets the "You chose your home" email, which mentions the visit time they asked for. (If they chose from the email link instead, the same email goes at the click.) The choice is saved once, with **how and when**: email link, call, or a team member. A lead who already chose is asked only to confirm. | You chose your home |
+| **4. Negotiable quotation** | The quotation agent drafts the **negotiable quotation** PDF for the chosen home; **a person confirms it in the Inbox**; then it is sent. It is never drafted while the call is still live, so it can't arrive before the selected-home email. | Negotiable quotation |
+| **5. Site visit** | Once the negotiable quotation is out, the visit is **booked automatically at the time the lead asked for** (if that slot is still free; otherwise they are offered the nearest free times by link), and the confirmation email goes out with a calendar file. | Visit confirmation |
+| **6. Final quotation** | After the visit a **final quotation** is drafted (a new version that replaces the negotiable quotation); a person confirms it; it is sent. | Final quotation |
 
-The conversation is a small **deterministic state machine, not a language model**: it speaks only text built from the database and reads answers with fixed rules, so a misheard word leads to "sorry, which one?" and never to the wrong flat. "Stop calling me" withdraws call consent (lead → Lost); "not interested" → Nurturing; asking for a person or "none of these times suit me" goes to the **Inbox**. Unanswered attempts do **not** create "call failed" Inbox items (the scheduler retries). The lead page shows a *Property call* line in the Site visit panel and the *Next action* card says a call is being arranged.
+**Automatic after the call.** With `ESTATE360_QUOTATION_AUTO_SEND_AFTER_CALL=true`, a home chosen on the call is quoted and the negotiable quotation is **sent without waiting for a person** (one that needs a manager's discount approval is still held). `ESTATE360_VISIT_AFTER_QUOTATION_SECONDS=60` books the visit that long after it goes out, at the time the lead gave on the call, with a calendar entry (`site-visit.ics`) attached to the visit email. Dates like "30 oct", "oct 30" and "30/10" are understood.
+
+If the lead neither chooses from the email nor on the call, the visit link goes out anyway after **3 days** (`SELECTION_WAIT_DAYS`). The CRM's lead page shows this as a **Buying journey** panel (`GET /api/v1/leads/{id}/journey`): each step's status, how the home was chosen and the visit time requested.
+
+**The call** (`app/services/property_call/`) is **off by default** (`ESTATE360_PROPERTY_CALL_ENABLED=true` turns it on) because it dials real phone numbers; it also needs the Twilio / voice settings and a public URL. Every call goes through the same guards: call consent, Do-Not-Call, TRAI calling hours, and (with a live pilot) the allow-list. An unanswered call is retried after **4 hours**, up to **3 attempts**; after that the email link remains the way to choose. Three things start it: right after a qualification call ends (after a `ESTATE360_PROPERTY_CALL_DELAY_SECONDS` pause), the scheduler (Autonomy on), and the lead page's **Ring them now** button.
+
+The conversation is a small **deterministic state machine, not a language model**: it speaks only text built from the database and reads answers with fixed rules (`plan.py`, `voice/vocabulary.py`), so a misheard word leads to "sorry, which one?" and never to the wrong flat. "Stop calling me" withdraws call consent (lead -> Lost); "not interested" -> Nurturing; asking for a person goes to the **Inbox**. Hanging up after choosing a home keeps the home (and its email). **The call never books the visit**: it only records the preferred time.
 
 ## Quotation automation
 
@@ -436,8 +442,10 @@ python -m venv .venv
 # source .venv/bin/activate     # macOS/Linux
 
 pip install -e .
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --port 8000
 ```
+
+Add `--reload` only for quick UI/API work. On Windows we saw it log `Reloading...` and then never swap to the new code (the old code kept answering, including live phone calls); `--timeout-graceful-shutdown 3` did not cure it. When testing phone calls, run without `--reload` and restart after each change.
 
 The API is now live at `http://localhost:8000`, docs at `http://localhost:8000/docs`. On startup it also migrates any leads/deals stored under older stage names (see [Lead lifecycle](#lead-lifecycle)).
 
