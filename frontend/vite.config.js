@@ -11,6 +11,7 @@ export default defineConfig({
   server: {
     host: true,
     port: 5173,
+    allowedHosts: [".trycloudflare.com", ".ngrok-free.dev", ".ngrok-free.app"],   // tunnels for sharing the dev server
     proxy: {
       "/api": "http://localhost:8000",
     },
