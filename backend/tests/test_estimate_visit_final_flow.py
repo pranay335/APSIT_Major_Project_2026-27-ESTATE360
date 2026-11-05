@@ -247,3 +247,30 @@ def test_the_visit_email_html_has_both_buttons():
     assert ">View on map</a>" in html and ">Reschedule</a>" in html and "https://x.test/p/tok" in html
     _, _, plain = build_email(lead_name="Asha Rao", when=datetime(2026, 11, 9, 5, 30, tzinfo=timezone.utc), project=None, rescheduled=False)
     assert "Reschedule</a>" not in plain          # no link, no button
+
+
+async def test_the_pipeline_lists_the_emails_sent_under_each_step(client, db):
+    lead_id, visit = await _book_the_preferred_visit(client, db)
+    steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    subject = lambda key: [e["subject"] for e in steps[key]["emails"]]
+    assert any(x.startswith("You chose your home") for x in subject("selection"))
+    assert any(x.startswith("Your negotiable quotation") for x in subject("quotation"))
+    assert any(x.startswith("Your site visit") for x in subject("visit"))
+    assert steps["final"]["emails"] == []
+    assert all(e["status"] in ("sent", "simulated") and e["at"] for k in steps for e in steps[k]["emails"])
+
+
+async def test_after_a_good_visit_the_final_quotation_is_emailed_by_itself(client, db, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "estate360_final_quotation_auto_send", True)
+    lead_id, visit = await _book_the_preferred_visit(client, db)
+    units = [str(u) async for u in (d["units_of_interest"] async for d in db.deals.find({}))]
+    review = {"outcome": "loved", "notes": "ok", "liked_unit_id": (await db.deals.find_one({}))["confirmed_unit_id"]}
+    assert (await client.post(f"/api/v1/site-visits/{visit['_id']}/site-head-review", json=review)).status_code == 201
+    await client.patch(f"/api/v1/site-visits/{visit['_id']}/attendance", json={"attended": True})
+    await record_lead_feedback(db, None, str(visit["_id"]), rating=5, liked_unit_id=review["liked_unit_id"], intent="yes", comments=None)
+    assert await _stage(client, lead_id) == "SiteVisitCompleted"
+    assert (await _tick(db)).actions == {"quotation_delivered": 1}               # drafted and sent in one go
+    assert (await _subjects(db, lead_id))[-1].startswith("Your final quotation")
+    assert await db.quotations.count_documents({"awaiting_confirmation": True}) == 0

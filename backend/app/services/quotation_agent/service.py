@@ -584,9 +584,12 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm, lead_id: str, *, now: da
                 {"lead_id": lead["_id"], "type": "quotation_needs_human", "status": "open"}
             ):
                 try:
-                    await draft_quotation(db, lead_id, deal, unit_id, 0.0, kind="final", now=now)
+                    final = await draft_quotation(db, lead_id, deal, unit_id, 0.0, kind="final", now=now)
                 except UnitNotFoundError:
                     return "skipped:unit_missing"
+                if settings.estate360_final_quotation_auto_send and not final.get("human_approval_required"):
+                    await release(db, str(final["_id"]), "Auto (after the visit)", now=now)   # the final quotation goes out by itself
+                    return "delivered"
                 return "drafted"
         carried = await _carry_quotation_forward(db, deal, quotes)
         if carried:

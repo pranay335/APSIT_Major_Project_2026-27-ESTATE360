@@ -158,6 +158,8 @@ class Settings(BaseSettings):
     # needs a manager's discount approval is still held), then book the visit this many seconds after it went out.
     estate360_quotation_auto_send_after_call: bool = False
     estate360_visit_after_quotation_seconds: int = 0
+    # After a positive site visit: email the final quotation without waiting for a person (same discount-approval hold).
+    estate360_final_quotation_auto_send: bool = False
     # Legacy setting, retained for existing environments. Shortlist emails now select project PDFs by RERA
     # registration from app/assets/brochures; this generic attachment is no longer used.
     estate360_property_call_brochure_path: str = "app/assets/Estate360_Grandeur_Thane_Brochure.pdf"

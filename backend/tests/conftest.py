@@ -47,6 +47,7 @@ def _no_real_side_effects(monkeypatch):
     monkeypatch.setattr(settings, "estate360_property_call_delay_seconds", 0)  # a call-end follow-up must not sleep in a test
     monkeypatch.setattr(settings, "estate360_quotation_auto_send_after_call", False)  # a developer's .env turns these on; tests opt in
     monkeypatch.setattr(settings, "estate360_visit_after_quotation_seconds", 0)
+    monkeypatch.setattr(settings, "estate360_final_quotation_auto_send", False)
     # Calling hours are a TRAI rule; tests assume the standard window, not a testing override.
     monkeypatch.setattr(settings, "estate360_governance_calling_hour_start", 9)
     monkeypatch.setattr(settings, "estate360_governance_calling_hour_end", 21)

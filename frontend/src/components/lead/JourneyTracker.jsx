@@ -94,6 +94,15 @@ function actionsFor(step, journey, name, email) {
   }
 }
 
+// "5 Nov, 2:09 pm". The server sends UTC without a zone suffix, so it is read as UTC.
+function clock(at) {
+  if (!at) return null;
+  const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(at) ? at : `${at}Z`);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true });
+}
+
+const MAIL_STATE = { sent: ["Sent", "text-success"], simulated: ["Simulated", "text-warning"], blocked: ["Blocked", "text-danger"], failed: ["Failed", "text-danger"] };
+
 export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey, onChanged }) {
   const [journey, setJourney] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -153,7 +162,8 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
                   {i + 1}. {step.label}
                 </span>
               </div>
-              <p className={`mt-2 text-[11px] font-medium ${st.text}`}>{st.label}{step.at ? ` · ${formatRelativeTime(step.at)}` : ""}</p>
+              <p className={`mt-2 text-[11px] font-medium ${st.text}`}>{st.label}{step.at ? ` · ${clock(step.at)}` : ""}</p>
+              {step.at && <p className="text-[11px] text-neutral">{formatRelativeTime(step.at)}</p>}
               {step.key === "selection" && step.status === "done" ? (
                 <div className="mt-1 text-xs text-gray-700 leading-snug flex-1 space-y-0.5">
                   <p className="font-semibold text-gray-900">{step.project}{step.location ? ` · ${step.location}` : ""}</p>
@@ -169,6 +179,24 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
               {(step.key === "quotation" || step.key === "final") && step.total ? (
                 <p className="mt-1 text-xs font-medium text-gray-900">{formatCurrency(step.total)}</p>
               ) : null}
+              {step.emails?.length > 0 && (
+                <ul className="mt-2 space-y-1 border-t border-gray-100 pt-2" aria-label="Emails sent">
+                  {step.emails.map((m, k) => {
+                    const [word, tone] = MAIL_STATE[m.status] ?? [m.status, "text-neutral"];
+                    return (
+                      <li key={k} className="text-[11px] leading-snug">
+                        <p className="flex items-start gap-1 text-gray-800">
+                          <Mail size={11} className="mt-0.5 shrink-0 text-gray-400" />
+                          <span className="min-w-0 break-words">{m.subject}</span>
+                        </p>
+                        <p className="pl-4 text-neutral">
+                          <span className={tone}>{word}</span>{m.channel && m.channel !== "email" ? ` by ${m.channel}` : ""} · {clock(m.at)}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
               {step.quotation_id && (
                 <button
                   type="button"

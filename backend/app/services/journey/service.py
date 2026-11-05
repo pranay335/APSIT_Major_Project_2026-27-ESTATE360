@@ -137,6 +137,29 @@ async def _visit_step(db: AsyncIOMotorDatabase, lead: dict, quotation: dict) -> 
                  detail="Offered once the quotation has gone out" if quotation["status"] != "done" else "About to be offered")
 
 
+async def _emails_by_step(db: AsyncIOMotorDatabase, lead_id) -> dict[str, list[dict]]:
+    """Every message sent to the lead, filed under the pipeline step it belongs to (oldest first)."""
+    quote_kinds = {str(q["_id"]): q.get("kind") async for q in db.quotations.find({"lead_id": {"$in": [lead_id, str(lead_id)]}}, {"kind": 1})}
+    out: dict[str, list[dict]] = {k: [] for k in STEP_ORDER}
+    async for m in db.outbox.find({"lead_id": lead_id}).sort([("created_at", 1), ("_id", 1)]):
+        rel = m.get("related") or {}
+        if rel.get("purpose") in ("qualified_matches", "qualified_thanks"):
+            step = "shortlist"
+        elif rel.get("purpose") == "property_selected":
+            step = "selection"
+        elif rel.get("type") == "quotation":
+            step = "final" if quote_kinds.get(str(rel.get("id"))) == "final" else "quotation"
+        elif rel.get("type") in ("visit_invitation", "site_visit"):
+            step = "visit"
+        else:
+            continue
+        out[step].append({
+            "subject": m.get("subject") or (m.get("body") or "")[:60], "at": m.get("sent_at") or m.get("created_at"),
+            "status": m.get("status"), "channel": m.get("channel"), "to": m.get("to"),
+        })
+    return out
+
+
 async def get_journey(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     """The five-step journey for a lead, or None when the lead does not exist."""
     if not ObjectId.is_valid(lead_id or ""):
@@ -152,6 +175,9 @@ async def get_journey(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     visit = await _visit_step(db, lead, quotation)
     final = await _quotation_step(db, deal, selection, final=True)
     steps = [shortlist, selection, call, quotation, visit, final]
+    emails = await _emails_by_step(db, lead["_id"])
+    for step in steps:
+        step["emails"] = emails.get(step["key"], [])
     current = next((s["key"] for s in steps if s["status"] not in ("done", "skipped")), None)
     return {
         "lead_id": lead_id,
