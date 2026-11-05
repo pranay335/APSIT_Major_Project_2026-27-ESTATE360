@@ -41,7 +41,7 @@ export const QUALIFIABLE_STAGES = new Set(["New", "ContactAttempted", "Contacted
 // A quotation is raised once the lead has chosen a home (Qualified), stays on the page while the visit is booked
 // and held, can be raised after a completed visit, and is re-issued as a new version while one is out; a booking
 // needs the buyer's approval first.
-export const QUOTABLE_STAGES = new Set(["Qualified", "SiteVisitScheduled", "SiteVisitCompleted", "QuotationSent", "QuotationApproved"]);
+export const QUOTABLE_STAGES = new Set(["Qualified", "SiteVisitScheduled", "SiteVisitCompleted", "QuotationSent", "QuotationApproved", "Booked"]);
 export const BOOKABLE_STAGES = new Set(["QuotationApproved"]);
 
 // Manual moves offered on the Lead page. Moves that only happen through a real

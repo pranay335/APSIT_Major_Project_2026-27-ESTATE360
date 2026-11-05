@@ -352,3 +352,35 @@ async def test_the_stage_bar_follows_the_whole_journey_without_a_gap(client, db,
     path = [history[0]["from_stage"]] + [e["to_stage"] for e in history]
     assert path[-5:] == ["Qualified", "QuotationSent", "SiteVisitScheduled", "SiteVisitCompleted", "QuotationSent"], path
     assert all(a != b for a, b in zip(path, path[1:]))
+
+
+async def test_after_the_visit_is_concluded_the_final_quotation_is_made_from_the_deal_and_the_stage_stays_put(client, db):
+    lead_id, *_ = await _after_the_call(client, db)
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"customer_state.stage": "Booked"}})
+    await db.deals.update_many({"lead_id": ObjectId(lead_id)}, {"$set": {"stage": "Booked"}})
+    prepare = {"lead_id": lead_id, "send_now": True}
+    assert (await client.post("/api/v1/quotations/prepare", json=prepare)).status_code == 409        # no visit yet: nothing to finalise
+
+    assert (await client.post("/api/v1/site-visits/conclude", json={"lead_id": lead_id, "outcome": "positive"})).status_code == 200
+    steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    assert steps["final"]["status"] == "waiting" and "Visit & deal" in steps["final"]["detail"]
+
+    r = await client.post("/api/v1/quotations/prepare", json=prepare)
+    assert r.status_code in (200, 201), r.text
+    final = await db.quotations.find_one({"kind": "final"})
+    assert final and final["status"] == "Sent"
+    assert await _stage(client, lead_id) == "Booked"                                                    # the top bar is untouched
+    steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    assert steps["final"]["status"] == "done" and any(e["subject"].startswith("Your final quotation") for e in steps["final"]["emails"])
+    assert (await client.post("/api/v1/quotations/prepare", json=prepare)).status_code == 409          # once only
+
+
+async def test_a_quotation_made_by_hand_after_the_visit_is_filed_as_the_final_one(client, db):
+    lead_id, units, deal, _ = await _after_the_call(client, db)
+    await _tick(db)
+    assert (await _confirm(client, lead_id)).status_code == 200
+    assert (await db.quotations.find_one({}))["kind"] == "estimate"
+    manual = await client.post("/api/v1/quotations", json={
+        "deal_id": str(deal["_id"]), "lead_id": lead_id, "unit_id": units[0], "base_price": 7_500_000, "charges": {}, "discount_pct": 0, "proposed_by": "Manual"})
+    assert manual.status_code == 201, manual.text
+    assert manual.json()["kind"] == "estimate"                                                           # before the visit

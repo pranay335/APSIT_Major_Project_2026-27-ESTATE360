@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home, FileCheck2, FileText } from "lucide-react";
 import { getJourney, ringAboutShortlist, sendJourneyEmail } from "../../api/leads";
-import { confirmQuotation, quotationPdfUrl } from "../../api/quotations";
+import { confirmQuotation, prepareQuotation, quotationPdfUrl } from "../../api/quotations";
 import { concludeVisitForLead, offerTimes } from "../../api/siteVisits";
 import { runNextAction } from "../../api/orchestrator";
 import ConfirmDialog from "../ui/ConfirmDialog";
@@ -63,6 +63,13 @@ function actionsFor(step, journey, name, email) {
           title: `Confirm and send the ${step.key === "final" ? "final" : "negotiable"} quotation?`,
           ask: `The quotation PDF goes to ${who} by email${step.total ? ` (total ${formatCurrency(step.total)})` : ""}.`,
           run: () => confirmQuotation(step.quotation_id), done: "Quotation sent.",
+        }];
+      }
+      if (step.key === "final" && step.status === "waiting" && !step.quotation_id) {
+        return [{
+          key: "final-make", icon: FileCheck2, label: "Create & send final quotation", primary: true,
+          title: "Create and send the final quotation?", ask: `The final quotation PDF for the home ${who} chose goes to ${whoMail} now. You can also make it by hand in Visit & deal.`,
+          run: (id) => prepareQuotation({ leadId: id, sendNow: true }), done: "Final quotation sent.",
         }];
       }
       if (step.key === "quotation" && step.status === "pending" && by.selection?.status === "done") {

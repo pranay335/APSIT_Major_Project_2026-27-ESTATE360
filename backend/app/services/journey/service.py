@@ -178,6 +178,8 @@ async def get_journey(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     visit = await _visit_step(db, lead, quotation)
     final = await _quotation_step(db, deal, selection, final=True)
     # The stage bar and these cards must tell one story: a deal that was booked or won without a visit has no visit step.
+    if visit["status"] == "done" and final["status"] == "pending":
+        final.update(status="waiting", detail="The visit is concluded. Create the final quotation from Visit & deal, or press the button here.")
     if (lead.get("customer_state") or {}).get("stage") in ("Booked", "Won") and visit["status"] != "done":
         visit.update(status="skipped", detail="The deal was booked before a visit was held", at=None)
         if final["status"] == "pending":

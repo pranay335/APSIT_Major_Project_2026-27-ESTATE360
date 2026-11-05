@@ -1,4 +1,5 @@
 """Quotation endpoints — API_Specification_V1.md §9, FR-QUO-001..003."""
+from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, Response
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pydantic import BaseModel
@@ -54,7 +55,10 @@ async def post_prepare(payload: PrepareIn, db: AsyncIOMotorDatabase = Depends(ge
 @router.post("", response_model=QuotationOut, status_code=201)
 async def post_quotation(payload: QuotationCreate, db: AsyncIOMotorDatabase = Depends(get_db)):
     try:
-        return await create_quotation(db, payload)
+        from app.services.quotation_agent.service import quotation_kind
+
+        deal = await db.deals.find_one({"_id": ObjectId(payload.deal_id)}) if ObjectId.is_valid(payload.deal_id) else None
+        return await create_quotation(db, payload, extra={"kind": await quotation_kind(db, deal)} if deal else None)
     except (LeadNotFoundError, DealNotFoundError, UnitNotFoundError) as e:
         raise HTTPException(status_code=404, detail={"error": {"code": "not_found", "message": str(e)}})
 

@@ -240,11 +240,17 @@ async def prepare_now(
     lead = await get_lead(db, lead_id)
     if not lead:
         raise QuotationAgentError("Lead not found.")
-    if LeadStage(lead["customer_state"]["stage"]) not in (LeadStage.QUALIFIED, LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
+    stage = LeadStage(lead["customer_state"]["stage"])
+    late = stage in (LeadStage.QUOTATION_APPROVED, LeadStage.BOOKED)      # only for the final quotation, below
+    if not late and stage not in (LeadStage.QUALIFIED, LeadStage.SITE_VISIT_COMPLETED, LeadStage.QUOTATION_SENT):
         raise QuotationAgentError("A quotation is prepared once the lead has chosen a home, or once the site visit is completed.")
     deal = await open_deal(db, lead["_id"])
     if not deal:
         raise QuotationAgentError("This lead has no open deal.")
+    if late and (await quotation_kind(db, deal) != "final" or any(
+        q.get("kind") == "final" and q["status"] in (QuotationStatus.SENT.value, QuotationStatus.ACCEPTED.value) for q in await deal_quotations(db, deal["_id"])
+    )):
+        raise QuotationAgentError("A final quotation is made once, after the site visit has been concluded.")
     if any(q.get("awaiting_confirmation") for q in await deal_quotations(db, deal["_id"])):
         raise QuotationAgentError("A quotation is already waiting for confirmation — confirm or cancel it first.")
     if not 0 <= discount_pct <= 100:
