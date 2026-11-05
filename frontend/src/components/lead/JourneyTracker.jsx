@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home, FileCheck2, FileText } from "lucide-react";
 import { getJourney, ringAboutShortlist, sendJourneyEmail } from "../../api/leads";
 import { confirmQuotation, quotationPdfUrl } from "../../api/quotations";
-import { offerTimes } from "../../api/siteVisits";
+import { concludeVisit, offerTimes } from "../../api/siteVisits";
 import { runNextAction } from "../../api/orchestrator";
 import ConfirmDialog from "../ui/ConfirmDialog";
 import PdfPreview from "../ui/PdfPreview";
@@ -108,6 +108,7 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(null); // the action waiting for a yes
   const [busy, setBusy] = useState(null);
+  const [concluding, setConcluding] = useState(null); // the visit being closed by hand
   const [pdf, setPdf] = useState(null); // { id, title } of the quotation being viewed
   const { notify } = useToast();
 
@@ -197,6 +198,12 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
                   })}
                 </ul>
               )}
+              {step.key === "visit" && step.visit_id && !step.concluded && (
+                <button type="button" onClick={() => setConcluding(step.visit_id)} disabled={busy !== null}
+                  className="mt-3 btn-primary btn-sm inline-flex items-center gap-1.5 self-start disabled:opacity-60">
+                  <Check size={13} /> Conclude visit
+                </button>
+              )}
               {step.quotation_id && (
                 <button
                   type="button"
@@ -226,6 +233,30 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
           );
         })}
       </ol>
+      {concluding && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="conclude-title">
+          <div className="absolute inset-0 bg-gray-950/40" onClick={() => setConcluding(null)} aria-hidden="true" />
+          <div className="relative w-full max-w-md card shadow-2xl p-6">
+            <h3 id="conclude-title" className="text-base font-semibold text-gray-900">Conclude the site visit</h3>
+            <p className="mt-1 text-sm text-neutral">
+              How did it go? This closes the visit and moves the deal on. Nothing is sent to {leadName || "the lead"} by this; after a good visit the final quotation follows.
+            </p>
+            <div className="mt-4 grid gap-2">
+              {[["positive", "It went well", "btn-primary"], ["revisit", "They want another visit", "btn-secondary"], ["negative", "It did not go well", "btn-secondary"]].map(([key, text, cls]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`${cls} justify-center`}
+                  onClick={() => { const visitId = concluding; setConcluding(null); run({ key: "conclude", run: () => concludeVisit(visitId, key), done: "Visit concluded." }); }}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="btn-ghost btn-sm mt-3" onClick={() => setConcluding(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
       <PdfPreview open={!!pdf} url={pdf ? quotationPdfUrl(pdf.id) : ""} title={pdf?.title ?? "Quotation"} onClose={() => setPdf(null)} />
       <ConfirmDialog
         open={!!pending}

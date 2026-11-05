@@ -420,6 +420,37 @@ async def submit_site_head_review(
     return _to_out(await _visit_doc(db, visit_id))
 
 
+CONCLUDE_AS = {"positive": "went_well", "negative": "didnt_go_well", "revisit": "may_revisit"}
+
+
+async def conclude_visit(db: AsyncIOMotorDatabase, llm: LLMClient | None, visit_id: str, outcome: str, *, now: datetime | None = None) -> SiteVisitOut:
+    """A person closes the visit by hand ("it happened, and it went well / badly / they want another look").
+
+    The same result the site head's review plus the lead's feedback would reach, in one step and without waiting for
+    or emailing the lead: the visit is marked attended, the deal moves to Site Visit Completed (or back for a revisit)
+    and, after a good visit, the final quotation follows."""
+    now = now or datetime.now(timezone.utc)
+    if outcome not in CONCLUDE_AS:
+        raise VisitAgentError("Say how the visit went: positive, negative or revisit.")
+    doc = await _visit_doc(db, visit_id)
+    if doc.get("evaluation"):
+        raise VisitAgentError("This visit has already been concluded.")
+    if doc.get("attended") is False:
+        raise VisitAgentError("This visit was marked as a no-show.")
+    if not doc.get("site_head_review"):
+        deal = await db.deals.find_one({"_id": doc["deal_id"]}) if doc.get("deal_id") else None
+        review = {
+            "outcome": CONCLUDE_AS[outcome], "liked_unit_id": (deal or {}).get("confirmed_unit_id"),
+            "notes": "Concluded by hand from the lead page.", "reviewer": "Manual", "at": now,
+        }
+        await db.site_visits.update_one({"_id": doc["_id"]}, {"$set": {"site_head_review": review, "attended": True, "updated_at": now}})
+    try:
+        await try_evaluate(db, llm, visit_id, now=now, wait_for_lead=False)
+    except (InvalidDealStageTransitionError, LeadNotFoundError) as e:
+        raise VisitAgentError(str(e)) from e
+    return _to_out(await _visit_doc(db, visit_id))
+
+
 async def request_lead_feedback(db: AsyncIOMotorDatabase, visit_id: str, *, now: datetime | None = None, reminder: bool = False) -> bool:
     from app.services.portal import purposes  # noqa: F401
     from app.services.portal.service import create_link

@@ -128,8 +128,11 @@ async def _visit_step(db: AsyncIOMotorDatabase, lead: dict, quotation: dict) -> 
     visit = await db.site_visits.find_one({"lead_id": lead["_id"]}, sort=[("created_at", -1)])
     if visit:
         done = bool(visit.get("evaluation"))
-        return _step("visit", "Site visit", "done" if done else "active", at=visit.get("scheduled_at"),
-                     detail="Visit completed" if done else "Visit booked", visit_id=str(visit["_id"]))
+        outcome = (visit.get("evaluation") or {}).get("outcome")
+        when = visit.get("scheduled_at")
+        return _step("visit", "Site visit", "done" if done else "active", at=when,
+                     detail=(f"Visit completed — {outcome}" if outcome else "Visit completed") if done else "Visit booked — happens at the time shown",
+                     visit_id=str(visit["_id"]), scheduled_at=when, concluded=done)
     invitation = await db.visit_invitations.find_one({"lead_id": lead["_id"], "status": "pending"})
     if invitation:
         return _step("visit", "Site visit", "active", at=invitation.get("last_sent_at"), detail="Time options sent — waiting for the lead to pick one")
@@ -174,6 +177,11 @@ async def get_journey(db: AsyncIOMotorDatabase, lead_id: str) -> dict | None:
     quotation = await _quotation_step(db, deal, selection)
     visit = await _visit_step(db, lead, quotation)
     final = await _quotation_step(db, deal, selection, final=True)
+    # The stage bar and these cards must tell one story: a deal that was booked or won without a visit has no visit step.
+    if (lead.get("customer_state") or {}).get("stage") in ("Booked", "Won") and visit["status"] != "done":
+        visit.update(status="skipped", detail="The deal was booked before a visit was held", at=None)
+        if final["status"] == "pending":
+            final.update(status="skipped", detail="No visit was held, so there is no post-visit quotation")
     steps = [shortlist, selection, call, quotation, visit, final]
     emails = await _emails_by_step(db, lead["_id"])
     for step in steps:

@@ -274,3 +274,37 @@ async def test_after_a_good_visit_the_final_quotation_is_emailed_by_itself(clien
     assert (await _tick(db)).actions == {"quotation_delivered": 1}               # drafted and sent in one go
     assert (await _subjects(db, lead_id))[-1].startswith("Your final quotation")
     assert await db.quotations.count_documents({"awaiting_confirmation": True}) == 0
+
+
+async def test_a_person_can_conclude_the_visit_by_hand_and_the_final_quotation_follows(client, db, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "estate360_final_quotation_auto_send", True)
+    lead_id, visit = await _book_the_preferred_visit(client, db)
+    before = await db.outbox.count_documents({"lead_id": ObjectId(lead_id)})
+
+    r = await client.post(f"/api/v1/site-visits/{visit['_id']}/conclude", json={"outcome": "positive"})
+    assert r.status_code == 200, r.text
+    assert r.json()["evaluation"]["outcome"] == "positive"
+    assert await _stage(client, lead_id) == "SiteVisitCompleted"
+    assert await db.outbox.count_documents({"lead_id": ObjectId(lead_id)}) == before          # nothing was sent to the lead by concluding
+    assert (await client.post(f"/api/v1/site-visits/{visit['_id']}/conclude", json={"outcome": "positive"})).status_code == 409
+
+    assert (await _tick(db)).actions == {"quotation_delivered": 1}
+    steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    assert steps["visit"]["status"] == "done" and steps["final"]["status"] == "done"
+
+
+async def test_a_visit_that_did_not_go_well_is_concluded_without_a_final_quotation(client, db):
+    lead_id, visit = await _book_the_preferred_visit(client, db)
+    r = await client.post(f"/api/v1/site-visits/{visit['_id']}/conclude", json={"outcome": "negative"})
+    assert r.status_code == 200 and r.json()["evaluation"]["outcome"] == "negative"
+    assert await db.quotations.count_documents({"kind": "final"}) == 0
+
+
+async def test_a_deal_booked_without_a_visit_shows_no_visit_step_so_the_two_pipelines_agree(client, db):
+    lead_id, *_ = await _after_the_call(client, db)
+    await db.leads.update_one({"_id": ObjectId(lead_id)}, {"$set": {"customer_state.stage": "Booked"}})
+    steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
+    assert steps["visit"]["status"] == "skipped" and "before a visit" in steps["visit"]["detail"]
+    assert steps["final"]["status"] == "skipped"
