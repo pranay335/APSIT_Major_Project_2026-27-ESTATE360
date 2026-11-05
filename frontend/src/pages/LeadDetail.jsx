@@ -839,7 +839,7 @@ export default function LeadDetail() {
             ) : (
               <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
                 {matches.map((m, i) => (
-                  <MatchCard key={m.unit_id} m={m} index={i} />
+                  <MatchCard key={m.unit_id} m={m} index={i} chosen={deal?.confirmed_unit_id === m.unit_id} />
                 ))}
               </div>
             )}
@@ -1751,7 +1751,7 @@ function StageStepper({ stage, history = [] }) {
   );
 }
 
-function MatchCard({ m, index }) {
+function MatchCard({ m, index, chosen = false }) {
   const pct = Math.round((Math.min(m.match_score, MAX_MATCH_SCORE) / MAX_MATCH_SCORE) * 100);
   const r = 18;
   const c = 2 * Math.PI * r;
@@ -1760,12 +1760,12 @@ function MatchCard({ m, index }) {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.35, delay: index * 0.06, ease: EASE }}
-      className="group relative rounded-xl border border-gray-200 bg-surface p-4 hover:border-primary/40 hover:shadow-lift transition-all"
+      className={`group relative rounded-xl border p-4 hover:shadow-lift transition-all ${chosen ? "border-success bg-success/5 ring-1 ring-success/40" : "border-gray-200 bg-surface hover:border-primary/40"}`}
     >
       <div className="flex items-start justify-between gap-2">
-        <span className="pill-violet !text-[10px]">
+        {chosen ? (<span className="pill-success !text-[10px]"><Check size={10} /> Chosen by the lead</span>) : (<span className="pill-violet !text-[10px]">
           <Sparkles size={10} /> AI Match
-        </span>
+        </span>)}
         <div className="relative w-11 h-11" title={`Fit score ${m.match_score} of ${MAX_MATCH_SCORE}`}>
           <svg viewBox="0 0 44 44" className="w-11 h-11 -rotate-90">
             <circle cx="22" cy="22" r={r} fill="none" stroke="rgb(var(--gray-100))" strokeWidth="4" />

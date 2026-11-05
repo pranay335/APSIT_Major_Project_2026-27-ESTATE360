@@ -152,7 +152,18 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
                 </span>
               </div>
               <p className={`mt-2 text-[11px] font-medium ${st.text}`}>{st.label}{step.at ? ` · ${formatRelativeTime(step.at)}` : ""}</p>
-              {step.detail && <p className="mt-1 text-xs text-gray-700 leading-snug flex-1">{step.detail}</p>}
+              {step.key === "selection" && step.status === "done" ? (
+                <div className="mt-1 text-xs text-gray-700 leading-snug flex-1 space-y-0.5">
+                  <p className="font-semibold text-gray-900">{step.project}{step.location ? ` · ${step.location}` : ""}</p>
+                  <p>{[step.configuration, step.carpet_area ? `${step.carpet_area} sq ft` : null, step.unit_number ? `Unit ${step.unit_number}` : null,
+                    step.tower ? `Tower ${step.tower}` : null, step.floor != null ? `Floor ${step.floor}` : null].filter(Boolean).join(" · ")}</p>
+                  {step.price ? <p className="font-medium text-gray-900">{formatCurrency(step.price)}</p> : null}
+                  <p className="text-neutral">Chosen via {{ call: "the confirmation call", email: "the email link", manual: "a team member" }[step.source] ?? step.source}</p>
+                  <p className={step.preferred_visit ? "text-gray-900" : "text-neutral"}>
+                    {step.preferred_visit ? `Visit asked for: ${step.preferred_visit}` : "No visit time given yet"}
+                  </p>
+                </div>
+              ) : step.detail && <p className="mt-1 text-xs text-gray-700 leading-snug flex-1">{step.detail}</p>}
               {(step.key === "quotation" || step.key === "final") && step.total ? (
                 <p className="mt-1 text-xs font-medium text-gray-900">{formatCurrency(step.total)}</p>
               ) : null}

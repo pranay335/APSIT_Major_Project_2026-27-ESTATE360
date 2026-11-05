@@ -66,7 +66,8 @@ async def _selection_step(db: AsyncIOMotorDatabase, deal: dict | None, shortlist
             detail=f"{home} — chosen via {_SOURCE_LABEL.get(source, source)}" + (f" · visit requested for {wants}" if wants else ""),
             preferred_visit=wants,
             unit_id=str(unit_id), source=source, project=project.get("name"), unit_number=unit.get("unit_number"),
-            configuration=unit.get("configuration"), price=unit.get("base_price"),
+            configuration=unit.get("configuration"), price=unit.get("base_price"), location=project.get("location"),
+            tower=unit.get("tower"), floor=unit.get("floor"), carpet_area=unit.get("carpet_area"),
         )
     if shortlist["status"] == "done":
         return _step("selection", "Home chosen", "waiting",
