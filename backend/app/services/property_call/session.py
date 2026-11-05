@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 
 ACTOR = "VoiceAgent"
 MAX_UNCLEAR = 3
+MAX_VISIT_UNCLEAR = 5      # a day and time is harder to hear than a number: be more patient before giving up
 
 CHOOSE, CONFIRM, WHEN, WHEN_TIME, WHEN_CONFIRM, DONE, CLOSED = (
     "choose", "confirm", "when", "when_time", "when_confirm", "done", "closed",
@@ -125,6 +126,8 @@ class PropertyCallSession:
                 "Of course. I'll ask a colleague to call you back shortly. Thank you for your time.",
                 transfer={"reason": "caller_requested_human", "priority": "normal"},
             )
+        if self.step == DONE and self.selected_unit_id and self.visit_at is None and (late := await self._late_visit(text)):
+            return late
         if self.step in (DONE, CLOSED):
             return Reply("Thank you for your time. Goodbye!")
         if plan.not_interested(text) and self.step == CHOOSE:
@@ -229,9 +232,28 @@ class PropertyCallSession:
             return self._not_understood_visit(time_only=True)
         return await self._propose(resolve_visit_preference(VisitPreference(day=self.pending_day, at=pref.at), now))
 
+    async def _late_visit(self, text: str) -> Reply | None:
+        """The agent had given up on the time, then the caller said it (speech arrives late or in pieces). Keep it
+        if it is a full day and time, and re-send the chosen-home email so it carries the time."""
+        now = datetime.now(timezone.utc)
+        pref = parse_visit_preference(text, now)
+        wanted = resolve_visit_preference(pref, now) if pref.at is not None else None
+        if wanted is None:
+            return None
+        slot, _ = nearest_free_slot(await free_slots(self.db, now), wanted)
+        if slot is None:
+            return None
+        self.visit_at = slot
+        await set_preferred_visit(self.db, self.deal_id, slot, label(slot), source="call")
+        try:
+            await send_selection_email(self.db, self.lead_id, self.deal_id, self.selected_unit_id, force=True)
+        except Exception:
+            log.exception("Selection email for lead %s failed after a late visit time", self.lead_id)
+        return Reply(f"Got it, I've noted {label(slot)} for your visit. Thank you, goodbye!")
+
     def _not_understood_visit(self, *, time_only: bool = False) -> Reply:
         self.unclear += 1
-        if self.unclear >= MAX_UNCLEAR:
+        if self.unclear >= MAX_VISIT_UNCLEAR:
             return self._give_up_on_time()
         if time_only and self.pending_day is not None:
             return Reply(plan.ask_visit_time_text(self.pending_day.strftime("%A %d %B")))

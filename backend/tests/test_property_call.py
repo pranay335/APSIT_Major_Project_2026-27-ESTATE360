@@ -460,12 +460,14 @@ async def test_three_noes_to_proposed_times_end_it_politely_with_the_home_still_
     assert str(deal["confirmed_unit_id"]) == unit_ids[0] and not deal.get("preferred_visit_at")
 
 
-async def test_a_visit_time_nobody_can_understand_is_given_up_on_after_three_tries(client, db, twilio, visit_slots):
+async def test_a_visit_time_nobody_can_understand_is_given_up_on_after_five_tries(client, db, twilio, visit_slots):
     lead_id, unit_ids, session = await _session(client, db)
     await session.opening(); await _say(session, "first"); await _say(session, "yes")
     spoken, _ = await _say(session, "hmm")
     assert "Which day and time suits you?" in spoken and session.step == "when"
-    await _say(session, "umm"); spoken, _ = await _say(session, "what")
+    for said in ("umm", "what", "huh"):
+        await _say(session, said)
+    spoken, _ = await _say(session, "eh")
     assert "send you visit times to choose from" in spoken and session.step == "done"
     assert session.result == "selected" and not (await db.deals.find_one({"lead_id": ObjectId(lead_id)})).get("preferred_visit_at")
 
@@ -769,3 +771,16 @@ async def test_a_call_blocked_by_twilio_rolls_the_record_back(client, db, twilio
     monkeypatch.setattr(outbound, "_twilio_create_call", rejected)
     assert (await client.post(f"/api/v1/voice/leads/{lead_id}/confirmation-call")).status_code == 502
     assert await db.property_calls.count_documents({}) == 0
+
+
+async def test_a_visit_time_said_after_the_agent_gave_up_is_still_kept(client, db, twilio, visit_slots):
+    lead_id, unit_ids, session = await _session(client, db)
+    await _with_email(client, db, lead_id)
+    await session.opening(); await _say(session, "first"); await _say(session, "yes")
+    for said in ("hmm", "umm", "what", "huh", "eh"):
+        await _say(session, said)
+    assert session.step == "done" and not (await db.deals.find_one({"lead_id": ObjectId(lead_id)})).get("preferred_visit_at")
+    spoken, _ = await _say(session, "Saturday at 11")
+    assert "I've noted" in spoken
+    deal = await db.deals.find_one({"lead_id": ObjectId(lead_id)})
+    assert deal["preferred_visit_at"].replace(tzinfo=timezone.utc) == visit_slots["wanted"]
