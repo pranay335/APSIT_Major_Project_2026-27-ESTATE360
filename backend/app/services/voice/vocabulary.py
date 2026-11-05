@@ -52,12 +52,15 @@ def hinglish_to_digits(text: str) -> str:
 _SPELLED_BHK = re.compile(r"(?<![\d.])(\d)\s*(?:b\.?\s*h\.?\s*k\.?|bee\s+aitch\s+kay)(?![a-z])", re.IGNORECASE)
 _SPELLED_CRORE = re.compile(r"(\d+(?:\.\d+)?)\s*c\.?\s*r\.?s?\b", re.IGNORECASE)
 _MISHEARD_CRORE = re.compile(r"(\d+(?:\.\d+)?)\s*cores?\b", re.IGNORECASE)
+# Heard on a real call: "2 crore" -> "2 Road", "two cut Road". Only straight after a figure, so "road" alone is untouched.
+_MISHEARD_CRORE_WORDS = re.compile(r"(\d+(?:\.\d+)?)\s*(?:cut\s+|cu\s+|k\s+)?(?:roads?|roar|roars|crowd|crowds|crew|corps|crur|krur)\b", re.IGNORECASE)
 
 
 def normalise_units(text: str) -> str:
     """'2 b h k' -> '2 BHK', '2 c r' / '2 crs' / '2 core' -> '2 crore'."""
     text = _SPELLED_BHK.sub(lambda m: f"{m.group(1)} BHK", text)
     text = _SPELLED_CRORE.sub(r"\1 crore", text)
+    text = _MISHEARD_CRORE_WORDS.sub(r"\1 crore", text)
     return _MISHEARD_CRORE.sub(r"\1 crore", text)
 
 

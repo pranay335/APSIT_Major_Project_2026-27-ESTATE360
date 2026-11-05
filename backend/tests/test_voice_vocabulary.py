@@ -409,3 +409,11 @@ def test_the_nearest_free_slot_is_found_and_flagged_as_close_enough_or_not():
     assert best == ten + timedelta(hours=1) and close is False        # the closest, but two hours off: say so
     assert nearest_free_slot([], ten) == (None, False)
     assert nearest_free_slot([ten, ten + timedelta(hours=2)], ten + timedelta(hours=1))[0] == ten   # a tie goes to the earlier
+
+
+def test_crore_misheard_as_road_after_a_figure():
+    from app.services.voice.state import extract_slots_from_text
+
+    for said in ("I'm looking to buy around 2 Road.", "Two cut Road.", "two roar", "2 crowd"):
+        assert extract_slots_from_text(said).get("budget_max") == 2e7, said
+    assert "budget_max" not in extract_slots_from_text("I live on Station Road")
