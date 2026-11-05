@@ -150,3 +150,11 @@ async def test_a_person_can_resend_the_shortlist_and_selected_home_emails(client
     assert await db.outbox.count_documents({"lead_id": ObjectId(lead_id), "channel": "email"}) == before + 2
     assert (await client.post(f"{base}/nope")).status_code == 404
     assert (await client.post(f"/api/v1/leads/{ObjectId()}/journey/emails/shortlist")).status_code == 404
+
+
+async def test_a_call_record_without_an_outcome_does_not_break_the_lead_page(client, db):
+    lead = await db.leads.insert_one({"name": "A", "phone": "+919000000001"})
+    now = datetime.now(timezone.utc)
+    await db.call_records.insert_one({"lead_id": lead.inserted_id, "outcome": None, "started_at": now, "ended_at": now, "created_at": now})
+    r = await client.get(f"/api/v1/agent-runtime/leads/{lead.inserted_id}/call-records")
+    assert r.status_code == 200 and r.json()[0]["outcome"] == "completed"

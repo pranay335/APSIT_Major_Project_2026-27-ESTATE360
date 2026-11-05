@@ -830,8 +830,41 @@ export default function LeadDetail() {
       </div>
 
       {tab === "pipeline" && (
-        <div className="grid lg:grid-cols-2 gap-5 items-start">
-          <div className="space-y-5">
+        <div className="space-y-5">
+          <Panel id="matches" icon={Building2} title="Matched properties" subtitle="Real inventory ranked by how well it fits the preferences">
+            {matches.length === 0 ? (
+              <div className="mt-4 rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-neutral">
+                No matches yet — set at least one preference above, or start an AI conversation below.
+              </div>
+            ) : (
+              <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                {matches.map((m, i) => (
+                  <MatchCard key={m.unit_id} m={m} index={i} />
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          {deal && (
+            <Panel
+              id="selected-property" icon={Home}
+              title={deal.confirmed_unit_id ? "Selected property" : "Waiting for the confirmation call to select the property"}
+              subtitle={deal.confirmed_unit_id ? "The unit this lead is going forward with — the site visit, quotation and booking all use it" : "The agent calls, asks which of the matched homes they want and when to visit. Use Ring now in the pipeline above, or choose for them below."}
+            >
+              <SelectedPropertyPanel
+                deal={deal}
+                refreshKey={`${deal.stage}|${deal.confirmed_unit_id}|${deal.units_of_interest.join(",")}`}
+                onChanged={() => {
+                  reloadDeal();
+                  reloadMatches();
+                  reloadQuotations(deal.id);
+                  setFollowUpKey((k) => k + 1);
+                }}
+              />
+            </Panel>
+          )}
+
+          <div className="grid lg:grid-cols-2 gap-5 items-start">
             <Panel id="next-action" icon={ArrowRight} title="Next action" subtitle="Chosen from this lead's stage and facts; Governance checked first">
               <NextActionPanel
                 leadId={leadId}
@@ -840,22 +873,6 @@ export default function LeadDetail() {
               />
             </Panel>
 
-            {deal && (
-              <Panel id="selected-property" icon={Home} title="Selected property" subtitle="The unit this lead is going forward with — the site visit, quotation and booking all use it">
-                <SelectedPropertyPanel
-                  deal={deal}
-                  refreshKey={`${deal.stage}|${deal.confirmed_unit_id}|${deal.units_of_interest.join(",")}`}
-                  onChanged={() => {
-                    reloadDeal();
-                    reloadMatches();
-                    reloadQuotations(deal.id);
-                    setFollowUpKey((k) => k + 1);
-                  }}
-                />
-              </Panel>
-            )}
-          </div>
-          <div className="space-y-5">
             <Panel id="preferences" icon={UserRound} title="Preferences" subtitle="What the lead wants — filled in by the AI conversation, or by hand here">
               {!prefsEditing && (
                 <>
@@ -919,20 +936,6 @@ export default function LeadDetail() {
                 </div>
               </form>}
               {prefsError && <div className="mb-3"><InlineError>{prefsError}</InlineError></div>}
-            </Panel>
-
-            <Panel id="matches" icon={Building2} title="Matched properties" subtitle="Real inventory ranked by how well it fits the preferences">
-              {matches.length === 0 ? (
-                <div className="mt-4 rounded-xl border border-dashed border-gray-200 p-6 text-center text-sm text-neutral">
-                  No matches yet — set at least one preference above, or start an AI conversation below.
-                </div>
-              ) : (
-                <div className="mt-4 grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-                  {matches.map((m, i) => (
-                    <MatchCard key={m.unit_id} m={m} index={i} />
-                  ))}
-                </div>
-              )}
             </Panel>
           </div>
         </div>

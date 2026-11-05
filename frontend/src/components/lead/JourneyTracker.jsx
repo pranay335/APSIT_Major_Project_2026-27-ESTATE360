@@ -47,9 +47,9 @@ function actionsFor(step, journey, name, email) {
         run: (id) => sendJourneyEmail(id, "selection"), done: "Chosen-home email sent.",
       }];
     case "call":
-      if (!open || step.status === "active") return [];
+      if (!open || by.selection?.status === "done" && step.status === "skipped") return [];   // a live or cut-off call can always be redone
       return [{
-        key: "call", icon: Phone, label: step.status === "done" ? "Ring again" : "Ring now", primary: by.selection?.status !== "done",
+        key: "call", icon: Phone, label: step.status === "pending" || step.status === "skipped" ? "Ring now" : "Call again", primary: by.selection?.status !== "done",
         title: "Ring the lead now?",
         ask: `The AI agent phones ${who} to ask which of the emailed homes they want and when they would like to visit. It uses the same consent, Do-Not-Call and calling-hours checks as every call.`,
         run: (id) => ringAboutShortlist(id), done: "Calling now. The step updates when they answer.",

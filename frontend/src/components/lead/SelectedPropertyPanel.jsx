@@ -140,7 +140,7 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
           )}
         </>
       ) : (
-        <p className="text-sm text-neutral">No property is selected for this lead yet. Choose one — the site visit, quotation and booking will use it.</p>
+        <p className="text-sm text-neutral">Not selected yet. The confirmation call will ask which of the matched homes they want; you can also choose for them.</p>
       )}
 
       <p className="mt-3 text-xs text-neutral">
