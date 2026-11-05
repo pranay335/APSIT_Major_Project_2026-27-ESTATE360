@@ -231,7 +231,7 @@ async def test_picking_a_slot_books_the_visit_moves_the_stage_and_confirms(clien
 async def test_a_used_invitation_link_cannot_book_twice(client, db):
     lead_id, _ = await _qualified(client)
     await _invite_and_book(client, db, lead_id)
-    token = await _last_token(client, lead_id)  # the confirmation has no link; the invite does
+    token = next(re.search(r"/p/([\w-]+)", m["body"]).group(1) for m in await _outbox(client, lead_id) if "Choose your time" in m["body"])   # the invite, not the confirmation's reschedule link
     assert (await client.get(f"/api/v1/portal/{token}")).status_code in (404, 410)
 
 

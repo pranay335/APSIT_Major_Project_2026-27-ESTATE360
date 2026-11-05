@@ -320,6 +320,26 @@ async def book_from_invitation(db: AsyncIOMotorDatabase, invitation_id: str, cho
     return f"Your visit is booked for {label(when)}. We'll send you a reminder."
 
 
+async def reschedule_from_link(db: AsyncIOMotorDatabase, visit_id: str, chosen_iso: str, *, now: datetime | None = None) -> str:
+    """The lead pressed Reschedule in their visit email and picked a new time: move the visit and confirm it again."""
+    now = now or datetime.now(timezone.utc)
+    visit = await db.site_visits.find_one({"_id": ObjectId(visit_id)}) if ObjectId.is_valid(visit_id or "") else None
+    if not visit or visit.get("evaluation") or visit.get("attended") is not None:
+        raise VisitAgentError("This visit can no longer be moved. Please call us.")
+    free = {_aware(s).isoformat(): _aware(s) for s in await free_slots(db, now, exclude_visit_id=visit["_id"])}
+    when = free.get(chosen_iso)
+    if when is None:
+        raise VisitAgentError("Sorry, that time is no longer free. Please open the link again to see the current times.")
+    try:
+        moved = await reschedule_site_visit(db, visit_id, when, proposed_by=AGENT)
+    except (SiteVisitBlockedByGovernanceError, InvalidDealStageTransitionError, LeadNotFoundError) as e:
+        raise VisitAgentError(str(e)) from e
+    await db.site_visits.update_one({"_id": ObjectId(moved.id)}, {"$set": {"reminders": {}}})
+    await db.visit_invitations.update_many({"lead_id": visit["lead_id"], "status": "pending"}, {"$set": {"status": "closed"}})
+    await send_visit_confirmation(db, moved.id, rescheduled=True, now=now)
+    return f"Your visit has been moved to {label(when)}. We have emailed you the new details."
+
+
 async def decline_invitation(db: AsyncIOMotorDatabase, invitation_id: str, *, now: datetime | None = None) -> str:
     """The lead said none of the slots work → a person decides what next."""
     now = now or datetime.now(timezone.utc)

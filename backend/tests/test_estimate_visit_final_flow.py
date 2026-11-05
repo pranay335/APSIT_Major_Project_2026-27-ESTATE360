@@ -193,3 +193,57 @@ async def test_a_quotation_needing_a_managers_approval_is_never_auto_sent(client
     monkeypatch.setattr(settings, "estate360_quotation_auto_send_after_call", True)
     assert (await _tick(db)).actions == {}
     assert await _stage(client, lead_id) == "Qualified"
+
+
+async def _book_the_preferred_visit(client, db):
+    lead_id, units, deal, wanted = await _after_the_call(client, db)
+    await _tick(db)
+    assert (await _confirm(client, lead_id)).status_code == 200
+    assert (await _tick(db)).actions == {"visit_booked_preferred": 1}
+    (visit,) = await db.site_visits.find({}).to_list(length=None)
+    return lead_id, visit
+
+
+def _token(mail: dict, marker: str) -> str:
+    line = next(l for l in mail["body"].splitlines() if l.startswith(marker))
+    return line.rsplit("/", 1)[-1].strip()
+
+
+async def test_the_visit_email_has_a_map_link_and_a_reschedule_button_that_works(client, db):
+    lead_id, visit = await _book_the_preferred_visit(client, db)
+    mail = await db.outbox.find_one({"lead_id": ObjectId(lead_id), "subject": {"$regex": "^Your site visit"}})
+    assert "Map:      https://www.google.com/maps" in mail["body"] and "Reschedule: " in mail["body"]
+    token = _token(mail, "Reschedule:")
+
+    form = (await client.get(f"/api/v1/portal/{token}")).json()
+    assert form["purpose"] == "visit_reschedule"
+    options = form["fields"][0]["options"]
+    current = visit["scheduled_at"].replace(tzinfo=timezone.utc).isoformat()
+    new = next(o["value"] for o in options if o["value"] != current)
+
+    done = await client.post(f"/api/v1/portal/{token}/submit", json={"answers": {"slot": new}})
+    assert done.status_code == 200, done.text
+    moved = await db.site_visits.find_one({"_id": visit["_id"]})
+    assert moved["scheduled_at"].replace(tzinfo=timezone.utc).isoformat() == new
+    again = [m async for m in db.outbox.find({"lead_id": ObjectId(lead_id), "subject": {"$regex": "rescheduled"}})]
+    assert len(again) == 1 and "Reschedule:" in again[0]["body"]               # and the new email can be moved again
+    assert (await client.post(f"/api/v1/portal/{token}/submit", json={"answers": {"slot": new}})).status_code == 410   # the used link is spent
+
+
+async def test_a_time_that_is_no_longer_free_cannot_be_picked_on_the_reschedule_page(client, db):
+    lead_id, visit = await _book_the_preferred_visit(client, db)
+    mail = await db.outbox.find_one({"lead_id": ObjectId(lead_id), "subject": {"$regex": "^Your site visit"}})
+    token = _token(mail, "Reschedule:")
+    r = await client.post(f"/api/v1/portal/{token}/submit", json={"answers": {"slot": "2020-01-01T05:30:00+00:00"}})
+    assert r.status_code in (409, 422)
+    assert (await db.site_visits.find_one({"_id": visit["_id"]}))["scheduled_at"] == visit["scheduled_at"]
+
+
+def test_the_visit_email_html_has_both_buttons():
+    from app.services.visit_agent.confirmation import build_email
+
+    _, text, html = build_email(lead_name="Asha Rao", when=datetime(2026, 11, 9, 5, 30, tzinfo=timezone.utc),
+                                project={"name": "Sky Gardens", "location": "Thane"}, rescheduled=False, reschedule_url="https://x.test/p/tok")
+    assert ">View on map</a>" in html and ">Reschedule</a>" in html and "https://x.test/p/tok" in html
+    _, _, plain = build_email(lead_name="Asha Rao", when=datetime(2026, 11, 9, 5, 30, tzinfo=timezone.utc), project=None, rescheduled=False)
+    assert "Reschedule</a>" not in plain          # no link, no button
