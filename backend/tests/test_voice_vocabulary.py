@@ -417,3 +417,18 @@ def test_crore_misheard_as_road_after_a_figure():
     for said in ("I'm looking to buy around 2 Road.", "Two cut Road.", "two roar", "2 crowd"):
         assert extract_slots_from_text(said).get("budget_max") == 2e7, said
     assert "budget_max" not in extract_slots_from_text("I live on Station Road")
+
+
+def test_dates_with_abbreviated_months_and_numeric_dates_are_understood():
+    from datetime import datetime, timezone
+
+    from app.services.voice.vocabulary import parse_visit_preference
+
+    now = datetime(2026, 11, 5, 4, 0, tzinfo=timezone.utc)
+    for said, month, dom in (("30 oct", 10, 30), ("30th Oct at 11", 10, 30), ("oct 30", 10, 30), ("on 3 dec", 12, 3), ("15 sept", 9, 15),
+                             ("30/10", 10, 30), ("12-12", 12, 12), ("9 Jan 4 pm", 1, 9)):
+        pref = parse_visit_preference(said, now)
+        assert pref.day is not None and (pref.day.month, pref.day.day) == (month, dom), said
+    assert parse_visit_preference("30 oct at 11", now).at.hour == 11
+    assert parse_visit_preference("Saturday at 11", now).day is not None        # the old forms still work
+    assert parse_visit_preference("2 crore", now).day is None

@@ -593,6 +593,9 @@ async def run_autonomous(db: AsyncIOMotorDatabase, llm: LLMClient | None, lead_i
         quote = await db.quotations.find_one({"lead_id": lead["_id"], "status": "Sent", "delivered_at": {"$ne": None}})
         if not quote or await db.site_visits.find_one({"lead_id": lead["_id"]}) or await db.visit_invitations.find_one({"lead_id": lead["_id"]}):
             return "skipped:quotation_stage"
+        sent_at = quote.get("delivered_at") or quote.get("sent_at")
+        if sent_at and now < _aware(sent_at) + timedelta(seconds=settings.estate360_visit_after_quotation_seconds):
+            return "skipped:waiting_to_book"      # the visit follows the quotation by a short, set gap
 
     if stage in (LeadStage.QUALIFIED, LeadStage.QUOTATION_SENT):
         deal = await _open_deal(db, lead["_id"])

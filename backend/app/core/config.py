@@ -154,6 +154,10 @@ class Settings(BaseSettings):
     # After a qualification call ends and the shortlist is emailed, wait this long before ringing about it (the call
     # that just ended must clear Twilio's call cooldown, and the lead should have the email in hand).
     estate360_property_call_delay_seconds: int = 60
+    # After the confirmation call ends: send the negotiable quotation without waiting for a person (a quotation that
+    # needs a manager's discount approval is still held), then book the visit this many seconds after it went out.
+    estate360_quotation_auto_send_after_call: bool = False
+    estate360_visit_after_quotation_seconds: int = 0
     # Legacy setting, retained for existing environments. Shortlist emails now select project PDFs by RERA
     # registration from app/assets/brochures; this generic attachment is no longer used.
     estate360_property_call_brochure_path: str = "app/assets/Estate360_Grandeur_Thane_Brochure.pdf"

@@ -158,3 +158,38 @@ async def test_a_call_record_without_an_outcome_does_not_break_the_lead_page(cli
     await db.call_records.insert_one({"lead_id": lead.inserted_id, "outcome": None, "started_at": now, "ended_at": now, "created_at": now})
     r = await client.get(f"/api/v1/agent-runtime/leads/{lead.inserted_id}/call-records")
     assert r.status_code == 200 and r.json()[0]["outcome"] == "completed"
+
+
+async def test_after_the_call_the_quotation_goes_out_by_itself_and_the_visit_follows_a_minute_later(client, db, monkeypatch):
+    from datetime import timedelta
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "estate360_quotation_auto_send_after_call", True)
+    monkeypatch.setattr(settings, "estate360_visit_after_quotation_seconds", 60)
+    lead_id, units, deal, wanted = await _after_the_call(client, db)
+    start = datetime.now(timezone.utc)
+
+    assert (await _tick(db, start)).actions == {"quotation_auto_sent": 1}           # no one pressed anything
+    assert await _stage(client, lead_id) == "QuotationSent" and await db.site_visits.count_documents({}) == 0
+    assert (await _tick(db, start + timedelta(seconds=20))).actions == {}            # the gap has not passed
+    assert await db.site_visits.count_documents({}) == 0
+
+    assert (await _tick(db, start + timedelta(seconds=75))).actions == {"visit_booked_preferred": 1}
+    (visit,) = await db.site_visits.find({}).to_list(length=None)
+    assert visit["scheduled_at"].replace(tzinfo=timezone.utc) == wanted
+    subjects = await _subjects(db, lead_id)
+    assert any(s.startswith("Your site visit") for s in subjects)
+    ics = await db.outbox.find_one({"lead_id": ObjectId(lead_id), "subject": {"$regex": "^Your site visit"}})
+    assert any(a.get("filename") == "site-visit.ics" for a in (ics.get("attachments") or []))   # the calendar entry
+
+
+async def test_a_quotation_needing_a_managers_approval_is_never_auto_sent(client, db, monkeypatch):
+    from app.core.config import settings
+
+    lead_id, *_ = await _after_the_call(client, db)
+    assert (await _tick(db)).actions == {"quotation_drafted": 1}      # auto-send is still off: it is only drafted
+    await db.quotations.update_many({}, {"$set": {"human_approval_required": True}})
+    monkeypatch.setattr(settings, "estate360_quotation_auto_send_after_call", True)
+    assert (await _tick(db)).actions == {}
+    assert await _stage(client, lead_id) == "Qualified"

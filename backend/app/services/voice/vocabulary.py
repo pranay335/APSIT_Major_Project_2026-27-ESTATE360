@@ -234,7 +234,9 @@ _MONTHS = {m: i for i, m in enumerate(
     "january february march april may june july august september october november december".split(), 1)}
 _PART_OF_DAY = {"morning": 11, "subah": 11, "afternoon": 15, "dopahar": 15, "evening": 17, "shaam": 17, "noon": 12}
 _NUM_WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
-_MONTH_NAMES = "|".join(_MONTHS)
+_MONTHS.update({"jan": 1, "feb": 2, "mar": 3, "apr": 4, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12})
+_MONTH_NAMES = "|".join(sorted(_MONTHS, key=len, reverse=True))     # longest first, so "sept" is not read as "sep" + "t"
+_DATE_NUMERIC = re.compile(r"\b(\d{1,2})\s*[/-]\s*(\d{1,2})\b")                # "30/10" or "30-10": day, then month
 _DATE_DM = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({_MONTH_NAMES})\b", re.IGNORECASE)
 _DATE_MD = re.compile(rf"\b({_MONTH_NAMES})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.IGNORECASE)
 _CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?(?:\s*o'?clock)?\b", re.IGNORECASE)
@@ -258,6 +260,14 @@ def parse_visit_preference(text: str, now: datetime) -> VisitPreference:
 
     m = _DATE_DM.search(low)
     md = _DATE_MD.search(low)
+    nm = None if (m or md) else _DATE_NUMERIC.search(low)
+    if nm and 1 <= int(nm.group(1)) <= 31 and 1 <= int(nm.group(2)) <= 12:
+        try:
+            candidate = date(today.year, int(nm.group(2)), int(nm.group(1)))
+            day = candidate if candidate >= today else date(today.year + 1, int(nm.group(2)), int(nm.group(1)))
+        except ValueError:
+            day = None
+        low = _DATE_NUMERIC.sub(" ", low)
     if m or md:
         month = _MONTHS[(m.group(2) if m else md.group(1)).lower()]
         dom = int(m.group(1) if m else md.group(2))

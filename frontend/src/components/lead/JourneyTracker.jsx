@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home, FileCheck2 } from "lucide-react";
+import { AlertTriangle, Check, CircleDashed, Clock, Loader2, Mail, MinusCircle, Phone, Receipt, MapPin, Home, FileCheck2, FileText } from "lucide-react";
 import { getJourney, ringAboutShortlist, sendJourneyEmail } from "../../api/leads";
-import { confirmQuotation } from "../../api/quotations";
+import { confirmQuotation, quotationPdfUrl } from "../../api/quotations";
 import { offerTimes } from "../../api/siteVisits";
 import { runNextAction } from "../../api/orchestrator";
 import ConfirmDialog from "../ui/ConfirmDialog";
+import PdfPreview from "../ui/PdfPreview";
 import { useToast } from "../ui/Toast";
 import { formatCurrency, formatRelativeTime } from "../../utils/format";
 
@@ -98,6 +99,7 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
   const [failed, setFailed] = useState(false);
   const [pending, setPending] = useState(null); // the action waiting for a yes
   const [busy, setBusy] = useState(null);
+  const [pdf, setPdf] = useState(null); // { id, title } of the quotation being viewed
   const { notify } = useToast();
 
   const load = () => getJourney(leadId).then((j) => { setJourney(j); setFailed(false); }).catch(() => setFailed(true));
@@ -167,6 +169,15 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
               {(step.key === "quotation" || step.key === "final") && step.total ? (
                 <p className="mt-1 text-xs font-medium text-gray-900">{formatCurrency(step.total)}</p>
               ) : null}
+              {step.quotation_id && (
+                <button
+                  type="button"
+                  onClick={() => setPdf({ id: step.quotation_id, title: `${step.label} · v${step.version ?? 1}` })}
+                  className="mt-3 btn-secondary btn-sm inline-flex items-center gap-1.5 self-start"
+                >
+                  <FileText size={13} /> View PDF
+                </button>
+              )}
               {actions.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   {actions.map((a) => (
@@ -187,6 +198,7 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
           );
         })}
       </ol>
+      <PdfPreview open={!!pdf} url={pdf ? quotationPdfUrl(pdf.id) : ""} title={pdf?.title ?? "Quotation"} onClose={() => setPdf(null)} />
       <ConfirmDialog
         open={!!pending}
         title={pending?.title ?? ""}

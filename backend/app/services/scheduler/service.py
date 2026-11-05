@@ -29,7 +29,7 @@ from app.services.orchestrator.service import decide_next_action, run_next_actio
 from app.services.booking_agent.service import run_autonomous as run_booking_agent
 from app.services.deal.schemas import TERMINAL_DEAL_STAGES
 from app.services.engagement_agent.service import run_autonomous as run_engagement_agent
-from app.services.quotation_agent.service import run_autonomous as run_quotation_agent
+from app.services.quotation_agent.service import release as release_quotation, run_autonomous as run_quotation_agent
 from app.services.visit_agent.service import run_autonomous as run_visit_agent
 from app.services.property_call.service import Step as PropertyCallStep, run_autonomous as run_property_call
 
@@ -128,6 +128,14 @@ async def _quote_first_step(db, llm, lead: dict, now: datetime) -> tuple[str | N
                 return None, True
         acted = await _handle_quotation(db, llm, lead, now)
         waiting = await db.quotations.find_one({"deal_id": deal["_id"], "awaiting_confirmation": True})
+        if (waiting and settings.estate360_quotation_auto_send_after_call and deal.get("confirmed_unit_source") == "call"
+                and not waiting.get("human_approval_required")):
+            # They chose on the call and the call is over: the negotiable quotation goes out now, no one needs to press.
+            try:
+                await release_quotation(db, str(waiting["_id"]), "Auto (after the call)", now=now)
+                return "quotation_auto_sent", False
+            except Exception:
+                log.exception("Automatic send of quotation %s failed", waiting["_id"])
         return acted, bool(waiting)
     when = await shortlist_emailed_at(db, lead["_id"])
     return None, bool(when and now < when + timedelta(days=SELECTION_WAIT_DAYS))
