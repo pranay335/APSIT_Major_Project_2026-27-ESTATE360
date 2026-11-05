@@ -641,6 +641,24 @@ export default function LeadDetail() {
     };
   }, [leadId]);
 
+  // Live: calls end, emails go out and visits get booked on the server without anyone pressing anything here, so the
+  // stage bar, the deal and the pipeline below follow along. Only while the tab is in view; only changed data re-renders.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      getLead(leadId)
+        .then((fresh) => setLead((prev) => (prev && prev.updated_at === fresh.updated_at && prev.customer_state?.stage === fresh.customer_state?.stage ? prev : fresh)))
+        .catch(() => {});
+      listDeals({ leadId })
+        .then((deals) => {
+          const next = deals[0] ?? null;
+          setDeal((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+        })
+        .catch(() => {});
+    }, LIVE_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [leadId]);
+
   useEffect(() => {
     getStageHistory(leadId).then(setStageHistory).catch(() => {});
   }, [leadId, lead?.customer_state?.stage]);
@@ -1556,6 +1574,8 @@ export default function LeadDetail() {
     </div>
   );
 }
+
+const LIVE_REFRESH_MS = 6000;
 
 const TABS = [
   { key: "pipeline", label: "Pipeline" },

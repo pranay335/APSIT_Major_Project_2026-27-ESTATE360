@@ -121,6 +121,25 @@ export default function JourneyTracker({ leadId, leadName, leadEmail, refreshKey
     return () => { cancelled = true; };
   }, [leadId, refreshKey]);
 
+  // Live: the call ends, the emails go out, the visit gets booked: follow along without a page refresh. When the
+  // pipeline moved, tell the page so the stage bar and the rest of the lead catch up.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      getJourney(leadId)
+        .then((next) => {
+          setJourney((prev) => {
+            if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+            if (prev) onChanged?.();
+            return next;
+          });
+        })
+        .catch(() => {});
+    }, 6000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leadId]);
+
   async function run(action) {
     setPending(null);
     setBusy(action.key);
