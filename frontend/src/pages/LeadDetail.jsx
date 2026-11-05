@@ -1724,6 +1724,9 @@ function StageStepper({ stage, history = [] }) {
   // quoted before or after its visit (both orders are legal), so position alone would draw one of them backwards.
   // Without history (an old lead) fall back to position.
   const reached = new Set(history.flatMap((e) => [e.from_stage, e.to_stage]));
+  // Furthest point the lead has got to. A stage behind it that the lead never went through (booked without a visit, say)
+  // is drawn as skipped, so the bar never shows a gap that looks like unfinished work.
+  const furthest = Math.max(idx, ...[...reached].map((s) => STAGE_PATH.indexOf(s)));
   return (
     <div className="relative border-t border-gray-100 bg-gray-50/50 px-5 sm:px-6 py-4 overflow-x-auto">
       {lost ? (
@@ -1739,25 +1742,28 @@ function StageStepper({ stage, history = [] }) {
           {STAGE_PATH.map((s, i) => {
             const current = i === idx;
             const done = !current && (reached.size > 0 ? reached.has(s) : i < idx);
+            const skipped = !current && !done && i < furthest;
             return (
               <li key={s} className="flex items-center flex-1 last:flex-none">
                 <div className="flex flex-col items-center gap-1.5">
                   <span
                     className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-semibold transition-colors ${
-                      done ? "bg-primary text-white" : current ? "bg-gradient-to-br from-primary to-info text-white ring-4 ring-primary/15" : "bg-surface border border-gray-300 text-gray-400"
+                      done ? "bg-primary text-white" : current ? "bg-gradient-to-br from-primary to-info text-white ring-4 ring-primary/15"
+                        : skipped ? "bg-surface border border-dashed border-gray-300 text-gray-400" : "bg-surface border border-gray-300 text-gray-400"
                     }`}
                     aria-current={current ? "step" : undefined}
+                    title={skipped ? `${humanizeStage(s)} was skipped` : undefined}
                   >
-                    {done ? <Check size={12} strokeWidth={3} /> : i + 1}
+                    {done ? <Check size={12} strokeWidth={3} /> : skipped ? <span aria-hidden="true">–</span> : i + 1}
                   </span>
-                  <span className={`text-[10px] whitespace-nowrap ${current ? "text-gray-900 font-semibold" : "text-neutral"}`}>{humanizeStage(s)}</span>
+                  <span className={`text-[10px] whitespace-nowrap ${current ? "text-gray-900 font-semibold" : skipped ? "text-gray-400 italic" : "text-neutral"}`}>{humanizeStage(s)}{skipped ? " (skipped)" : ""}</span>
                 </div>
                 {i < STAGE_PATH.length - 1 && (
                   <span className="flex-1 h-0.5 mx-1.5 -mt-5 rounded-full bg-gray-200 overflow-hidden">
                     <motion.span
                       className="block h-full bg-primary"
                       initial={{ width: 0 }}
-                      animate={{ width: done ? "100%" : "0%" }}
+                      animate={{ width: done || skipped ? "100%" : "0%" }}
                       transition={{ duration: 0.4, delay: 0.1 + i * 0.06 }}
                     />
                   </span>

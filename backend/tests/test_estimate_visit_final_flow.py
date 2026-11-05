@@ -338,3 +338,17 @@ async def test_concluding_a_booked_deal_records_the_visit_without_moving_the_sta
     assert await _stage(client, lead_id) == "Booked"
     steps = {s["key"]: s for s in (await client.get(f"/api/v1/leads/{lead_id}/journey")).json()["steps"]}
     assert steps["visit"]["status"] == "done"
+
+
+async def test_the_stage_bar_follows_the_whole_journey_without_a_gap(client, db, monkeypatch):
+    """Every move the journey makes is a recorded stage change, so the bar on the lead page can be drawn from them."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "estate360_final_quotation_auto_send", True)
+    lead_id, visit = await _book_the_preferred_visit(client, db)
+    assert (await client.post(f"/api/v1/site-visits/{visit['_id']}/conclude", json={"outcome": "positive"})).status_code == 200
+    await _tick(db)                                                       # the final quotation goes out
+    history = (await client.get(f"/api/v1/leads/{lead_id}/stage-history")).json()
+    path = [history[0]["from_stage"]] + [e["to_stage"] for e in history]
+    assert path[-5:] == ["Qualified", "QuotationSent", "SiteVisitScheduled", "SiteVisitCompleted", "QuotationSent"], path
+    assert all(a != b for a, b in zip(path, path[1:]))
