@@ -151,7 +151,7 @@ def choose_action(ctx: dict) -> tuple[Action, str]:
         if q.get("quoted") and q.get("has_final"):
             return Action.AWAIT_BUYER_APPROVAL, "The final quotation is with the lead — follow up and record their approval."
         if q.get("quoted"):
-            return Action.SEND_QUOTATION, "The visit is done and the lead holds only the estimate — send them the final quotation."
+            return Action.SEND_QUOTATION, "The visit is done and the lead holds only the negotiable quotation — send them the final quotation."
         if q.get("positive"):
             return Action.SEND_QUOTATION, "The visit went well — prepare the quotation for the flat the lead liked."
         return Action.SEND_QUOTATION, "Visit completed — raise a quotation for the unit they liked."

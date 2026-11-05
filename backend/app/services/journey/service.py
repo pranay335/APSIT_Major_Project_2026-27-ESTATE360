@@ -1,6 +1,6 @@
 """The buying journey of one lead, stated plainly: what has happened and what we are waiting for.
 
-    shortlist emailed -> home chosen -> confirmation call -> estimate quotation -> site visit -> final quotation
+    shortlist emailed -> home chosen -> confirmation call -> negotiable quotation -> site visit -> final quotation
 
 Everything here is read from facts the system already stores (the outbox, the deal, the call record, quotations,
 visits); nothing is written. The CRM's lead page draws it as a tracker so a person can see at a glance where a
@@ -98,7 +98,7 @@ async def _call_step(db: AsyncIOMotorDatabase, lead: dict, deal: dict | None, se
 
 async def _quotation_step(db: AsyncIOMotorDatabase, deal: dict | None, selection: dict, *, final: bool = False) -> dict:
     """The estimate (sent before the visit) or the final quotation (re-issued after it)."""
-    key, label = ("final", "Final quotation") if final else ("quotation", "Estimate quotation")
+    key, label = ("final", "Final quotation") if final else ("quotation", "Negotiable quotation")
     if not deal:
         return _step(key, label, "pending")
     kind_filter = {"kind": "final"} if final else {"kind": {"$ne": "final"}}

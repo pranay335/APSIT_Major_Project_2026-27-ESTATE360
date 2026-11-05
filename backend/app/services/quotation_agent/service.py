@@ -196,7 +196,7 @@ async def ask_confirmation(db: AsyncIOMotorDatabase, doc: dict, now: datetime) -
         bits.append(f"the lead asked: {doc['change_note']}")
     await raise_escalation(
         db, type="quotation_confirm",
-        title=f"Confirm {doc.get('kind') or ''} quotation v{doc['version']} for {name}".replace("  ", " "),
+        title=f"Confirm {({'estimate': 'negotiable'}.get(doc.get('kind'), doc.get('kind')) or '')} quotation v{doc['version']} for {name}".replace("  ", " "),
         reason=("Review the PDF; once you confirm it is sent to the lead on WhatsApp and email. " + " · ".join(bits) + "."),
         options=[
             DecisionOption(key="confirm", label="Approve discount & send" if needs_mgr else "Confirm & send", style="primary"),

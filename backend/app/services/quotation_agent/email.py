@@ -18,7 +18,7 @@ def build_quotation_email(
     agent = settings.estate360_agent_name
     phone, mail = settings.estate360_agent_phone.strip(), settings.estate360_agent_email.strip()
     revised = version > 1
-    word = "estimate " if kind == "estimate" else "final " if kind == "final" else ("updated " if revised else "")
+    word = "negotiable " if kind == "estimate" else "final " if kind == "final" else ("updated " if revised else "")
     subject = f"Your {word}quotation {quotation_no} — {(project or {}).get('name') or company}"
 
     home = ", ".join(x for x in ((project or {}).get("name"), (project or {}).get("location")) if x)
@@ -77,7 +77,7 @@ def build_quotation_email(
     )
     html = render_email(
         step=5 if kind == "final" else 3, subject=subject,
-        kicker="Step 5 of 5 - Your final quotation" if kind == "final" else "Step 3 of 5 - Your estimate quotation" if kind == "estimate" else "Step 3 of 5 - Your quotation",
+        kicker="Step 5 of 5 - Your final quotation" if kind == "final" else "Step 3 of 5 - Your negotiable quotation" if kind == "estimate" else "Step 3 of 5 - Your quotation",
         heading=f"Your {word}quotation is ready", body_html=body_html,
         preheader=f"Total {rs(total)} - valid until {valid} - PDF attached",
     )

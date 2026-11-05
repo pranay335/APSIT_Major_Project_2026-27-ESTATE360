@@ -134,7 +134,7 @@ export default function SelectedPropertyPanel({ deal, refreshKey, onChanged }) {
             <p className="mt-1 text-sm text-gray-700">
               Visit requested for <span className="font-semibold">{deal.preferred_visit_text}</span>
               <span className="ml-2 text-xs text-neutral">
-                asked {deal.preferred_visit_source === "call" ? "on the call" : "by the lead"} · booked automatically once the estimate quotation is out
+                asked {deal.preferred_visit_source === "call" ? "on the call" : "by the lead"} · booked automatically once the negotiable quotation is out
               </span>
             </p>
           )}

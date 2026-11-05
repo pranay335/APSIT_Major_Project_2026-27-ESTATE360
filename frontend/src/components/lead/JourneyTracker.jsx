@@ -10,7 +10,7 @@ import { formatCurrency, formatRelativeTime } from "../../utils/format";
 
 // The pipeline of one lead, drawn from the server's /journey view: one card per step, each with the button that
 // drives it.
-//   1 shortlist email -> 2 their choice -> 3 confirmation call -> 4 estimate -> 5 site visit -> 6 final quotation
+//   1 shortlist email -> 2 their choice -> 3 confirmation call -> 4 negotiable quotation -> 5 site visit -> 6 final quotation
 // Every button that sends something or rings a phone asks first and says who it goes to; the server still applies
 // consent, Do-Not-Call and calling-hours checks.
 const STEP_ICON = { shortlist: Mail, selection: Home, call: Phone, quotation: Receipt, visit: MapPin, final: FileCheck2 };
@@ -59,7 +59,7 @@ function actionsFor(step, journey, name, email) {
       if (step.status === "waiting" && step.quotation_id) {
         return [{
           key: step.key, icon: FileCheck2, label: "Review & send", primary: true,
-          title: `Confirm and send the ${step.key === "final" ? "final" : "estimate"} quotation?`,
+          title: `Confirm and send the ${step.key === "final" ? "final" : "negotiable"} quotation?`,
           ask: `The quotation PDF goes to ${who} by email${step.total ? ` (total ${formatCurrency(step.total)})` : ""}.`,
           run: () => confirmQuotation(step.quotation_id), done: "Quotation sent.",
         }];
@@ -67,8 +67,8 @@ function actionsFor(step, journey, name, email) {
       if (step.key === "quotation" && step.status === "pending" && by.selection?.status === "done") {
         return [{
           key: "draft", icon: Receipt, label: "Draft now", primary: false,
-          title: "Draft the estimate now?", ask: "The agent drafts the estimate and holds it for you to confirm. Nothing is sent to the lead yet.",
-          run: (id) => runNextAction(id), done: "Estimate drafted. Review it to send.",
+          title: "Draft the negotiable quotation now?", ask: "The agent drafts the negotiable quotation and holds it for you to confirm. Nothing is sent to the lead yet.",
+          run: (id) => runNextAction(id), done: "Negotiable quotation drafted. Review it to send.",
         }];
       }
       return [];

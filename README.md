@@ -270,7 +270,7 @@ Phase B of the [autonomy plan](docs/AUTONOMY_PLAN.md) (`app/services/visit_agent
 
 The manual *Book a site visit* / *Mark attended* controls in the Deal panel still work as a human override (marking attended by hand skips the review flow).
 
-### The buying journey: shortlist -> call -> chosen home -> estimate -> visit -> final quotation
+### The buying journey: shortlist -> call -> chosen home -> negotiable quotation -> visit -> final quotation
 
 Once a lead is Qualified and homes are matched, the journey runs in this order, with an email at each step (all share one look and a 5-step tracker, `app/services/channels/email_theme.py`):
 
@@ -279,9 +279,9 @@ Once a lead is Qualified and homes are matched, the journey runs in this order, 
 | **1. Shortlist** | The lead is emailed the matched homes: a branded HTML shortlist, a secure **Select this property** button per home, and one redesigned PDF per matched project (`backend/app/assets/brochures/`, mapped by RERA number in `app/services/agent_runtime/property_email.py`). Consent and RERA checks run in the channel layer; the same shortlist is not sent twice. | Property list |
 | **2. Call** | Right after the shortlist the voice agent rings the lead (or a person presses **Ring them now** on the lead page). It reads out up to **3** homes and asks **which one they want**, reads the pick back, saves it, then asks **when they would like to visit** ("Saturday at eleven", "kal shaam"). A day alone gets "what time?"; a time that is taken gets the nearest free one offered. | - |
 | **3. Selected home** | When the call ends the lead gets the "You chose your home" email, which mentions the visit time they asked for. (If they chose from the email link instead, the same email goes at the click.) The choice is saved once, with **how and when**: email link, call, or a team member. A lead who already chose is asked only to confirm. | You chose your home |
-| **4. Estimate quotation** | The quotation agent drafts the **estimate** PDF for the chosen home; **a person confirms it in the Inbox**; then it is sent. It is never drafted while the call is still live, so it can't arrive before the selected-home email. | Estimate quotation |
-| **5. Site visit** | Once the estimate is out, the visit is **booked automatically at the time the lead asked for** (if that slot is still free; otherwise they are offered the nearest free times by link), and the confirmation email goes out with a calendar file. | Visit confirmation |
-| **6. Final quotation** | After the visit a **final quotation** is drafted (a new version that replaces the estimate); a person confirms it; it is sent. | Final quotation |
+| **4. Negotiable quotation** | The quotation agent drafts the **negotiable quotation** PDF for the chosen home; **a person confirms it in the Inbox**; then it is sent. It is never drafted while the call is still live, so it can't arrive before the selected-home email. | Negotiable quotation |
+| **5. Site visit** | Once the negotiable quotation is out, the visit is **booked automatically at the time the lead asked for** (if that slot is still free; otherwise they are offered the nearest free times by link), and the confirmation email goes out with a calendar file. | Visit confirmation |
+| **6. Final quotation** | After the visit a **final quotation** is drafted (a new version that replaces the negotiable quotation); a person confirms it; it is sent. | Final quotation |
 
 If the lead neither chooses from the email nor on the call, the visit link goes out anyway after **3 days** (`SELECTION_WAIT_DAYS`). The CRM's lead page shows this as a **Buying journey** panel (`GET /api/v1/leads/{id}/journey`): each step's status, how the home was chosen and the visit time requested.
 

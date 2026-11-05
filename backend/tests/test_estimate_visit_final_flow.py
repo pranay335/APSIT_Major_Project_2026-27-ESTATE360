@@ -43,7 +43,7 @@ async def test_the_emails_arrive_in_order_and_the_visit_is_booked_at_the_time_th
     assert (await _tick(db)).actions == {"quotation_drafted": 1}
     estimate = await db.quotations.find_one({})
     assert estimate["kind"] == "estimate" and estimate["version"] == 1 and estimate["awaiting_confirmation"]
-    assert "estimate" in (await _inbox(client, "quotation_confirm"))[0]["title"]
+    assert "negotiable" in (await _inbox(client, "quotation_confirm"))[0]["title"]
     assert await db.site_visits.count_documents({}) == 0 and await db.visit_invitations.count_documents({}) == 0
 
     # 2. a person confirms it: the estimate goes out
@@ -60,7 +60,7 @@ async def test_the_emails_arrive_in_order_and_the_visit_is_booked_at_the_time_th
     subjects = await _subjects(db, lead_id)
     kinds = [
         next(i for i, s in enumerate(subjects) if s.startswith(prefix))
-        for prefix in ("Your Matched Properties", "You chose your home", "Your estimate quotation", "Your site visit")
+        for prefix in ("Your Matched Properties", "You chose your home", "Your negotiable quotation", "Your site visit")
     ]
     assert kinds == sorted(kinds), f"emails out of order: {subjects}"
     assert not any(s.startswith("Your final quotation") for s in subjects)
@@ -127,7 +127,7 @@ def _email(kind, version=1):
 
 def test_the_estimate_and_the_final_quotation_say_which_they_are():
     subject, text, html = _email("estimate")
-    assert subject.startswith("Your estimate quotation") and "Your estimate quotation is ready" in html and "Step 3 of 5" in html
+    assert subject.startswith("Your negotiable quotation") and "Your negotiable quotation is ready" in html and "Step 3 of 5" in html
     assert "confirm your site visit" in html
     subject, text, html = _email("final", version=2)
     assert subject.startswith("Your final quotation") and "Your final quotation is ready" in html and "Step 5 of 5" in html
@@ -138,7 +138,7 @@ def test_the_estimate_and_the_final_quotation_say_which_they_are():
 def test_a_final_quotation_is_the_last_step_of_the_tracker():
     from app.services.channels.email_theme import STEPS
 
-    assert STEPS == ("Properties", "Your choice", "Estimate", "Site visit", "Final quotation")
+    assert STEPS == ("Properties", "Your choice", "Negotiable", "Site visit", "Final quotation")
 
 
 async def test_a_person_can_resend_the_shortlist_and_selected_home_emails(client, db):

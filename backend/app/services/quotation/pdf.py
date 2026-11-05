@@ -205,7 +205,7 @@ def build_quotation_pdf(
 
     story = [
         band, Spacer(1, 5 * mm),
-        Paragraph({"estimate": "Estimate Quotation", "final": "Final Quotation"}.get(kind or "", "Price Quotation"), st["title"]), Spacer(1, 3 * mm), refs,
+        Paragraph({"estimate": "Negotiable Quotation", "final": "Final Quotation"}.get(kind or "", "Price Quotation"), st["title"]), Spacer(1, 3 * mm), refs,
         Paragraph("PREPARED FOR", st["h2"]), Paragraph(lead_name, st["value"]),
         Paragraph("THE HOME", st["h2"]), home,
         Paragraph("PRICE BREAKDOWN", st["h2"]), price, Spacer(1, 2 * mm),

@@ -1,6 +1,6 @@
 """One look for every email in the buying journey.
 
-The journey a lead is walked through is Properties -> Your choice -> Estimate -> Site visit -> Final quotation. Every
+The journey a lead is walked through is Properties -> Your choice -> Negotiable -> Site visit -> Final quotation. Every
 email in it is wrapped by `render_email`, which draws the same header and a progress tracker showing
 where the lead is, so the four messages read as one conversation. The `<!--rera-->` marker is kept
 before the footer: the channel layer swaps it for the RERA disclosure (FR-GOV-004).
@@ -9,7 +9,7 @@ from html import escape
 
 from app.core.config import settings
 
-STEPS = ("Properties", "Your choice", "Estimate", "Site visit", "Final quotation")
+STEPS = ("Properties", "Your choice", "Negotiable", "Site visit", "Final quotation")
 BRAND = "#4f46e5"
 
 
